@@ -152,3 +152,17 @@ void radapter::RunOnLoop(QObject* ctx, fut::MoveFunc<void()> body)
     }, Qt::QueuedConnection);
     Await(std::move(fut));
 }
+
+QVariant radapter::CallLuaSync(Instance* inst, LuaFunction const& fn, QVariantList const& args)
+{
+    QVariant result;
+    bool done = false;
+    inst->Fibers()->Run([&](Fiber* fiber) {
+        result = callOn(fiber->LuaState(), fn, args, true);
+        done = true;
+    });
+    if (!done) {
+        Raise("Lua callable did not complete synchronously");
+    }
+    return result;
+}

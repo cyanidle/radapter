@@ -32,6 +32,7 @@ FROM --platform=${TARGET_PLATFORM} ros:jazzy AS ros_sysroot
 RUN apt-get update && apt-get install -y \
         qt6-base-dev \
         qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
+        qt6-httpserver-dev \
         libqt6sql6-sqlite \
         libssl-dev libluajit-5.1-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -80,6 +81,7 @@ RUN apt-get update && apt-get upgrade -y && \
     git cmake ninja-build build-essential pkg-config \
     qt6-base-dev qt6-base-dev-tools \
     qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
+    qt6-httpserver-dev \
     libqt6sql6-sqlite \
     curl libssl-dev libluajit-5.1-dev \
     gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \

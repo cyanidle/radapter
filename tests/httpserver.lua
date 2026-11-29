@@ -1,11 +1,14 @@
--- FileServer worker test: serves a throwaway directory and checks what a
+-- HttpServer worker test: serves a throwaway directory and checks what a
 -- browser would get — the index document, a static file with its content type,
 -- a directory URL falling back to its index, 404 for a missing file, 405 for a
--- non-GET method, and 403 for a path that escapes the served root. Exits 0
--- with "FileServer test OK", exits 1 on timeout/failure.
+-- non-GET method, HEAD answered with headers and no body, and 403 for a path
+-- that escapes the served root (against a real file placed outside it). Lua
+-- routes are checked on top: a handler receives the request table and answers
+-- with {status, content_type, body} or a plain string.
+-- Exits 0 with "HttpServer test OK", exits 1 on timeout/failure.
 --
 -- Run with:
---   build/bin/radapter tests/fileserver.lua
+--   build/bin/radapter tests/httpserver.lua
 
 local os = require "os"
 
@@ -26,8 +29,25 @@ end
 write(root .. "/index.html", "<html>fs test index</html>")
 write(root .. "/app.js", "// fs test script")
 write(root .. "/sub/index.html", "<html>fs sub index</html>")
+-- a file OUTSIDE the served root, next to it in the same parent directory
+local marker = root .. "-outside.txt"
+write(marker, "fs marker outside the root")
 
-local server = FileServer { port = PORT, root = root }
+local server = HttpServer { port = PORT, root = root }
+
+-- a Lua route: json answered from the request the worker hands over, and a
+-- plain-string one (200 text/plain)
+server:Route("/api/echo", function(req)
+    return {
+        status = 200,
+        content_type = "application/json",
+        body = ('{"method":"%s","path":"%s","flag":"%s","body":"%s"}')
+            :format(req.method, req.path, tostring(req.query.flag), req.body),
+    }
+end)
+server:Route("/api/hello", function(req)
+    return "hello " .. req.method
+end)
 
 local checks = {
     index = true,
@@ -35,7 +55,9 @@ local checks = {
     subdirectory = true,
     missing = true,
     method = true,
+    head = true,
     traversal = true,
+    route = true,
 }
 
 local function pass(name)
@@ -43,7 +65,7 @@ local function pass(name)
     checks[name] = nil
     log.info("PASS: {}", name)
     if next(checks) == nil then
-        log.info("FileServer test OK")
+        log.info("HttpServer test OK")
         shutdown()
     end
 end
@@ -51,7 +73,7 @@ end
 after(10000, function()
     local missing = {}
     for k in pairs(checks) do missing[#missing + 1] = k end
-    log.error("FileServer test FAILED, missing: {}", missing)
+    log.error("HttpServer test FAILED, missing: {}", missing)
     os.exit(1)
 end)
 
@@ -86,14 +108,40 @@ after(200, function()
     assert(p.status == 405, "POST must be rejected with 405: " .. tostring(p.status))
     pass("method")
 
+    local h = http:Head("/app.js"):await()
+    assert(h.status == 200, "HEAD status: " .. tostring(h.status))
+    assert(not h.body or h.body == "", "HEAD must carry no body: " .. tostring(h.body))
+    local clen = h.headers and (h.headers["Content-Length"] or h.headers["content-length"])
+    assert(clen == "0", "HEAD carries the framework Content-Length: " .. tostring(clen))
+    local htype = h.headers and (h.headers["Content-Type"] or h.headers["content-type"])
+    assert(htype and tostring(htype):find("application/javascript", 1, true),
+        "HEAD content type: " .. tostring(htype))
+    pass("head")
+
     -- a path that escapes the root must be refused before anything is opened.
     -- A literal /../.. is normalized away by HTTP clients (Qt's QUrl removes
     -- dot segments before sending), so what actually reaches a server with
     -- the escape intact is the percent-encoded slash — and that must be the
-    -- 403 branch, not a resolved /etc/passwd lookup.
-    local t = http:Get("/..%2Fetc%2Fpasswd"):await()
+    -- 403 branch, not a lookup that could reach the marker file outside root.
+    local t = http:Get("/..%2F" .. marker:match("([^/]+)$")):await()
     assert(t.status == 403, "traversal must be rejected with 403: " .. tostring(t.status))
     assert(t.body and t.body:find("escapes the served root", 1, true),
         "traversal body: " .. tostring(t.body))
+    assert(not (t.body and t.body:find("fs marker outside", 1, true)),
+        "the marker file outside root must not be served")
     pass("traversal")
+
+    local e = http:Get("/api/echo?flag=yes"):await()
+    assert(e.status == 200, "route status: " .. tostring(e.status))
+    local etype = e.headers and (e.headers["Content-Type"] or e.headers["content-type"])
+    assert(etype and tostring(etype):find("application/json", 1, true),
+        "route content type: " .. tostring(etype))
+    local body = tostring(e.body)
+    assert(body:find('"method":"GET"', 1, true), "route method: " .. body)
+    assert(body:find('"path":"/api/echo"', 1, true), "route path: " .. body)
+    assert(body:find('"flag":"yes"', 1, true), "route query: " .. body)
+    local hello = http:Get("/api/hello"):await()
+    assert(hello.status == 200 and tostring(hello.body):find("hello GET", 1, true),
+        "string route: " .. tostring(hello.body))
+    pass("route")
 end)

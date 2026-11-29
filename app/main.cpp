@@ -169,6 +169,24 @@ public:
         }
 
         inst->RegisterGlobal("args", config->lua_args);
+        // key=value CLI tokens become args.<key> before any user code runs; the
+        // array part keeps the positional tokens. A bare `do` block leaves no
+        // helper global behind: scripts read `args` and get_arg(), nothing else.
+        inst->Eval(R"lua(
+do
+    local tokens, count = {}, 0
+    for i = 1, #args do tokens[#tokens + 1] = args[i]; args[i] = nil end
+    for _, token in ipairs(tokens) do
+        local key, value = token:match("^([%w%-_]+)=(.*)$")
+        if key then
+            args[key] = value
+        else
+            count = count + 1
+            args[count] = token
+        end
+    end
+end
+)lua");
 
         // --pre-script runs before any user script (and re-runs on every reload); local
         // filesystem only, takes no args of its own.

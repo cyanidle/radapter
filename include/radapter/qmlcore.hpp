@@ -1,0 +1,29 @@
+#ifndef RADAPTER_QMLCORE_HPP
+#define RADAPTER_QMLCORE_HPP
+
+#include <QString>
+
+//! A QML-to-JS compiler and runtime for the engine's own pages.
+//!
+//! The architecture is inspired by pureqml/qmlcore (/home/alexej/repos/gaz_cart/web
+//! used its Python toolchain for the browser GUI): a component file compiles into a
+//! JS factory, a small runtime instantiates it against the DOM, and the model comes
+//! from the engine. This implementation is C++ inside the engine and covers only the
+//! subset the shared panels use, so the Python toolchain is not needed at all — the
+//! engine compiles and serves the page itself.
+namespace radapter::qmlcore
+{
+
+//! Compile one QML component of the shared subset into a JS factory module:
+//!   __qc.def("<name>", function(__qc, node) { ... return node; });
+//! Raises with "name:line: message" on a syntax error.
+QString RADAPTER_API Compile(QString const& source, QString const& name);
+
+//! The JS runtime the compiled modules need: the component registry, node
+//! properties, bindings, signals and the radapter view bridge (`qmlcore/runtime.js`
+//! in Qt resources). Served next to the compiled module.
+QString RADAPTER_API RuntimeSource();
+
+}
+
+#endif // RADAPTER_QMLCORE_HPP

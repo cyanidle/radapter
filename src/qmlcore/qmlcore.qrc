@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/qmlcore">
+        <file>runtime.js</file>
+    </qresource>
+</RCC>

@@ -305,7 +305,6 @@ void GuiInstanceProxy::note(QVariant const& data) {
 }
 
 namespace radapter::builtin {
-
 void workers::gui(Instance* inst)
 {
 	using namespace radapter::gui;

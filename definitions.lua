@@ -28,6 +28,20 @@ function get(table, key, sep) end
 ---@return table
 function set(table, key, value, sep) end
 
+---Return a CLI argument: a named `key=value` one by its key, or a positional
+---one by its 1-based index. Without a fallback a missing argument is an
+---error; pass one explicitly (even `nil`) for an optional default.
+---@param name string|integer
+---@param ... any
+---@return string
+function get_arg(name, ...) end
+
+---Fail on a named CLI argument missing from the given declaration table (its
+---keys are the accepted names). After split_args(), an unknown key is almost
+---always a typo.
+---@param spec table
+function check_args(spec) end
+
 ---Register a callback to be called during shutdown, before workers are destroyed.
 ---Multiple callbacks accumulate; each is called in registration order.
 ---@param handler fun()
@@ -441,7 +455,13 @@ function create_worker(on_msg) end
 ---@type table<string, Worker?>
 workers = {}
 
----@type string[]
+---@type table<integer|string, string>
+---CLI arguments as the engine hands them over: positional tokens occupy the
+---array part in order (`args[1]`, `args[2]`, ...); a `key=value` token
+---arrives as `args.key` (the key is taken literally — `serial-port=x` sets
+---`args["serial-port"]`). Read through get_arg(); document the accepted
+---interface in the script's top-of-file comment and gate typo'd keys with
+---check_args().
 args = {}
 
 ---Absolute canonical path (realpath) of the currently executing script file.

@@ -37,8 +37,9 @@ build/bin/radapter --gui --gui-record /tmp/out.json script.lua  # record all GUI
 build/bin/radapter --debug tests/basic.lua          # Mobdebug remote debugger :8172
 build/bin/radapter --debug-vscode tests/basic.lua   # VSCode Mobdebug variant
 build/bin/radapter -e 'log.info("hi")'              # eval inline; --gui enables QML
-# trailing args after the script file land in the Lua global `args`
-build/bin/radapter examples/serial/serial.lua /dev/ttyUSB0
+# trailing args after the script file land in the Lua global `args`:
+# a bare token stays positional (args[1], args[2]...), `key=value` becomes args.key
+build/bin/radapter examples/serial/serial.lua /dev/ttyUSB0 baud=115200
 ```
 
 `--debug` caveat: every Lua entry point runs on a pool fiber's own Lua thread under
@@ -95,6 +96,14 @@ because `QGuiApplication` must be constructed before argparse touches `argc/argv
 other flags must be added to the argparse parser and read after `cli.parse_args(args)` —
 do not add new flags to the pre-scan loop.
 
+`get_arg(name_or_index, ...)` (in `src/scripts/builtins.lua`) is how scripts read the
+CLI. The engine splits the raw tokens before any user code — `key=value` (key of
+`[a-zA-Z0-9_-]+`) becomes `args.key`, everything else stays positional in the array
+part — in a one-shot `do` block that leaves no helper global behind, so scripts cannot
+re-run the reshape. `get_arg` fails on a missing argument unless an explicit fallback
+is given (pass `nil` for an optional default); `check_args(spec)` rejects unknown named
+keys.
+
 The `--gui*` flags exist in every build (so scripts can pass them unconditionally); a
 headless build rejects them right after `parse_args` with an error instead of starting.
 
@@ -127,7 +136,10 @@ hardware/services, verifies live roundtrips (websocket pairs, sqlite, a modbus s
 loopback, services, worker naming). `tests/modbus_loopback.lua` is a deeper ModbusSlave <->
 ModbusMaster test; `tests/basic.lua` covers the Lua builtins (pipe/get/set);
 `tests/local.lua` the local-IPC workers; `projects/scada/scada.lua test` runs the golden test suite;
-`tests/tags.lua` the tag system (run with `--tags`).
+`tests/tags.lua` the tag system (run with `--tags`); `tests/cli_args.lua` the CLI args
+contract (`get_arg`, `check_args`); `tests/httpserver.lua` static files and Lua routes;
+`tests/qml_http.lua` a QML component served over HTTP (GUI builds only); the `qmlcore_test`
+C++ target covers the QML-to-JS compiler.
 
 After making some changes **ALWAYS** check result somehow
 
@@ -425,6 +437,53 @@ function, e.g. `TcpModbusDevice` is a factory function not a worker) and `Regist
 In a plugin, use the `RADAPTER_PLUGIN(Name, "iid")` macro (`worker.hpp`); its body is the
 `Initialize(Instance*, QVariantList)` implementation where you call `RegisterWorker`/etc.
 Lua loads it with `load_plugin("path/to/lib")`.
+
+### HTTP: HttpServer, Lua routes and QML pages
+
+`HttpServer` (`src/workers/httpserver/`) is Qt's `QHttpServer` behind a worker: static
+files from `root` (index fallback, content types, `..` traversal refused, GET/HEAD only)
+plus Lua routes — `root` is optional, a routes-only server is legal.
+
+```lua
+local http = HttpServer { port = 8080, root = "web/build.web" }
+http:Route("/api/state", function(req)          -- exact path
+    return { status = 200, content_type = "application/json",
+             body = json_encode({ method = req.method, query = req.query }) }
+end)
+http:Route("/app/", my_handler)                 -- a trailing '/' makes it a prefix
+```
+
+A Lua handler receives `{method, path, url, query, headers, body}` and returns a string
+(200 text/plain) or `{status, headers, content_type, body}`. It runs synchronously on the
+loop thread through `CallLuaSync` (a fresh fiber per request) — a handler that `await`s
+never completes and the call raises. Requests no route claims fall through to the static
+root (404 when there is none).
+
+The second argument may also be a native handler implementing `radapter::http::Handler`
+(`include/radapter/http_handler.hpp`). The `QmlPage` worker provides one:
+
+```lua
+local page = QmlPage { url = "ui/Panel.qml", hub = 6082 }
+http:Route("/", page:CreateHttpHandler())       -- serves that QML as a browser page
+```
+
+`QmlPage` needs no GUI: it never instantiates QML, it only compiles the file with the
+engine's qmlcore (QtCore only), so a headless build serves the same page the desktop
+windows are built from. The handler serves `/` (bootstrap page — `<title>` from `title`,
+and with `hub` set the page opens the json view hub on its own hostname), `/app.js` (the
+compiled component) and `/qmlcore/runtime.js` (the JS runtime — a Qt resource, `qrc`,
+never a file on disk). The runtime gives the page the same `model` contract the desktop
+windows get from the GuiModel (`model.params`, `model.send(msg)`), plus
+`__qc.connect(url)` for the hub, so one QML source can run as a desktop window and as a
+browser page.
+
+`src/qmlcore/` is the C++ QML-to-JS compiler — inspired by pureqml/qmlcore, whose Python
+toolchain the web UI used; this one covers the shared subset and needs no external build
+step. Lexer → parser → AST → one JS factory per component: `__qc.el` builds the tree,
+`__qc.bind(node, key, fn, deps)` is a one-way binding that re-evaluates when a dependency
+changes, `__qc.signal`/`__qc.on` carry signals, and bare property reads are qualified with
+the enclosing node. `tests/qmlcore.cpp` (the `qmlcore_test` target) covers the compiler;
+`tests/qml_http.lua` the served page (GUI builds only — the script skips itself headless).
 
 ### Config / schema system (`include/radapter/config.hpp`)
 

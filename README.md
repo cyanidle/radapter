@@ -157,10 +157,30 @@ build/bin/radapter --gui-no-auto-quit script.lua # keep running after the last w
 build/bin/radapter -e 'log.info("hi")'              # inline eval
 ```
 
-Arguments after the script file are available in Lua as `args`:
+Arguments after the script file are available in Lua as the global `args`. A bare token
+stays positional (`args[1]`, `args[2]`, …, in command-line order); a `key=value` token
+becomes `args.key` (the key is letters, digits, `-` and `_`, taken literally):
 
 ```bash
-build/bin/radapter examples/serial/serial.lua /dev/ttyUSB0
+build/bin/radapter examples/serial/serial.lua /dev/ttyUSB0 baud=115200
+# inside the script: args[1] == "/dev/ttyUSB0", args.baud == "115200"
+```
+
+A script documents its interface in the comment at the top of the file and reads it
+through `get_arg` — a named key or a positional index, plus an optional fallback
+(without one a missing argument is an error; pass `nil` for an optional default).
+`check_args`, whose keys are the accepted named arguments, rejects typo'd `key=` tokens:
+
+```lua
+-- Usage: radapter cart.lua <can-device> [serial=<port>] [lang=ru|en]
+--   can-device    Cyphal/CAN bus to drive
+--   serial=PORT   bench serial port instead of CAN
+--   lang=ru|en    UI language
+
+local device = get_arg(1, "can0")
+local serial = get_arg("serial", nil)
+local lang   = get_arg("lang", "ru")
+check_args { serial = true, lang = true }
 ```
 
 ## Logging

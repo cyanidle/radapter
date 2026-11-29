@@ -69,6 +69,36 @@ function merge(defaults, overrides)
     return result
 end
 
+---Return a CLI argument: a named `key=value` one by its key, or a positional
+---one by its 1-based index. The engine hands `args` over already reshaped, so
+---scripts never parse tokens. Without a fallback a missing argument is an
+---error; pass one explicitly — even `nil` — to get a default.
+---@param name string|integer
+---@param ... any  explicit fallback, returned when the argument is missing
+function get_arg(name, ...)
+    local value = args[name]
+    if value ~= nil then return value end
+    local fallback = ...
+    if select('#', ...) > 0 then return fallback end
+    error(("missing CLI argument '%s'"):format(tostring(name)), 2)
+end
+
+---Fail on a named CLI argument the script did not declare. After
+---split_args(), an unknown key in `args` is almost always a typo, and the
+---default the script silently falls back to is never what the operator
+---meant. `spec` is the table of accepted argument names (its keys); only
+---string keys are checked. Shown by nothing in the engine — the script's
+---top-of-file comment is the human-facing interface.
+---@param spec table
+function check_args(spec)
+    assert(type(spec) == "table", "table expected as first arg")
+    for key in pairs(args) do
+        if type(key) == "string" and spec[key] == nil then
+            error(("unknown argument '%s'; radapter --help <script> lists the interface"):format(key), 2)
+        end
+    end
+end
+
 local function connect(target, ipipe)
     local all = target:get_listeners()
     assert(type(all) == "table", ":get_listeners() should return a table")

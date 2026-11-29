@@ -43,6 +43,11 @@ QVariant RADAPTER_API MakeLuaPromise(Instance* instance, Future<QVariant>& futur
 
 void RunOnLoop(QObject* ctx, fut::MoveFunc<void()> body);
 
+/// Call `fn` on a fresh fiber and WAIT for it, returning its result. Must run on
+/// the instance's loop thread outside a fiber (an HTTP/worker event handler): a
+/// handler that awaits never completes here, so the call raises instead.
+QVariant CallLuaSync(Instance* inst, LuaFunction const& fn, QVariantList const& args);
+
 }
 
 #endif //RADAPTER_ASYNC_HELPERS_HPP

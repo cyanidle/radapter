@@ -49,7 +49,7 @@ if (NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY)
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core WebSockets Network SerialPort SerialBus Sql)
+find_package(Qt6 REQUIRED COMPONENTS Core WebSockets Network SerialPort SerialBus Sql HttpServer)
 
 # Probe the Qt GUI components once, then resolve RADAPTER_GUI to a plain ON/OFF that the
 # rest of the build (and Packaging.cmake) sees. Every configure reports the outcome.
@@ -184,6 +184,11 @@ radapter_scripts(${RADAPTER_SCRIPTS})
 
 set(RADAPTER_ALL_SRC ${RADAPTER_SRC} ${RADAPTER_TOPLEVEL_SRC} ${RADAPTER_HEADERS} ${RADAPTER_QRC})
 
+# qmlcore keeps its JS runtime (and, later, page assets) in Qt resources, so the
+# engine serves/loads them without any file on disk
+qt_add_resources(RADAPTER_QMLCORE_QRC src/qmlcore/qmlcore.qrc)
+set(RADAPTER_ALL_SRC ${RADAPTER_ALL_SRC} ${RADAPTER_QMLCORE_QRC})
+
 if (RADAPTER_STATIC)
     add_library(radapter-sdk STATIC ${RADAPTER_ALL_SRC})
 else()
@@ -209,7 +214,7 @@ add_library(radapter-qt INTERFACE)
 
 target_link_libraries(radapter-qt INTERFACE
     Qt6::Core Qt6::SerialPort Qt6::SerialBus
-    Qt6::Sql Qt6::WebSockets Qt6::Network
+    Qt6::Sql Qt6::WebSockets Qt6::Network Qt6::HttpServer
 )
 if (RADAPTER_GUI)
     target_link_libraries(radapter-qt INTERFACE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets)
@@ -302,18 +307,28 @@ if (NOT RADAPTER_SDK_ONLY)
     set_tests_properties(exit_code PROPERTIES TIMEOUT 120)
 endif()
 
+add_executable(qmlcore_test tests/qmlcore.cpp)
+target_link_libraries(qmlcore_test PRIVATE radapter-sdk)
+add_test(NAME qmlcore COMMAND qmlcore_test)
+set_tests_properties(qmlcore PROPERTIES TIMEOUT 30)
+
 file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.lua")
 
 foreach(test_file ${RADAPTER_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)
     set(test_argv "")
+    set(test_tail "")
     if(test_name STREQUAL "tags")
         list(APPEND test_argv "--tags")
     endif()
     list(APPEND test_argv "${test_file}")
+    if(test_name STREQUAL "cli_args")
+        # trailing script args: after the file, like on a real command line
+        list(APPEND test_tail "alpha" "beta=2" "wheel=fr" "ws://127.0.0.1:9" "x=a=b" "=odd" "1=2")
+    endif()
     add_test(
         NAME "${test_name}"
-        COMMAND radapter ${test_argv}
+        COMMAND radapter ${test_argv} ${test_tail}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
     )
     set_tests_properties("${test_name}" PROPERTIES TIMEOUT 10)
