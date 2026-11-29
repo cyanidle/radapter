@@ -21,6 +21,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
     def do_GET(self):
+        if self.path.startswith('/missing'):
+            self._send({'error': 'no such thing'}, 404)
+            return
         self._send({'method': 'GET', 'path': self.path})
     def do_POST(self):
         n = int(self.headers.get('Content-Length', 0))
@@ -39,6 +42,7 @@ local checks = {
     post_json = true,
     query_and_headers = true,
     get_callback = true,
+    status_404 = true,
     connection_error = true,
 }
 
@@ -91,6 +95,13 @@ after(200, function()
         assert(res.body.path == "/cb", "callback path: " .. tostring(res.body.path))
         pass("get_callback")
     end)
+
+    -- An HTTP error status is a response, not a promise rejection: only
+    -- transport failures (below) raise.
+    local nf = http:Get("/missing"):await()
+    assert(nf.status == 404, "404 status: " .. tostring(nf and nf.status))
+    assert(nf.body.error == "no such thing", "404 body: " .. tostring(nf.body))
+    pass("status_404")
 
     -- Error propagation: connection refused on a dead port -> (nil, err).
     local bad = Http { timeout_ms = 1000 }

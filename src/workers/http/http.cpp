@@ -196,7 +196,12 @@ public:
                 [reply, format, prom = std::move(prom)]() mutable {
             reply->deleteLater();
             try {
-                if (reply->error() != QNetworkReply::NoError) {
+                // an HTTP error status (4xx/5xx) is a response, not a transport
+                // failure: deliver it with its status and body and let the
+                // caller decide. Only errors without a status on the wire
+                // (refused, closed, timed out) reject the promise.
+                if (reply->error() != QNetworkReply::NoError
+                    && !reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid()) {
                     Raise("{}", reply->errorString());
                 }
                 QVariantMap headers;
