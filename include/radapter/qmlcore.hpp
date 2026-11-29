@@ -19,6 +19,12 @@ namespace radapter::qmlcore
 //! Raises with "name:line: message" on a syntax error.
 QString RADAPTER_API Compile(QString const& source, QString const& name);
 
+//! Compile a page: the entry file plus every component reachable through its
+//! `import "<dir>"` lines (recursively), each file compiled into its own
+//! factory named after the file. That is what lets a page reuse the shared
+//! `ui/` sources — the same files the desktop windows import.
+QString RADAPTER_API CompilePage(QString const& path);
+
 //! The JS runtime the compiled modules need: the component registry, node
 //! properties, bindings, signals and the radapter view bridge (`qmlcore/runtime.js`
 //! in Qt resources). Served next to the compiled module.

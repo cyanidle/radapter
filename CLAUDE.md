@@ -485,6 +485,34 @@ changes, `__qc.signal`/`__qc.on` carry signals, and bare property reads are qual
 the enclosing node. `tests/qmlcore.cpp` (the `qmlcore_test` target) covers the compiler;
 `tests/qml_http.lua` the served page (GUI builds only — the script skips itself headless).
 
+`CompilePage(path)` compiles a page **and every component it reaches through
+`import "<dir>"`** (recursively, each file named after itself), so a page reuses the shared
+`ui/` sources the desktop windows import with plain Qt Quick. The subset is the one both
+accept — verified by loading one file in `qmlscene` and serving the same file to a browser:
+
+- elements, ids (component-scoped, registered with `__qc.ids`), typed/`readonly`
+  properties, `property alias name: id.prop`, signals, functions, `Component.onCompleted`
+  (deferred until the tree is attached), dotted property names (`font.pixelSize`,
+  `anchors.fill`);
+- **anchors** — `fill`/`centerIn`/`top`/`bottom`/`left`/`right`/`verticalCenter`/
+  `horizontalCenter` with margins, naming `parent` or a **sibling by id**; the runtime
+  emulates QML's absolute layout (it does *not* use DOM flow), lays a tree out in passes
+  and resolves auto-sized items (a `Text`'s measured width) after measuring;
+- **Row/Column** with `spacing` and implicit size, `Flickable`/`ScrollView` (a scrolling
+  box), `Repeater` + `ListModel` (`clear`/`append`/`rows`, role properties and `index` on
+  the delegate root, a `delegate: Type { … }` compiles into a component factory);
+- `Text`, `TextInput` (`enabled`, `textEdited`, `accepted`, alignment enums), `Image`,
+  `MouseArea` (`pressed`, `mouseX/Y`, `containsMouse` with `hoverEnabled`,
+  `positionChanged`/`clicked`/`wheel`), `Canvas` (`onPaint` + `getContext("2d")`, exactly
+  like Qt Quick's canvas, so a chart's paint code is shared as well);
+- bindings are **lazy** (a component is constructed before its parent hands it properties),
+  a notification never forces an un-evaluated binding, an imperative write breaks the
+  binding, and a NaN-valued binding counts as unchanged (otherwise `width: a - b` before
+  the geometry resolves would loop forever).
+
+`tests/qml_ui.lua` in the GUI repo compiles the shared `ui/` tree through `QmlPage` and
+checks the components, the delegate factory and the anchor markers.
+
 ### Config / schema system (`include/radapter/config.hpp`)
 
 Config structs are plain structs annotated with the `describe` reflection library:

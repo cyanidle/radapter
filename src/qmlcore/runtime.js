@@ -1,19 +1,35 @@
 (function(global) {
   "use strict";
 
-  /// The qmlcore runtime: the component registry plus a node tree with
-  /// properties, one-way bindings and signals. The compiler emits factories
-  /// (`__qc.def(name, function(__qc, node) { ... })`) that build against this
-  /// surface; a page renderer walks the tree (`Node.attach` maps it to the
-  /// DOM, the next slice).
+  /// The qmlcore runtime: a QML node tree over the DOM, plus the component
+  /// registry. The compiler emits factories
+  /// (`__qc.def(name, function(__qc, parent) { ... })`) that build against this
+  /// surface. The dialect is the subset Qt Quick also accepts, so the same .qml
+  /// file is a desktop window (Qt Quick) and a browser page (this file):
+  /// geometry follows QML's model (explicit sizes and anchors), it does not
+  /// borrow the DOM's flow layout.
   var defs = Object.create(null);
 
   /// Base types the compiler may emit without a definition: they are the
   /// runtime's own vocabulary, not components the page defines.
   var builtins = {
     Item: "div", Row: "div", Column: "div", Rectangle: "div",
-    Text: "span", Image: "img", MouseArea: "div"
+    Text: "div", TextInput: "input", Image: "img", MouseArea: "div",
+    Flickable: "div", ScrollView: "div", Chart: "canvas", Canvas: "canvas"
   };
+
+  /// Types with no DOM element of their own: models and the repeater driving
+  /// delegates from them.
+  var invisible = { ListModel: true, Repeater: true };
+
+  function num(value) { return typeof value === "number" && isFinite(value) ? value : undefined; }
+
+  /// Property equality: a NaN (a binding whose inputs are not resolvable yet)
+  /// is the same value every time, otherwise such a binding would loop.
+  function same(a, b) {
+    if (a === b) return true;
+    return typeof a === "number" && typeof b === "number" && isNaN(a) && isNaN(b);
+  }
 
   function Node(type, parent) {
     this.type = type;
@@ -23,68 +39,699 @@
     this.signals = Object.create(null);
     this.bindings = Object.create(null);
     this.subs = [];
+    this.el = null;
+    this._facades = Object.create(null);
+    this._dirty = Object.create(null);
+    this._box = { x: 0, y: 0, width: undefined, height: undefined };
+    this._define("x");
+    this._define("y");
+    this._define("width");
+    this._define("height");
+    if (type === "Canvas") {
+      var canvas = this;
+      this.getContext = function(id) { return canvas.el ? canvas.el.getContext(id) : null; };
+      this.requestPaint = function() { canvas.paint(); };
+    }
+    if (type === "ListModel") this.initModel();
+    if (parent) parent.children.push(this);
   }
 
-  Node.prototype.ensure = function(key) {
-    if (!(key in this.props)) this.props[key] = undefined;
-  };
+  // ---- properties -----------------------------------------------------------
 
-  function update(node, key, value) {
-    node._define(key);
-    node.props[key] = value;
-    if (key === "text" && node.el) node.el.textContent = value;
-    node.changed();
-  }
-
-  /// QML expressions read a property as `node.name`; the storage is `props`, so
-  /// every property the node ever gets is also defined as an accessor on it.
+  /// QML expressions read a property as `node.name`, and dotted names as
+  /// `node.font.pixelSize`; storage is flat (`props["font.pixelSize"]`), so
+  /// every property the node gets is also defined as an accessor.
   Node.prototype._define = function(key) {
-    if (Object.prototype.hasOwnProperty.call(this, key)) return;
-    if (typeof this[key] === "function") return;
-    Object.defineProperty(this, key, {
+    var dot = key.indexOf(".");
+    if (dot < 0) {
+      if (Object.prototype.hasOwnProperty.call(this, key)) return;
+      if (typeof this[key] === "function") return;
+      Object.defineProperty(this, key, {
+        configurable: true,
+        enumerable: true,
+        get: function() {
+          var binding = this.bindings[key];
+          if (binding && this._dirty[key]) binding(true);
+          var value = this.props[key];
+          // `width`/`height`/`x`/`y` are what the layout resolved when no
+          // explicit value or binding set them
+          if (value === undefined && geometryKey(key)) return this._box[key];
+          return value;
+        },
+        set: function(value) { this.set(key, value); }
+      });
+      return;
+    }
+    var head = key.slice(0, dot);
+    if (Object.prototype.hasOwnProperty.call(this, head)) return;
+    var self = this;
+    Object.defineProperty(this, head, {
       configurable: true,
       enumerable: true,
-      get: function() { return this.props[key]; },
-      set: function(value) { this.set(key, value); }
+      get: function() { return self._facade(head); },
+      set: function(value) { self.set(head, value); }
     });
   };
 
-  Node.prototype.set = function(key, value) {
-    if (this.props[key] === value) return;
-    // an imperative write breaks the binding on that property, as in QML
-    delete this.bindings[key];
-    update(this, key, value);
+  /// A dotted group (`font`, `anchors`, `border`) seen as one object, backed by
+  /// the flat `"group.name"` keys.
+  Node.prototype._facade = function(head) {
+    var cached = this._facades[head];
+    if (cached) return cached;
+    var self = this;
+    var prefix = head + ".";
+    var facade = new Proxy({}, {
+      get: function(target, key) {
+        return typeof key === "string" ? self.props[prefix + key] : undefined;
+      },
+      set: function(target, key, value) {
+        if (typeof key === "string") self.set(prefix + key, value);
+        return true;
+      },
+      has: function(target, key) {
+        return typeof key === "string" && (prefix + key) in self.props;
+      }
+    });
+    this._facades[head] = facade;
+    return facade;
   };
 
-  Node.prototype.changed = function() {
+  Node.prototype.set = function(key, value) {
+    if (same(this.props[key], value)) {
+      if (this.type === "Chart") this.drawChart();
+      return;
+    }
+    // an imperative write breaks the binding on that property, as in QML
+    delete this.bindings[key];
+    this._define(key);
+    this.props[key] = value;
+    this.changed(key);
+  };
+
+  /// A write that keeps the binding on the property (the binding's own value).
+  Node.prototype._assign = function(key, value) {
+    this._define(key);
+    this.props[key] = value;
+    this.changed(key);
+  };
+
+  Node.prototype.changed = function(key) {
+    if (this.type === "Repeater" && (key === "model" || key === "delegate")) this.rebuild();
+    if (this.type === "Chart") this.drawChart();
+    if (key === undefined || layoutKey(key)) this.requestLayout();
+    else this.apply(key);
     var subs = this.subs.slice();
     for (var i = 0; i < subs.length; ++i) subs[i]();
+    if (key && this.signals[key + "Changed"]) this.emit(key + "Changed", this.props[key]);
+  };
+
+  /// Evaluate this node's pending bindings (bindings are lazy, as in QML: a
+  /// component is constructed before its parent hands it its properties).
+  Node.prototype.flush = function() {
+    for (var key in this._dirty) {
+      if (!this._dirty[key]) continue;
+      var binding = this.bindings[key];
+      if (binding) binding(true);
+    }
   };
 
   Node.prototype.emit = function(name) {
     var listeners = this.signals[name];
     if (!listeners) return;
     var args = Array.prototype.slice.call(arguments, 1);
-    for (var i = 0; i < listeners.length; ++i) listeners[i].apply(null, args);
+    for (var i = 0; i < listeners.length; ++i) listeners[i].apply(this, args);
   };
 
+  var LAYOUT_KEYS = { width: 1, height: 1, x: 1, y: 1, spacing: 1, visible: 1 };
+
+  function geometryKey(key) {
+    return key === "width" || key === "height" || key === "x" || key === "y";
+  }
+
+  function layoutKey(key) {
+    if (LAYOUT_KEYS[key]) return true;
+    return key.lastIndexOf("anchors.", 0) === 0;
+  }
+
+  // ---- rendering ------------------------------------------------------------
+
+  /// Property -> DOM. Geometry, text content and the visual attributes of the
+  /// base types; everything else is readable by bindings but has no rendering
+  /// of its own.
+  Node.prototype.apply = function(key) {
+    var el = this.el;
+    if (!el) return;
+    var value = this.props[key];
+    switch (key) {
+    case "text":
+      if (this.type === "TextInput") {
+        if (el.value !== (value === undefined ? "" : String(value))) el.value = value === undefined ? "" : String(value);
+      } else {
+        el.textContent = value === undefined ? "" : String(value);
+      }
+      break;
+    case "color": el.style.color = value; break;
+    case "font.pixelSize": el.style.fontSize = value + "px"; break;
+    case "font.bold": el.style.fontWeight = value ? "bold" : "normal"; break;
+    case "font.italic": el.style.fontStyle = value ? "italic" : "normal"; break;
+    case "font.family": el.style.fontFamily = value; break;
+    case "radius": el.style.borderRadius = value + "px"; break;
+    case "border.width": el.style.borderWidth = value + "px"; if (value) el.style.borderStyle = "solid"; break;
+    case "border.color": el.style.borderColor = value; break;
+    case "opacity": el.style.opacity = value; break;
+    case "visible": el.style.visibility = value === false ? "hidden" : ""; break;
+    case "horizontalAlignment":
+      el.style.textAlign = value === 1 ? "left" : (value === 2 ? "right" : "center");
+      break;
+    case "wrapMode": el.style.whiteSpace = value ? "pre-wrap" : "pre"; break;
+    case "z": el.style.zIndex = value; break;
+    case "clip": el.style.overflow = value ? "hidden" : ""; break;
+    case "url": if (this.type === "Image" && value) el.src = value; break;
+    }
+  };
+
+  var rendering = false;
+  var layoutPending = false;
+
+  Node.prototype.requestLayout = function() {
+    var root = this;
+    while (root.parent) root = root.parent;
+    // a tree that is not attached yet has no geometry to compute (and its
+    // bindings must not run before the parent has handed it its properties)
+    if (!root.el) return;
+    // a property change caused by the layout itself is handled by another pass,
+    // not by a nested render
+    if (rendering) {
+      layoutPending = true;
+      return;
+    }
+    rendering = true;
+    // at least two passes: an anchor may name a sibling that is laid out later
+    // in the same pass
+    var passes = 0;
+    do {
+      layoutPending = false;
+      root.render();
+      ++passes;
+    } while ((passes < 2 || layoutPending) && passes < 16);
+    rendering = false;
+  };
+
+  /// The size the node declares without a DOM measurement: its own width/height,
+  /// anchors that span its parent, or (for Row/Column) the sum of the children's
+  /// declared sizes.
+  function declaredSize(node) {
+    node.flush();
+    var p = node.props;
+    var w = num(p.width);
+    var h = num(p.height);
+    var own = node.type === "Row" || node.type === "Column";
+    if (own) {
+      var vertical = node.type === "Column";
+      var spacing = num(p.spacing) || 0;
+      var total = 0;
+      var cross;
+      var first = true;
+      for (var i = 0; i < node.children.length; ++i) {
+        var cs = declaredSize(node.children[i]);
+        var main = vertical ? cs.height : cs.width;
+        var other = vertical ? cs.width : cs.height;
+        if (main === undefined) continue;
+        total += (first ? 0 : spacing) + main;
+        first = false;
+        if (other !== undefined) cross = Math.max(cross === undefined ? 0 : cross, other);
+      }
+      if (w === undefined) w = vertical ? cross : total;
+      if (h === undefined) h = vertical ? total : cross;
+    }
+    return { width: w, height: h };
+  }
+
+  /// The id table of the component this node belongs to (ids are
+  /// component-scoped in QML, and an anchor may name a sibling by id).
+  Node.prototype.componentIds = function() {
+    var node = this;
+    while (node) {
+      if (node._ids) return node._ids;
+      node = node.parent;
+    }
+    return null;
+  };
+
+  /// An id by name, looked up in this component and then in the components it
+  /// lives in (a panel's anchor may name the panel that hosts the widget).
+  Node.prototype.findId = function(name) {
+    var node = this;
+    while (node) {
+      if (node._ids && node._ids[name]) return node._ids[name];
+      node = node.parent;
+    }
+    return null;
+  };
+
+  Node.prototype.render = function() {
+    this.flush();
+    var p = this.props;
+    var parentBox = this.parent ? this.parent._box : { width: undefined, height: undefined };
+    var size = declaredSize(this);
+    var width = size.width;
+    var height = size.height;
+    var x = num(p.x);
+    var y = num(p.y);
+
+    /// The edge of an anchor reference: "parent", "parent.bottom", or a
+    /// sibling id ("speedChart.bottom"); a bare reference means the same edge.
+    var self = this;
+    var side = function (ref, name) { return anchorEdge(self, ref, name); };
+    var left = side(p["anchors.left"], "left");
+    var right = side(p["anchors.right"], "right");
+    var top = side(p["anchors.top"], "top");
+    var bottom = side(p["anchors.bottom"], "bottom");
+    var hCenter = side(p["anchors.horizontalCenter"], "horizontalCenter");
+    var vCenter = side(p["anchors.verticalCenter"], "verticalCenter");
+    var fill = p["anchors.fill"];
+    var centerIn = p["anchors.centerIn"];
+    var lMargin = num(p["anchors.leftMargin"]) || 0;
+    var rMargin = num(p["anchors.rightMargin"]) || 0;
+    var tMargin = num(p["anchors.topMargin"]) || 0;
+    var bMargin = num(p["anchors.bottomMargin"]) || 0;
+
+    this._centerIn = null;
+    if (fill !== undefined) {
+      var fillBox = anchorBox(self, fill);
+      if (fillBox) {
+        var lm = num(p["anchors.leftMargin"]) || 0;
+        var tm = num(p["anchors.topMargin"]) || 0;
+        x = (fillBox.x || 0) + lm;
+        y = (fillBox.y || 0) + tm;
+        width = fillBox.width === undefined ? width : fillBox.width - lm - (num(p["anchors.rightMargin"]) || 0);
+        height = fillBox.height === undefined ? height : fillBox.height - tm - (num(p["anchors.bottomMargin"]) || 0);
+      }
+    } else if (centerIn !== undefined) {
+      var centerBox = anchorBox(self, centerIn);
+      this._centerIn = centerBox || null;
+      if (centerBox) {
+        var ch = num(p["anchors.horizontalCenterOffset"]) || 0;
+        var cv = num(p["anchors.verticalCenterOffset"]) || 0;
+        if (width !== undefined) x = (centerBox.x || 0) + ((centerBox.width || 0) - width) / 2 + ch;
+        if (height !== undefined) y = (centerBox.y || 0) + ((centerBox.height || 0) - height) / 2 + cv;
+      }
+    } else {
+      if (left !== undefined) x = left + lMargin;
+      if (top !== undefined) y = top + tMargin;
+      if (left !== undefined && right !== undefined) {
+        width = right - rMargin - (left + lMargin);
+      } else if (right !== undefined && width !== undefined) {
+        x = right - rMargin - width;
+      }
+      if (top !== undefined && bottom !== undefined) {
+        height = bottom - bMargin - (top + tMargin);
+      } else if (bottom !== undefined && height !== undefined) {
+        y = bottom - bMargin - height;
+      }
+      if (hCenter !== undefined && width !== undefined) x = hCenter - width / 2;
+      if (vCenter !== undefined && height !== undefined) y = vCenter - height / 2;
+    }
+
+    // An anchored item of auto size (a Text) has no size until it is measured:
+    // remember the edge and resolve it in place(), after the measurement.
+    this._autoBottom = (bottom !== undefined && height === undefined) ? bottom - bMargin : null;
+    this._autoRight = (right !== undefined && width === undefined) ? right - rMargin : null;
+
+    if (x === undefined) x = 0;
+    if (y === undefined) y = 0;
+    var prev = this._prevBox;
+    this._box = { x: x, y: y, width: width, height: height };
+    this._prevBox = this._box;
+    if (this.el) this.place();
+    if (!prev || prev.x !== x || prev.y !== y || prev.width !== width || prev.height !== height) {
+      var dependents = this.subs.slice();
+      for (var d = 0; d < dependents.length; ++d) dependents[d]();
+    }
+
+    if (this.type === "Row" || this.type === "Column") this.layoutChildren();
+    for (var i = 0; i < this.children.length; ++i) this.children[i].render();
+    // the children now have their final sizes: place them along the row/column
+    if (this.type === "Row" || this.type === "Column") {
+      this.layoutChildren();
+      for (var c = 0; c < this.children.length; ++c) {
+        if (!invisible[this.children[c].type] && this.children[c].el) this.children[c].place();
+      }
+    }
+  };
+
+  function edgeOf(box, line) {
+    var w = box.width || 0;
+    var h = box.height || 0;
+    switch (line) {
+    case "top": return box.y || 0;
+    case "bottom": return (box.y || 0) + h;
+    case "left": return box.x || 0;
+    case "right": return (box.x || 0) + w;
+    case "verticalCenter": return (box.y || 0) + h / 2;
+    case "horizontalCenter": return (box.x || 0) + w / 2;
+    default: return undefined;
+    }
+  }
+
+  /// The box an anchor line refers to: the parent's, or a sibling's by id.
+  function anchorBox(node, ref) {
+    if (ref === undefined) return null;
+    var text = String(ref);
+    var dot = text.lastIndexOf(".");
+    var target = dot > 0 ? text.slice(0, dot) : text;
+    if (target === "parent") return node.parent ? node.parent._box : null;
+    var found = node.findId(target);
+    return found ? found._box : null;
+  }
+
+  function anchorEdge(node, ref, name) {
+    if (ref === undefined) return undefined;
+    var text = String(ref);
+    var dot = text.lastIndexOf(".");
+    var line = dot > 0 ? text.slice(dot + 1) : name;
+    var box = anchorBox(node, ref);
+    return box ? edgeOf(box, line) : undefined;
+  }
+
+  Node.prototype.place = function() {
+    var el = this.el;
+    var box = this._box;
+    el.style.position = "absolute";
+    el.style.left = (box.x || 0) + "px";
+    el.style.top = (box.y || 0) + "px";
+    if (box.width !== undefined) el.style.width = box.width + "px";
+    if (box.height !== undefined) el.style.height = box.height + "px";
+    if (this.type === "Text" && box.width === undefined) box.width = el.offsetWidth;
+    if (this.type === "Text" && box.height === undefined) box.height = el.offsetHeight;
+    if (this._centerIn && (this.props.width === undefined || this.props.height === undefined)) {
+      var cb = this._centerIn;
+      box.x = (cb.x || 0) + ((cb.width || 0) - (box.width || 0)) / 2;
+      box.y = (cb.y || 0) + ((cb.height || 0) - (box.height || 0)) / 2;
+      el.style.left = box.x + "px";
+      el.style.top = box.y + "px";
+    }
+    if (this._autoBottom !== null && this._autoBottom !== undefined) {
+      box.y = this._autoBottom - (box.height || 0);
+      el.style.top = box.y + "px";
+    }
+    if (this._autoRight !== null && this._autoRight !== undefined) {
+      box.x = this._autoRight - (box.width || 0);
+      el.style.left = box.x + "px";
+    }
+    if (this.type === "Canvas" || this.type === "Chart") this.paint();
+  };
+
+  /// A canvas repaints through its `onPaint` handler, exactly like Qt Quick's
+  /// Canvas: the handler reads `getContext("2d")` and draws.
+  Node.prototype.paint = function() {
+    var el = this.el;
+    if (!el || !el.getContext) return;
+    var width = Math.round(this._box.width || 0);
+    var height = Math.round(this._box.height || 0);
+    if (width <= 0 || height <= 0) return;
+    if (el.width !== width) el.width = width;
+    if (el.height !== height) el.height = height;
+    if (this.type === "Chart") {
+      this.drawChart();
+      return;
+    }
+    this.emit("paint");
+  };
+
+  Node.prototype.layoutChildren = function() {
+    var vertical = this.type === "Column";
+    var spacing = num(this.props.spacing) || 0;
+    var cursor = 0;
+    for (var i = 0; i < this.children.length; ++i) {
+      var child = this.children[i];
+      if (invisible[child.type]) continue;
+      var box = child._box;
+      var main = vertical ? box.height : box.width;
+      var x = vertical ? box.x : cursor;
+      var y = vertical ? cursor : box.y;
+      child._box = { x: x, y: y, width: box.width, height: box.height };
+      if (main !== undefined) cursor += main + spacing;
+    }
+  };
+
+  function domParentOf(node) {
+    var owner = node;
+    while (owner) {
+      if (owner.el) return owner.el;
+      owner = owner.parent;
+    }
+    return document.body;
+  }
+
   Node.prototype.attach = function(domParent) {
-    var el = document.createElement(builtins[this.type] || "div");
+    if (invisible[this.type]) {
+      for (var m = 0; m < this.children.length; ++m) this.children[m].attach(domParent);
+      return null;
+    }
+    this.ensureDom(domParent);
+    for (var i = 0; i < this.children.length; ++i) this.children[i].attach(this.el || domParentOf(this));
+    this.requestLayout();
+    this.runCompleted();
+    return this.el;
+  };
+
+  Node.prototype.ensureDom = function(domParent) {
+    if (invisible[this.type] || this.el) return;
+    var tag = builtins[this.type] || "div";
+    var el = document.createElement(tag);
     el.className = "qc-" + this.type;
-    if (this.type === "Row") el.style.display = "flex";
-    if (this.type === "Column") {
-      el.style.display = "flex";
-      el.style.flexDirection = "column";
+    if (tag === "div") {
+      el.style.boxSizing = "border-box";
+      el.style.margin = "0";
+      el.style.padding = "0";
+    }
+    if (this.type === "Text") el.style.whiteSpace = "pre";
+    if (this.type === "TextInput") el.style.border = "1px solid transparent";
+    if (this.type === "Flickable" || this.type === "ScrollView") el.style.overflow = "auto";
+    if (tag === "canvas") {
+      el.width = num(this.props.width) || 0;
+      el.height = num(this.props.height) || 0;
     }
     this.el = el;
-    if (typeof this.props.text === "string") el.textContent = this.props.text;
-    for (var key in this.props) {
-      if (key === "text" || key === "id") continue;
-      if (typeof this.props[key] !== "object") el.style[key] = this.props[key];
+    for (var key in this.props) this.apply(key);
+    if (domParent) domParent.appendChild(el);
+    this.wire();
+  };
+
+  // ---- signals of the built-in input types ----------------------------------
+
+  Node.prototype.wire = function() {
+    var self = this;
+    var el = this.el;
+    if (this.type === "MouseArea") {
+      var release = function() {
+        if (!self.props.pressed) return;
+        self.set("pressed", false);
+        self.emit("pressedChanged");
+        self.emit("released");
+      };
+      var move = function(event) {
+        self.set("mouseX", event.offsetX);
+        self.set("mouseY", event.offsetY);
+        self.emit("positionChanged");
+      };
+      el.addEventListener("mousedown", function(event) {
+        self.set("mouseX", event.offsetX);
+        self.set("mouseY", event.offsetY);
+        self.set("pressed", true);
+        self.emit("pressedChanged");
+        self.emit("pressed");
+      });
+      el.addEventListener("mouseup", release);
+      document.addEventListener("mouseup", release);
+      el.addEventListener("mousemove", move);
+      el.addEventListener("mouseenter", function() {
+        if (!self.props.hoverEnabled) return;
+        self.set("containsMouse", true);
+        self.emit("containsMouseChanged");
+      });
+      el.addEventListener("mouseleave", function() {
+        if (!self.props.hoverEnabled) return;
+        self.set("containsMouse", false);
+        self.emit("containsMouseChanged");
+      });
+      el.addEventListener("click", function(event) {
+        self.set("mouseX", event.offsetX);
+        self.set("mouseY", event.offsetY);
+        self.emit("clicked");
+      });
+      el.addEventListener("wheel", function(event) {
+        event.preventDefault();
+        self.emit("wheel", { angleDelta: { x: -event.deltaX, y: -event.deltaY } });
+      }, { passive: false });
+      el.style.cursor = "pointer";
+    } else if (this.type === "TextInput") {
+      el.addEventListener("input", function() {
+        self.set("text", el.value);
+        self.emit("textEdited");
+      });
+      el.addEventListener("keydown", function(event) {
+        if (event.keyCode === 13) {
+          event.preventDefault();
+          self.emit("accepted");
+        }
+      });
     }
-    domParent.appendChild(el);
-    for (var i = 0; i < this.children.length; ++i) this.children[i].attach(el);
-    return el;
+  };
+
+  // ---- models and repeaters ------------------------------------------------
+
+  Node.prototype.initModel = function() {
+    var self = this;
+    this.rows = [];
+    this.assign = function(rows) {
+      self.rows = (rows || []).slice();
+      self.emit("changed");
+      self.changed("model");
+    };
+    this.clear = function() {
+      self.rows = [];
+      self.emit("changed");
+      self.changed("model");
+    };
+    this.append = function(row) {
+      self.rows.push(row);
+      self.emit("changed");
+      self.changed("model");
+    };
+    this.get = function(index) { return self.rows[index]; };
+    Object.defineProperty(this, "count", {
+      configurable: true, enumerable: true, get: function() { return self.rows.length; }
+    });
+  };
+
+  Node.prototype.rebuild = function() {
+    this.flush();
+    var model = this.props.model;
+    var delegate = this.props.delegate;
+    var owner = this.parent;
+    if (!owner || !delegate) return;
+    if (model && model.type === "ListModel" && !this.modelSub) {
+      var self = this;
+      this.modelSub = function() { self.rebuild(); };
+      model.subs.push(this.modelSub);
+    }
+    if (this.delegates) {
+      for (var d = 0; d < this.delegates.length; ++d) removeNode(this.delegates[d], owner);
+    }
+    this.delegates = [];
+    var rows = [];
+    if (model && model.type === "ListModel") rows = model.rows;
+    else if (model && typeof model.length === "number") rows = Array.prototype.slice.call(model);
+    else if (typeof model === "number") {
+      for (var n = 0; n < model; ++n) rows.push(n);
+    }
+    for (var r = 0; r < rows.length; ++r) {
+      var root = delegate.create(owner);
+      var row = rows[r];
+      root.set("index", r);
+      root.set("model", row);
+      if (row && typeof row === "object") {
+        for (var key in row) root.set(key, row[key]);
+      }
+      this.delegates.push(root);
+      root.attach(domParentOf(owner));
+    }
+    this.requestLayout();
+  };
+
+  function removeNode(node, owner) {
+    var index = owner.children.indexOf(node);
+    if (index >= 0) owner.children.splice(index, 1);
+    if (node.el && node.el.parentNode) node.el.parentNode.removeChild(node.el);
+  }
+
+  // ---- the chart ------------------------------------------------------------
+
+  /// A chart drawn into a canvas: the same `samples`/`series`/`title` surface
+  /// the desktop shell's QtCharts component exposes.
+  Node.prototype.drawChart = function() {
+    var el = this.el;
+    if (!el || el.tagName !== "CANVAS") return;
+    var width = num(this.props.width) || el.width || 100;
+    var height = num(this.props.height) || el.height || 100;
+    if (el.width !== width) el.width = width;
+    if (el.height !== height) el.height = height;
+    var ctx = el.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    var samples = this.props.samples || [];
+    var series = this.props.series || [];
+    var windowS = num(this.props.windowS) || 20;
+    var pad = 6;
+    var top = pad;
+    var title = this.props.title;
+    if (title) {
+      ctx.fillStyle = "#333333";
+      ctx.font = "12px sans-serif";
+      ctx.fillText(String(title), pad, 14);
+      top = 22;
+    }
+    var plotW = Math.max(1, width - 2 * pad);
+    var plotH = Math.max(1, height - top - pad);
+    var tMax = 0;
+    for (var i = 0; i < samples.length; ++i) tMax = Math.max(tMax, samples[i].t || 0);
+    var tMin = tMax - windowS;
+    var vMax = 1;
+    for (var s = 0; s < series.length; ++s)
+      for (var k = 0; k < samples.length; ++k)
+        vMax = Math.max(vMax, Math.abs(samples[k][series[s].key] || 0));
+    ctx.strokeStyle = "#e4e7ea";
+    ctx.lineWidth = 1;
+    for (var g = 0; g <= 4; ++g) {
+      var gy = top + plotH * g / 4;
+      ctx.beginPath();
+      ctx.moveTo(pad, gy);
+      ctx.lineTo(pad + plotW, gy);
+      ctx.stroke();
+    }
+    for (var si = 0; si < series.length; ++si) {
+      var spec = series[si];
+      ctx.strokeStyle = spec.color || "#2c7fb8";
+      ctx.lineWidth = spec.width || 1;
+      ctx.setLineDash(spec.dash ? [4, 3] : []);
+      ctx.beginPath();
+      var started = false;
+      for (var p = 0; p < samples.length; ++p) {
+        var sample = samples[p];
+        if (!sample || sample.t === undefined || sample.t < tMin) continue;
+        var value = sample[spec.key];
+        if (typeof value !== "number") continue;
+        var px = pad + plotW * (sample.t - tMin) / windowS;
+        var py = top + plotH * (1 - (value / vMax + 1) / 2);
+        if (!started) { ctx.moveTo(px, py); started = true; }
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    var lx = pad + 6;
+    ctx.font = "11px sans-serif";
+    for (var lb = 0; lb < series.length; ++lb) {
+      if (!series[lb].label) continue;
+      ctx.fillStyle = series[lb].color || "#2c7fb8";
+      ctx.fillRect(lx, top + 4, 10, 3);
+      ctx.fillStyle = "#555555";
+      ctx.fillText(String(series[lb].label), lx + 14, top + 11);
+      lx += 14 + ctx.measureText(String(series[lb].label)).width + 12;
+    }
+  };
+
+  Node.prototype.runCompleted = function() {
+    if (this.completedHandlers) {
+      var handlers = this.completedHandlers;
+      this.completedHandlers = null;
+      for (var i = 0; i < handlers.length; ++i) handlers[i].call(this);
+    }
+    for (var c = 0; c < this.children.length; ++c) this.children[c].runCompleted();
   };
 
   var api = {
@@ -93,39 +740,92 @@
     create: function(name, parent) {
       var factory = defs[name];
       if (factory) return factory(api, parent);
-      if (!builtins[name]) {
+      if (!builtins[name] && !invisible[name]) {
         throw new Error("qmlcore: unknown component '" + name + "'");
       }
-      var node = new Node(name, parent);
-      if (parent) parent.children.push(node);
-      return node;
+      return new Node(name, parent);
     },
 
     el: function(type, parent) { return api.create(type, parent); },
 
+    /// The component's id table: what an anchor marker (`speedChart.top`)
+    /// resolves to when the tree is laid out.
+    ids: function(node, table) { node._ids = table; },
+
     prop: function(node, key, value) { node.set(key, value); },
+
+    /// A component-valued property (`delegate: ParamRow { ... }`): the factory
+    /// runs once per instantiation, with the repeater's parent as the parent.
+    comp: function(factory) {
+      return { create: function(parent) { return factory(api, parent); } };
+    },
 
     /// One-way binding; `deps` are the nodes the expression reads (its own node
     /// included), so any of their property changes re-evaluates it.
     bind: function(node, key, fn, deps) {
-      var run = function() {
+      // `force` evaluates a binding that has not been evaluated yet; a plain
+      // notification only re-runs a live one (a pending binding reads the fresh
+      // values once, when something finally reads it).
+      var run = function(force) {
         if (node.bindings[key] !== run) return;
+        if (run.pending && !force) return;
+        if (run.running) return;
+        run.running = true;
+        run.pending = false;
+        delete node._dirty[key];
         var value = fn();
-        if (node.props[key] === value) return;
-        update(node, key, value);
+        run.running = false;
+        if (same(node.props[key], value)) return;
+        node._assign(key, value);
       };
       node.bindings[key] = run;
-      run();
-      var list = (deps && deps.length) ? deps : [node];
+      node._define(key);
+      node._dirty[key] = true;
+      run.pending = true;
+      // A binding whose expression reads nothing is a constant: it evaluates
+      // once and is never re-run (a fresh `[]`/`{}` must not re-trigger it).
+      var list = (deps && deps.length) ? deps : [];
       for (var i = 0; i < list.length; ++i) {
-        if (list[i]) list[i].subs.push(run);
+        if (list[i] === "@parent") {
+          var owner = node.parent;
+          if (owner) owner.subs.push(run);
+        } else if (list[i]) {
+          list[i].subs.push(run);
+        }
       }
     },
 
-    signal: function(node, name) { node.signals[name] = node.signals[name] || []; },
+    signal: function(node, name) {
+      node.signals[name] = node.signals[name] || [];
+      if (!(name in node)) {
+        node[name] = function() {
+          node.emit.apply(node, [name].concat(Array.prototype.slice.call(arguments)));
+        };
+      }
+    },
+
+    /// `property alias text: input.text` — the property of the node, read and
+    /// written through another node's property.
+    alias: function(node, key, target, targetKey) {
+      Object.defineProperty(node, key, {
+        configurable: true,
+        enumerable: true,
+        get: function() { return target.props[targetKey]; },
+        set: function(value) { target.set(targetKey, value); }
+      });
+      target.subs.push(function() {
+        var subs = node.subs.slice();
+        for (var i = 0; i < subs.length; ++i) subs[i]();
+      });
+    },
 
     on: function(node, name, fn) {
       (node.signals[name] = node.signals[name] || []).push(fn);
+    },
+
+    /// `Component.onCompleted`: runs once the tree is attached, as in QML.
+    onCompleted: function(node, fn) {
+      (node.completedHandlers = node.completedHandlers || []).push(fn);
     },
 
     /// Root of a standalone tree (the page entry point).
@@ -178,6 +878,10 @@
       };
     }
   };
+
+  /// The Qt Quick enum names the shared sources may use.
+  global.Text = { AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, NoWrap: 0, WordWrap: 1 };
+  global.TextInput = { AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignTop: 1, AlignVerticallyCenter: 4 };
 
   global.__qc = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

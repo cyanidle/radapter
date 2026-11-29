@@ -61,6 +61,57 @@ Item {
     }
     check(raised, "a syntax error raises");
 
+    // The shared-UI slice: anchors, dotted names, a repeater delegate, ids and
+    // the deferral of Component.onCompleted.
+    auto shared = Compile(R"(
+import QtQuick;
+
+Item {
+    id: panel;
+    readonly property bool ready: true;
+    property real targetMax: 5.0;
+
+    ListModel { id: model1; }
+
+    Column {
+        id: column;
+        anchors.fill: parent;
+        spacing: 4;
+
+        Repeater {
+            model: model1;
+            delegate: Text {
+                width: column.width;
+                text: model.label;
+            }
+        }
+    }
+
+    Text {
+        id: hint;
+        anchors.top: column.bottom;
+        anchors.left: parent.left;
+        font.pixelSize: 12;
+        text: panel.targetMax > 0 ? "on" : "off";
+    }
+
+    Component.onCompleted: { panel.targetMax = 1.0; }
+}
+)", "Shared");
+
+    check(shared.contains("\"anchors.fill\", \"parent\""), "parent anchors are markers");
+    check(shared.contains("\"anchors.top\", \"column.bottom\""),
+          "a sibling anchor keeps its id and line");
+    check(shared.contains("__qc.ids(root, {"), "the id table is registered");
+    check(shared.contains("\"panel\": panel"), "the id table names the ids");
+    check(shared.contains("__qc.comp(function(__qc, parent) {"),
+          "a repeater delegate is a component factory");
+    check(shared.contains("[\"model\"].label"),
+          "a delegate reads model roles through the delegate node");
+    check(shared.contains("__qc.bind(root, \"ready\", function()"), "readonly is tolerated");
+    check(shared.contains("\"font.pixelSize\""), "a dotted property name");
+    check(shared.contains("__qc.onCompleted(root, function() {"), "onCompleted is deferred");
+
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("bind: function"), "runtime implements bindings");

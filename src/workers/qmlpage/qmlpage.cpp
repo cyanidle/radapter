@@ -101,12 +101,8 @@ public:
                "qml_page")
     {
         config = std::move(conf);
-        QFile file(QString::fromStdString(config.url));
-        if (!file.open(QIODevice::ReadOnly)) {
-            Raise("cannot read the QML page: {}", config.url);
-        }
         component = QFileInfo(QString::fromStdString(config.url)).baseName();
-        appJs = qmlcore::Compile(QString::fromUtf8(file.readAll()), component);
+        appJs = qmlcore::CompilePage(QString::fromStdString(config.url));
         Info("page {} compiled ({} bytes of JS)", component.toStdString(), appJs.size());
     }
 
