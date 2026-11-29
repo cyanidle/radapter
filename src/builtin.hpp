@@ -233,6 +233,7 @@ void process(Instance* inst);
 void stdio(Instance* inst);
 void local(Instance* inst);
 void http(Instance* inst);
+void fileserver(Instance* inst);
 
 using InitSystem = void(*)(Instance*);
 

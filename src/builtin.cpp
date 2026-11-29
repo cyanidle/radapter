@@ -958,7 +958,8 @@ namespace radapter::builtin::workers
 static InitSystem _all[] = {
     test, modbus, websocket,
     redis, sql, serial, can,
-    cyphal, process, stdio, local, http
+    cyphal, process, stdio, local, http,
+    fileserver
 };
 
 InitSystem* all = _all;
