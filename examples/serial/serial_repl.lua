@@ -7,7 +7,7 @@
 --   printf 'S\nT0.1\nM10\n' | radapter examples/serial/serial_repl.lua /dev/ttyACM0
 --
 -- Empty line asks for a status line, ":q" quits (EOF on stdin quits too), and
--- shutdown parks the drive: zero set-points and driver disabled.
+-- shutdown parks the drive: both set-points zeroed.
 
 assert(args[1], "usage: radapter serial_repl.lua <serial-port>")
 

@@ -20,7 +20,6 @@ pipe(motor, function (line)
 end)
 
 send("?")
-send("E1")
 send("T0.5")
 
 each(1000, function ()
