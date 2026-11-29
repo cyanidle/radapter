@@ -79,7 +79,8 @@ private:
             "<script src=\"/app.js\"></script>\n"
             "<script>\n"
             "var model = %2;\n"
-            "__qc.create(\"%3\", null).attach(document.getElementById(\"app\"));\n"
+            "var page = __qc.create(\"%3\", null);\n"
+            "page.attach(document.getElementById(\"app\"));\n"
             "</script>\n</body></html>\n")
             .arg(pageTitle,
                  connect.isEmpty() ? QStringLiteral("undefined") : connect,

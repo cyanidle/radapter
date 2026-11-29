@@ -39,8 +39,8 @@ Item {
 }
 )", "PoCPanel");
 
-    check(js.contains("__qc.def(\"PoCPanel\""), "module name");
-    check(js.contains("__qc.el(\"Item\", node)"), "root element");
+    check(js.contains("__qc.def(\"PoCPanel\", function(__qc, parent)"), "module name");
+    check(js.contains("__qc.el(\"Item\", parent)"), "root element");
     check(js.contains("var panel = root;"), "id declared before bindings");
     check(js.contains("__qc.prop(root, \"view\", undefined);"), "uninitialized property");
     check(js.contains("__qc.bind(root, \"title\""), "property initializer is a binding");

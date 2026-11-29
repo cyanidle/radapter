@@ -426,8 +426,8 @@ public:
 
     QString generate(QString const& name, Element const& root) {
         out.clear();
-        add(0, "__qc.def(" + jsString(name) + ", function(__qc, node) {");
-        createTree(root, "root", "node");
+        add(0, "__qc.def(" + jsString(name) + ", function(__qc, parent) {");
+        createTree(root, "root", "parent");
         for (auto& line: idDeclarations(root, "root")) {
             add(1, line);
         }
