@@ -21,6 +21,8 @@ struct QmlPageConfig : WorkerConfig {
     /// Port of the json view hub the page connects to on its own host; 0 leaves
     /// the connection to the page.
     WithDefault<uint16_t> hub = 0;
+    /// The hub namespace this page consumes (default: the component name).
+    WithDefault<std::string> view;
 };
 
 RAD_DESCRIBE(QmlPageConfig) {
@@ -28,6 +30,7 @@ RAD_DESCRIBE(QmlPageConfig) {
     RAD_MEMBER(url);
     RAD_MEMBER(title);
     RAD_MEMBER(hub);
+    RAD_MEMBER(view);
 }
 
 static QHttpServerResponse Text(QString const& body, QByteArray const& type,
@@ -43,10 +46,12 @@ class PageHandler final : public QObject, public http::Handler {
     QString const appJs;
     QString const title;
     uint16_t hub;
+    QString view;
 public:
     PageHandler(QString const& name, QString const& app, QString const& pageTitle, uint16_t hubPort,
-                QObject* parent) :
-        QObject(parent), component(name), appJs(app), title(pageTitle), hub(hubPort)
+                QString const& viewName, QObject* parent) :
+        QObject(parent), component(name), appJs(app), title(pageTitle), hub(hubPort),
+        view(viewName.isEmpty() ? name : viewName)
     {}
 
     QHttpServerResponse handle(QHttpServerRequest const& request) override {
@@ -68,8 +73,10 @@ private:
     QString bootstrapHtml() const {
         auto pageTitle = title.isEmpty() ? component : title;
         auto connect = hub
-            ? QStringLiteral("__qc.connect(\"ws://\" + location.hostname + \":%1\").view(\"%2\");")
-                  .arg(hub).arg(component)
+            ? QStringLiteral("var hub = __qc.connect(\"ws://\" + location.hostname + \":%1\");\n"
+                             "var view = hub.view(\"%2\");\n"
+                             "__qc.bridge(view, page);\n")
+                  .arg(QString::number(hub), view)
             : QString();
         return QStringLiteral(
             "<!doctype html>\n"
@@ -78,13 +85,11 @@ private:
             "<script src=\"/qmlcore/runtime.js\"></script>\n"
             "<script src=\"/app.js\"></script>\n"
             "<script>\n"
-            "var model = %2;\n"
-            "var page = __qc.create(\"%3\", null);\n"
+            "var page = __qc.create(\"%2\", null);\n"
+            "%3"
             "page.attach(document.getElementById(\"app\"));\n"
             "</script>\n</body></html>\n")
-            .arg(pageTitle,
-                 connect.isEmpty() ? QStringLiteral("undefined") : connect,
-                 component);
+            .arg(pageTitle, component, connect);
     }
 };
 
@@ -110,7 +115,8 @@ public:
     ///   http:Route("/", page:CreateHttpHandler())
     QVariant CreateHttpHandler(QVariantList) {
         auto title = QString::fromStdString(config.title);
-        auto* handler = new PageHandler(component, appJs, title, config.hub, this);
+        auto view = QString::fromStdString(config.view);
+        PageHandler* handler = new PageHandler(component, appJs, title, config.hub, view, this);
         return QVariant::fromValue<QObject*>(handler);
     }
 

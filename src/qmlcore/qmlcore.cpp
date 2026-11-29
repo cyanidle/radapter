@@ -450,6 +450,7 @@ static QStringList depsOf(QString const& expr, Scope const& scope, QString const
 static QString qualify(QString const& expr, Scope const& scope, QString const& var) {
     QString out;
     QString lastWord;
+    QChar previous;
     int i = 0;
     while (i < expr.size()) {
         auto c = expr.at(i);
@@ -463,6 +464,7 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
             ++i;
             out += expr.mid(start, i - start);
             lastWord.clear();
+            previous = quote;
             continue;
         }
         if (c.isLetter() || c == '_' || c == '$') {
@@ -475,11 +477,16 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
             auto name = expr.mid(start, i - start);
             auto afterDot = !out.isEmpty() && out.endsWith('.');
             auto isCall = i < expr.size() && expr.at(i) == '(';
-            // a local declaration (and a function's name/parameters) shadows the
-            // component's properties: only a read of a property is qualified
+            // a local declaration (and a function's name) shadows the component's
+            // properties: only a read of a property is qualified
             auto declared = lastWord == "var" || lastWord == "let" || lastWord == "const"
                 || lastWord == "function";
-            if (declared) {
+            // an object literal key (after '{' or ',') is a name, not a read
+            auto next = i;
+            while (next < expr.size() && expr.at(next).isSpace()) ++next;
+            auto key = next < expr.size() && expr.at(next) == ':'
+                && (previous == '{' || previous == ',');
+            if (declared || key) {
                 out += name;
             } else if (!afterDot && !isCall && name == "parent") {
                 out += var + ".parent";
@@ -491,10 +498,14 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
                 out += name;
             }
             lastWord = name;
+            previous = name.back();
             continue;
         }
         out += c;
-        if (!c.isSpace()) lastWord.clear();
+        if (!c.isSpace()) {
+            lastWord.clear();
+            previous = c;
+        }
         ++i;
     }
     return out;
@@ -621,6 +632,9 @@ private:
                 Element child{stmt.type, stmt.children};
                 Scope nestedScope;
                 collectScope(child.body, nestedScope);
+                // a delegate also sees the ids of the component that declares it
+                // (they are closure variables of the enclosing factory)
+                nestedScope.ids.unite(scope.ids);
                 Emitter nested(std::move(nestedScope), indent + 2);
                 nested.emitComponent(child);
                 add(indent, "__qc.prop(" + var + ", " + jsString(stmt.name)

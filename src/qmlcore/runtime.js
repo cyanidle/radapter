@@ -36,6 +36,9 @@
     this.parent = parent || null;
     this.children = [];
     this.props = Object.create(null);
+    // a node is visible unless a binding says otherwise (an unresolved binding
+    // yields undefined, which must hide the item, as `visible: false` would)
+    this.props.visible = true;
     this.signals = Object.create(null);
     this.bindings = Object.create(null);
     this.subs = [];
@@ -117,6 +120,11 @@
   };
 
   Node.prototype.set = function(key, value) {
+    var alias = this._aliases && this._aliases[key];
+    if (alias) {
+      alias.target.set(alias.key, value);
+      return;
+    }
     if (same(this.props[key], value)) {
       if (this.type === "Chart") this.drawChart();
       return;
@@ -130,6 +138,11 @@
 
   /// A write that keeps the binding on the property (the binding's own value).
   Node.prototype._assign = function(key, value) {
+    var alias = this._aliases && this._aliases[key];
+    if (alias) {
+      alias.target.set(alias.key, value);
+      return;
+    }
     this._define(key);
     this.props[key] = value;
     this.changed(key);
@@ -162,7 +175,7 @@
     for (var i = 0; i < listeners.length; ++i) listeners[i].apply(this, args);
   };
 
-  var LAYOUT_KEYS = { width: 1, height: 1, x: 1, y: 1, spacing: 1, visible: 1 };
+  var LAYOUT_KEYS = { width: 1, height: 1, x: 1, y: 1, spacing: 1 };
 
   function geometryKey(key) {
     return key === "width" || key === "height" || key === "x" || key === "y";
@@ -190,7 +203,11 @@
         el.textContent = value === undefined ? "" : String(value);
       }
       break;
-    case "color": el.style.color = value; break;
+    case "color":
+      // a Rectangle's `color` is its fill; a Text's is the glyph colour
+      if (this.type === "Rectangle") el.style.backgroundColor = value;
+      else el.style.color = value;
+      break;
     case "font.pixelSize": el.style.fontSize = value + "px"; break;
     case "font.bold": el.style.fontWeight = value ? "bold" : "normal"; break;
     case "font.italic": el.style.fontStyle = value ? "italic" : "normal"; break;
@@ -199,7 +216,7 @@
     case "border.width": el.style.borderWidth = value + "px"; if (value) el.style.borderStyle = "solid"; break;
     case "border.color": el.style.borderColor = value; break;
     case "opacity": el.style.opacity = value; break;
-    case "visible": el.style.visibility = value === false ? "hidden" : ""; break;
+    case "visible": el.style.visibility = (value === undefined || !value) ? "hidden" : ""; break;
     case "horizontalAlignment":
       el.style.textAlign = value === 1 ? "left" : (value === 2 ? "right" : "center");
       break;
@@ -395,12 +412,19 @@
   }
 
   /// The box an anchor line refers to: the parent's, or a sibling's by id.
+  /// The box an anchor line refers to: the parent's, or a sibling's by id. A
+  /// node's own box is stored relative to its parent, so the parent's box is
+  /// seen at the origin (that is what an anchor inside it means).
   function anchorBox(node, ref) {
     if (ref === undefined) return null;
     var text = String(ref);
     var dot = text.lastIndexOf(".");
     var target = dot > 0 ? text.slice(0, dot) : text;
-    if (target === "parent") return node.parent ? node.parent._box : null;
+    if (target === "parent") {
+      if (!node.parent) return null;
+      var parent = node.parent._box;
+      return { x: 0, y: 0, width: parent.width, height: parent.height };
+    }
     var found = node.findId(target);
     return found ? found._box : null;
   }
@@ -807,6 +831,7 @@
     /// `property alias text: input.text` — the property of the node, read and
     /// written through another node's property.
     alias: function(node, key, target, targetKey) {
+      (node._aliases = node._aliases || Object.create(null))[key] = { target: target, key: targetKey };
       Object.defineProperty(node, key, {
         configurable: true,
         enumerable: true,
@@ -830,6 +855,59 @@
 
     /// Root of a standalone tree (the page entry point).
     component: function() { return new Node("Item", null); },
+
+    /// A text lookup over a pushed `{ru: {key: text}, en: {key: text}}` table:
+    /// the chrome strings arrive from the model, so the page carries no table of
+    /// its own and the desktop and the browser read the very same entries.
+    lookup: function(strings, lang) {
+      var tables = strings || {};
+      var table = tables[lang] || tables.en || {};
+      var fallback = tables.en || {};
+      return {
+        lang: lang,
+        t: function(key) {
+          var text = table[key];
+          if (text === undefined) text = fallback[key];
+          return text === undefined ? key : text;
+        },
+        tf: function(key, args) {
+          var text = "" + this.t(key);
+          var list = args === undefined ? [] : (args.length === undefined ? [args] : args);
+          for (var i = 0; i < list.length; ++i) text = text.replace("%" + (i + 1), list[i]);
+          return text;
+        }
+      };
+    },
+
+    /// Bind a json hub view to a component: every pushed key lands on the
+    /// component (`page.set(key, value)`), `send()` goes back over the same
+    /// socket, and a pushed `{strings, lang}` pair becomes the `tr` lookup.
+    /// The component fills the page window.
+    bridge: function(view, page) {
+      page.send = function(msg) { view.send(msg); };
+      var lastStrings = null;
+      var lastLang = null;
+      var push = function() {
+        for (var key in view.props) page.set(key, view.props[key]);
+        var strings = page.props.strings;
+        var lang = page.props.lang;
+        if (strings !== lastStrings || lang !== lastLang) {
+          lastStrings = strings;
+          lastLang = lang;
+          page.set("tr", api.lookup(strings, lang === undefined ? "ru" : lang));
+        }
+      };
+      view.subs.push(push);
+      push();
+      if (typeof window !== "undefined" && window.addEventListener) {
+        var fit = function() {
+          page.set("width", window.innerWidth);
+          page.set("height", window.innerHeight);
+        };
+        fit();
+        window.addEventListener("resize", fit);
+      }
+    },
 
     /// Connect to a radapter json view hub (`webgui.lua`'s websocket): every
     /// incoming `{namespace: {key: value, ...}}` message updates that
