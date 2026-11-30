@@ -77,9 +77,10 @@ public:
         auto const& path = request.path;
         if (path == "/" || path == "/index.html") {
             // `?panel=<tab>` only names a panel this page hosts: the names are
-            // the namespaces it bridges, never free text from the URL. An
-            // unknown one is ignored and the shell comes up tabbed — a URL that
-            // can mount a component as a shell must be a URL that can inject.
+            // the page properties its shell mounts (`views`), never free text
+            // from the URL. An unknown one is ignored and the shell comes up
+            // tabbed — a URL that can mount a component as a shell must be a
+            // URL that can inject.
             QString const panel = request.query.value("panel").toString();
             return Text(bootstrapHtml(views.contains(panel) ? panel : QString()),
                         "text/html; charset=utf-8");
