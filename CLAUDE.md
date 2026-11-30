@@ -452,7 +452,7 @@ connection; an idle keep-alive connection is dropped after 30 s. Static files co
 otherwise) plus Lua routes — `root` is optional, a routes-only server is legal.
 
 ```lua
-local http = HttpServer { port = 8080, root = "web/build.web" }
+local http = HttpServer { port = 8080, root = "/srv/site" }
 http:Route("/api/state", function(req)          -- exact path
     return { status = 200, content_type = "application/json",
              body = json_encode({ method = req.method, query = req.query }) }
