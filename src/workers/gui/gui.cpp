@@ -90,11 +90,10 @@ public:
     {}
 
     Q_INVOKABLE radapter::gui::GuiModel* branch(QString const& key) {
-        if (auto existing = qobject_cast<GuiModel*>(value(key).value<QObject*>())) {
-            return existing;
+        auto* child = childNode(key);
+        if (value(key).value<QObject*>() != child) {
+            QQmlPropertyMap::insert(key, QVariant::fromValue<QObject*>(child));
         }
-        auto* child = new GuiModel(_worker, this, key, this);
-        QQmlPropertyMap::insert(key, QVariant::fromValue<QObject*>(child));
         return child;
     }
 
@@ -113,6 +112,13 @@ protected:
     QVariant updateValue(const QString& key, const QVariant& input) override;
 
 private:
+    GuiModel* childNode(QString const& key) {
+        if (auto existing = qobject_cast<GuiModel*>(value(key).value<QObject*>())) {
+            return existing;
+        }
+        return new GuiModel(_worker, this, key, this);
+    }
+
     QVariant wrapPath(QVariant payload) const;
 
     QMLWorker* _worker;
@@ -285,7 +291,13 @@ void GuiModel::applyIncoming(QVariant const& msg) {
     auto map = msg.toMap();
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
         if (it.value().metaType().id() == QMetaType::QVariantMap) {
-            branch(it.key())->applyIncoming(it.value());
+            // fill the child first, then publish it: a QML binding on this key
+            // must not see a half-filled node and latch onto an empty one
+            auto* child = childNode(it.key());
+            child->applyIncoming(it.value());
+            if (value(it.key()).value<QObject*>() != child) {
+                QQmlPropertyMap::insert(it.key(), QVariant::fromValue<QObject*>(child));
+            }
         } else {
             QQmlPropertyMap::insert(it.key(), it.value());
         }
