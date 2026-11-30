@@ -61,6 +61,23 @@ Item {
     }
     check(raised, "a syntax error raises");
 
+    // A value that runs into the next property (no ';' terminator) must fail
+    // loudly: it compiles into valid-looking but wrong JS otherwise.
+    raised = false;
+    try {
+        Compile("Item { property int first: 1\n property int second: 2 }", "missing.qml");
+    } catch (std::exception& e) {
+        raised = true;
+    }
+    check(raised, "an unterminated value raises");
+
+    // … while a ternary at the value's top level is fine (its ':' is not a
+    // property name).
+    auto ternary = Compile("Item { property int first: 1; property bool on: first > 0 ? true : false; }",
+                           "ternary.qml");
+    check(ternary.contains("?"), "a top-level ternary compiles");
+
+
     // The shared-UI slice: anchors, dotted names, a repeater delegate, ids and
     // the deferral of Component.onCompleted.
     auto shared = Compile(R"(

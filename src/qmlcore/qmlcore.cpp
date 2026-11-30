@@ -319,6 +319,7 @@ private:
     QString captureValue() {
         QString out;
         int depth = 0;
+        int pendingTernary = 0;
         while (true) {
             if (tok.kind == Token::End) fail(QStringLiteral("unexpected end of file in an expression"));
             if (depth == 0 && tok.kind == Token::Punct && tok.text == ";") {
@@ -330,6 +331,16 @@ private:
             if (depth == 0 && tok.kind == Token::Punct && tok.text == "}") {
                 return out.trimmed();
             }
+            // `name:` at the top level of a value is the next property, not a
+            // part of this expression: the value was not terminated
+            if (depth == 0 && tok.kind == Token::Ident) {
+                auto const& next = peek();
+                if (next.kind == Token::Punct && next.text == ":" && pendingTernary == 0) {
+                    fail(QStringLiteral("missing ';' after the value ('%1:' follows)").arg(tok.text));
+                }
+            }
+            if (depth == 0 && tok.kind == Token::Punct && tok.text == "?") ++pendingTernary;
+            if (depth == 0 && tok.kind == Token::Punct && tok.text == ":" && pendingTernary > 0) --pendingTernary;
             if (tok.kind == Token::Punct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) ++depth;
             if (tok.kind == Token::Punct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) --depth;
             if (!out.isEmpty() && needsSpace(out.back(), tok)) out += ' ';
