@@ -338,6 +338,9 @@ private:
         QString out;
         int depth = 0;
         int pendingTernary = 0;
+        // a `function(...) { … }` value is a literal whose body closes it: there
+        // is no ';' after it, so its final '}' ends the value
+        bool functionValue = tok.kind == Token::Ident && tok.text == "function";
         while (true) {
             if (tok.kind == Token::End) fail(QStringLiteral("unexpected end of file in an expression"));
             if (depth == 0 && tok.kind == Token::Punct && tok.text == ";") {
@@ -361,9 +364,11 @@ private:
             if (depth == 0 && tok.kind == Token::Punct && tok.text == ":" && pendingTernary > 0) --pendingTernary;
             if (tok.kind == Token::Punct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) ++depth;
             if (tok.kind == Token::Punct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) --depth;
+            auto const wasClose = tok.kind == Token::Punct && tok.text == "}";
             if (!out.isEmpty() && needsSpace(out.back(), tok)) out += ' ';
             out += tok.text;
             advance();
+            if (functionValue && wasClose && depth == 0) return out.trimmed();
         }
     }
 
@@ -407,11 +412,43 @@ static QString idName(QString const& expr) {
     return name;
 }
 
+/// The properties every Item has. A shared source reads them bare (`width`,
+/// `height`, `visible`) exactly as it does its own, so they belong to the scope;
+/// without them a binding compiles to a bare `width` — a ReferenceError that
+/// leaves the item on its default.
+static QSet<QString> const& itemPropertyNames() {
+    static QSet<QString> const names = {
+        "x", "y", "z", "width", "height", "opacity", "visible", "enabled", "focus",
+        "activeFocus", "rotation", "scale", "clip", "anchors", "children",
+        "resources", "states", "implicitWidth", "implicitHeight", "objectName"
+    };
+    return names;
+}
+
+/// The methods the base items carry; QML resolves a bare call in the item.
+static QSet<QString> const& itemMethodNames() {
+    static QSet<QString> const names = { "requestPaint", "forceActiveFocus", "update" };
+    return names;
+}
+
+/// The properties a MouseArea has: the shared panels read them bare inside the
+/// area's own handlers and bindings (`pressedButtons`, `containsMouse`).
+static QSet<QString> const& mouseAreaPropertyNames() {
+    static QSet<QString> const names = {
+        "pressed", "pressedButtons", "acceptedButtons", "containsMouse", "hoverEnabled",
+        "mouseX", "mouseY", "cursorShape", "propagateComposedEvents", "preventStealing",
+        "dragThreshold"
+    };
+    return names;
+}
+
 static void collectScope(std::vector<Stmt> const& body, Scope& scope) {
     // `model` and `index` are the repeater delegate's implicit names (QML gives
     // a delegate both); they are read bare, exactly like a property.
     scope.props.insert(QStringLiteral("model"));
     scope.props.insert(QStringLiteral("index"));
+    scope.props.unite(itemPropertyNames());
+    scope.props.unite(mouseAreaPropertyNames());
     for (auto& stmt: body) {
         if (stmt.kind == Stmt::Binding && stmt.name == "id") {
             scope.ids.insert(idName(stmt.expr));
@@ -494,14 +531,28 @@ static QSet<QString> localsOf(QString const& expr) {
     QSet<QString> out;
     auto it = pattern.globalMatch(expr);
     while (it.hasNext()) out.insert(it.next().captured(1));
+    // a parameter list binds names too (`function line(points, width, dashed)`),
+    // and a bare `width` in that body is the parameter, not the item's property
+    static QRegularExpression const params(
+        QStringLiteral("function\\s*(?:[A-Za-z_$][A-Za-z0-9_$]*)?\\s*\\(([^)]*)\\)"));
+    static QRegularExpression const name(QStringLiteral("^\\s*([A-Za-z_$][A-Za-z0-9_$]*)"));
+    auto it2 = params.globalMatch(expr);
+    while (it2.hasNext()) {
+        for (auto& part: it2.next().captured(1).split(',', Qt::SkipEmptyParts)) {
+            auto m = name.match(part);
+            if (m.hasMatch()) out.insert(m.captured(1));
+        }
+    }
     return out;
 }
 
 /// Qualify bare property reads with the enclosing node: a QML expression sees
 /// its component's properties unqualified, JS does not. `parent` is the node's
 /// parent, as in QML.
-static QString qualify(QString const& expr, Scope const& scope, QString const& var) {
+static QString qualify(QString const& expr, Scope const& scope, QString const& var,
+                       QSet<QString> const& extraLocals = {}) {
     auto locals = localsOf(expr);
+    locals.unite(extraLocals);
     QString out;
     QString lastWord;
     QChar previous;
@@ -546,11 +597,14 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
                 // a call to a method of this very component: QML finds it in the
                 // component's scope, JS must go through the root node
                 out += "root[\"" + name + "\"]";
-            } else if (!afterDot && !isCall && name == "parent") {
+            } else if (!afterDot && isCall && itemMethodNames().contains(name)) {
+                // a method of the item itself (`requestPaint` on a Canvas)
+                out += var + "[\"" + name + "\"]";
+            } else if (!afterDot && !isCall && !locals.contains(name) && name == "parent") {
                 out += var + ".parent";
             } else if (!afterDot && !isCall && scope.ids.contains(name)) {
                 out += name;
-            } else if (!afterDot && !isCall && scope.props.contains(name)) {
+            } else if (!afterDot && !isCall && !locals.contains(name) && scope.props.contains(name)) {
                 out += var + "[\"" + name + "\"]";
             } else {
                 out += name;
@@ -723,15 +777,20 @@ private:
                 addBinding(stmt.name, stmt.expr, var, indent);
                 break;
             case Stmt::Function: {
+                // the parameters are locals of the body: `qualify` must not take
+                // one of them for a property of the item
+                auto params = stmt.params.join(", ");
                 add(indent, var + "[" + jsString(stmt.name) + "] = function("
-                    + stmt.params.join(", ") + ") {");
-                add(indent + 1, blockBody(qualify(stmt.expr, scope, var)));
+                    + params + ") {");
+                add(indent + 1, blockBody(qualify(stmt.expr, scope, var,
+                    QSet<QString>(stmt.params.begin(), stmt.params.end()))));
                 add(indent, "};");
                 break;
             }
             case Stmt::Handler: {
                 auto params = stmt.params.isEmpty() ? QStringLiteral("event")
                                                     : stmt.params.join(", ");
+                QSet<QString> bound(stmt.params.begin(), stmt.params.end());
                 if (stmt.type == "component") {
                     add(indent, "__qc.onCompleted(" + var + ", function() {");
                 } else if (stmt.type == "keys") {
@@ -741,7 +800,7 @@ private:
                     add(indent, "__qc.on(" + var + ", " + jsString(stmt.name)
                         + ", function(" + (stmt.params.isEmpty() ? QString() : params) + ") {");
                 }
-                add(indent + 1, blockBody(qualify(stmt.expr, scope, var)));
+                add(indent + 1, blockBody(qualify(stmt.expr, scope, var, bound)));
                 add(indent, "});");
                 break;
             }

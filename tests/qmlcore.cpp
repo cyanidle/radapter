@@ -178,6 +178,24 @@ Item {
           "a block binding becomes the function body");
     check(!block.contains("return ({var"), "a block binding is not wrapped as a value");
 
+    // A `function(...) { … }` value is a literal: its body closes it, so a
+    // property may follow without a ';' (native QML allows exactly that)
+    auto funValue = Compile(R"(
+import QtQuick;
+
+Item {
+    property var send;
+    Text { text: "a"; }
+    Item {
+        x: function() { return 1; }
+        y: 2;
+    }
+}
+)", "FunValue");
+    check(funValue.contains("__qc.bind(child2, \"x\", function() { return (function()"),
+          "a function literal is a value like any other");
+    check(funValue.contains("__qc.bind(child2, \"y\""), "a property after a function value parses");
+
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("initTimer") && runtime.contains("syncTimer"),
@@ -203,6 +221,8 @@ Item {
           "a binary payload rides the json hub as {__bytes}");
     check(runtime.contains("initFileDialog") && runtime.contains("dialogFiles"),
           "a FileDialog is the browser's own picker");
+    check(runtime.contains("sourceName: function"),
+          "the page's tr lookup names cart identifiers like the desktop's");
 
     if (failures) {
         return 1;

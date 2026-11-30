@@ -86,6 +86,13 @@
 
   // ---- properties -----------------------------------------------------------
 
+  /// The binding being evaluated. QML captures a dependency on every property
+  /// an expression reads; a compiled dep list cannot, because a model object is
+  /// handed to the page at runtime (`shell.model.tuner_params` depends on the
+  /// model's own key, not on `shell`). So a read of any node's property inside a
+  /// binding subscribes that node to it, exactly like QML does.
+  var tracking = null;
+
   /// QML expressions read a property as `node.name`, and dotted names as
   /// `node.font.pixelSize`; storage is flat (`props["font.pixelSize"]`), so
   /// every property the node gets is also defined as an accessor.
@@ -94,10 +101,12 @@
     if (dot < 0) {
       if (Object.prototype.hasOwnProperty.call(this, key)) return;
       if (typeof this[key] === "function") return;
+      var self = this;
       Object.defineProperty(this, key, {
         configurable: true,
         enumerable: true,
         get: function() {
+          if (tracking && self.subs.indexOf(tracking) < 0) self.subs.push(tracking);
           var binding = this.bindings[key];
           if (binding && this._dirty[key]) binding(true);
           var value = this.props[key];
@@ -264,6 +273,13 @@
       break;
     case "horizontalAlignment":
       el.style.textAlign = value === 1 ? "left" : (value === 2 ? "right" : "center");
+      break;
+    case "verticalAlignment":
+      if (value === undefined) break;
+      // a box taller than its glyphs: a flex container centres the text block
+      el.style.display = "flex";
+      el.style.alignItems = value === 32 ? "flex-start"
+        : (value === 64 ? "flex-end" : "center");
       break;
     case "wrapMode": el.style.whiteSpace = value ? "pre-wrap" : "pre"; break;
     case "z": el.style.zIndex = value; break;
@@ -952,7 +968,7 @@
   Node.prototype.initFileDialog = function() {
     var self = this;
     this.open = function() {
-      var save = (self.props.fileMode | 0) === 1;
+      var save = (self.props.fileMode | 0) === 2;   // FileDialog.SaveFile
       if (save) {
         var name = self.props.defaultSuffix ? "map." + self.props.defaultSuffix : "file";
         var chosen = global.prompt ? global.prompt(String(self.props.title || ""), name) : null;
@@ -1219,6 +1235,23 @@
       return { create: function(parent) { return factory(api, parent); } };
     },
 
+    /// Hand the page a file: the host produced bytes (a dumped map) and a
+    /// browser cannot write a path, so it saves them under the given name. The
+    /// counterpart of FileDialog's emulation — a namespace's `download` key is
+    /// that call (`{download = {name, data}}`), which a native window never
+    /// sees because it writes the file itself.
+    saveFile: function(name, data) {
+      if (typeof document === "undefined" || typeof Blob === "undefined") return;
+      var url = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+      var link = document.createElement("a");
+      link.href = url;
+      link.download = String(name);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(function() { URL.revokeObjectURL(url); }, 0);
+    },
+
     /// One-way binding; `deps` are the nodes the expression reads (its own node
     /// included), so any of their property changes re-evaluates it.
     bind: function(node, key, fn, deps) {
@@ -1232,8 +1265,15 @@
         run.running = true;
         run.pending = false;
         delete node._dirty[key];
-        var value = fn();
-        run.running = false;
+        var previous = tracking;
+        tracking = run;
+        var value;
+        try {
+          value = fn();
+        } finally {
+          tracking = previous;
+          run.running = false;
+        }
         if (same(node.props[key], value)) return;
         node._assign(key, value);
       };
@@ -1320,6 +1360,14 @@
           var list = args === undefined ? [] : (args.length === undefined ? [args] : args);
           for (var i = 0; i < list.length; ++i) text = text.replace("%" + (i + 1), list[i]);
           return text;
+        },
+        /// Cart-side identifiers (`nav`, `teleop`, `keyboard`) arrive as words
+        /// and are translated when the table knows them, as on the desktop.
+        sourceName: function(value) {
+          var word = String(value);
+          var text = table["source_" + word];
+          if (text === undefined) text = fallback["source_" + word];
+          return text === undefined ? word : text;
         }
       };
     },
@@ -1341,7 +1389,12 @@
       var lastLang = null;
       var push = function() {
         var head = prefix ? prefix + "_" : "";
-        for (var key in view.props) page.set(head + key, inflate(view.props[key]));
+        for (var key in view.props) {
+          var value = inflate(view.props[key]);
+          page.set(head + key, value);
+          // a namespace's `download` is a file the host hands the page
+          if (key === "download" && value && value.data) api.saveFile(value.name, value.data);
+        }
         // the chrome strings ride the flat view
         var strings = prefix ? page.props.strings : view.props.strings;
         var lang = prefix ? page.props.lang : view.props.lang;
@@ -1421,8 +1474,11 @@
   };
 
   /// The Qt Quick enum names the shared sources may use.
-  global.Text = { AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, NoWrap: 0, WordWrap: 1 };
+  global.Text = { AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignJustify: 8,
+                  AlignTop: 32, AlignBottom: 64, AlignVCenter: 128, NoWrap: 0, WordWrap: 1 };
   global.TextInput = { AlignLeft: 1, AlignRight: 2, AlignHCenter: 4, AlignTop: 1, AlignVerticallyCenter: 4 };
+  /// FileDialog modes: the runtime renders the dialog as the browser's picker.
+  global.FileDialog = { OpenFile: 0, OpenFiles: 1, SaveFile: 2 };
 
   global.__qc = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
