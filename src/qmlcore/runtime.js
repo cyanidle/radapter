@@ -909,10 +909,11 @@
       }
     },
 
-    /// Connect to a radapter json view hub (`webgui.lua`'s websocket): every
-    /// incoming `{namespace: {key: value, ...}}` message updates that
-    /// namespace's view, and `view.send(msg)` goes back over the same socket —
-    /// the very object a desktop panel gets as `model` from the GuiModel.
+    /// Connect to a radapter json view hub (a `WebsocketServer` with
+    /// `protocol = "json"`): every incoming `{namespace: {key: value, ...}}`
+    /// message updates that namespace's view, and `view.send(msg)` goes back
+    /// over the same socket — the very object a desktop panel gets as `model`
+    /// from the GuiModel.
     connect: function(url) {
       var views = Object.create(null);
       var socket = null;
