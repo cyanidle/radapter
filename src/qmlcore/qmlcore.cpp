@@ -467,10 +467,23 @@ static QStringList depsOf(QString const& expr, Scope const& scope, QString const
     return deps;
 }
 
+/// Names a block declares itself (`var f = ...`, `let x`, `const y`, and the
+/// `function f(...)` helpers a method keeps to itself): a call to one of those
+/// is a call to the local, never to a method of the component.
+static QSet<QString> localsOf(QString const& expr) {
+    static QRegularExpression const pattern(
+        QStringLiteral("\\b(?:var|let|const|function)\\s+([A-Za-z_$][A-Za-z0-9_$]*)"));
+    QSet<QString> out;
+    auto it = pattern.globalMatch(expr);
+    while (it.hasNext()) out.insert(it.next().captured(1));
+    return out;
+}
+
 /// Qualify bare property reads with the enclosing node: a QML expression sees
 /// its component's properties unqualified, JS does not. `parent` is the node's
 /// parent, as in QML.
 static QString qualify(QString const& expr, Scope const& scope, QString const& var) {
+    auto locals = localsOf(expr);
     QString out;
     QString lastWord;
     QChar previous;
@@ -511,7 +524,7 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
                 && (previous == '{' || previous == ',');
             if (declared || key) {
                 out += name;
-            } else if (!afterDot && isCall && scope.functions.contains(name)) {
+            } else if (!afterDot && isCall && !locals.contains(name) && scope.functions.contains(name)) {
                 // a call to a method of this very component: QML finds it in the
                 // component's scope, JS must go through the root node
                 out += "root[\"" + name + "\"]";

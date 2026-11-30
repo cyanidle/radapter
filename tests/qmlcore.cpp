@@ -146,6 +146,17 @@ Item {
     check(!methods.contains("clampToStep(next)"),
           "no bare call to a sibling method survives");
 
+    // … unless the block declares the name itself: a local shadows the method.
+    auto localFn = Compile(R"(
+import QtQuick;
+
+Item {
+    function f() { return 0; }
+    function g() { var f = function() { return 1; }; return f(); }
+}
+)", "LocalFn");
+    check(!localFn.contains("root[\"f\"]()"), "a local function shadows the component's method");
+
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("anchorBox") && runtime.contains("absoluteOf"),

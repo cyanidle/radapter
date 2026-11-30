@@ -273,12 +273,35 @@
       if (value) el.classList.add("qc-selected");
       else el.classList.remove("qc-selected");
       break;
+    case "enabled":
+      // a disabled control takes no input, and a theme can grey it (`qc-disabled`)
+      if (value === false) {
+        el.style.pointerEvents = "none";
+        el.classList.add("qc-disabled");
+      } else {
+        el.style.pointerEvents = "";
+        el.classList.remove("qc-disabled");
+      }
+      break;
     case "contentY": if (this.el) this.el.scrollTop = num(value) || 0; break;
     }
   };
 
   var rendering = false;
   var layoutPending = false;
+  var layoutSuspend = 0;
+
+  /// Run a block that changes many nodes (a delegate rebuild, building a
+  /// subtree) without rendering after each one: the block asks for one layout
+  /// when it is done, instead of the root re-rendering per property write.
+  function suspendLayout(fn) {
+    ++layoutSuspend;
+    try {
+      return fn();
+    } finally {
+      --layoutSuspend;
+    }
+  }
 
   Node.prototype.requestLayout = function() {
     var root = this;
@@ -286,9 +309,9 @@
     // a tree that is not attached yet has no geometry to compute (and its
     // bindings must not run before the parent has handed it its properties)
     if (!root.el) return;
-    // a property change caused by the layout itself is handled by another pass,
-    // not by a nested render
-    if (rendering) {
+    // a property change caused by the layout (or by a block that is building
+    // the tree) is handled by another pass, not by a nested render
+    if (rendering || layoutSuspend > 0) {
       layoutPending = true;
       return;
     }
@@ -586,14 +609,24 @@
     return document.body;
   }
 
+  /// The entry point that builds a subtree's DOM and lays the page out once:
+  /// a layout request per node would render the whole root again for every
+  /// element a delegate brings (recreating the tuner's parameter list did
+  /// exactly that — thousands of full passes for one rebuild).
   Node.prototype.attach = function(domParent) {
+    var self = this;
+    suspendLayout(function() { self.attachTree(domParent); });
+    this.requestLayout();
+    return this.el;
+  };
+
+  Node.prototype.attachTree = function(domParent) {
     if (invisible[this.type]) {
-      for (var m = 0; m < this.children.length; ++m) this.children[m].attach(domParent);
+      for (var m = 0; m < this.children.length; ++m) this.children[m].attachTree(domParent);
       return null;
     }
     this.ensureDom(domParent);
-    for (var i = 0; i < this.children.length; ++i) this.children[i].attach(this.el || domParentOf(this));
-    this.requestLayout();
+    for (var i = 0; i < this.children.length; ++i) this.children[i].attachTree(this.el || domParentOf(this));
     this.runCompleted();
     return this.el;
   };
@@ -712,6 +745,12 @@
   };
 
   Node.prototype.rebuild = function() {
+    var self = this;
+    suspendLayout(function() { self.rebuildRows(); });
+    this.requestLayout();
+  };
+
+  Node.prototype.rebuildRows = function() {
     this.flush();
     var model = this.props.model;
     var delegate = this.props.delegate;
@@ -741,9 +780,8 @@
         for (var key in row) root.set(key, row[key]);
       }
       this.delegates.push(root);
-      root.attach(domParentOf(owner));
+      root.attachTree(domParentOf(owner));
     }
-    this.requestLayout();
   };
 
   function removeNode(node, owner) {
