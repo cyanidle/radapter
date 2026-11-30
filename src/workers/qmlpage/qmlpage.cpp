@@ -21,6 +21,16 @@ struct QmlPageConfig : WorkerConfig {
     WithDefault<uint16_t> hub = 0;
     /// The hub namespace this page consumes (default: the component name).
     WithDefault<std::string> view;
+    /// More hub namespaces, as `{ page_property = namespace }`: a page hosting
+    /// several panels gets one model per panel (`page.tuner = hub.view("tuner")`).
+    /// The `view` entry above stays the flat one (its keys land on the page
+    /// itself); when this is set the page is a shell and the entry named by
+    /// `view` is bridged as a model too, under that name.
+    WithDefault<std::map<QString, QString>> views;
+    /// A stylesheet for the generated DOM (`/theme.css`), linked after the
+    /// runtime so it overrides the base rules: the page is styled separately
+    /// from the QML, which carries the structure and the model bindings only.
+    WithDefault<std::string> theme;
 };
 
 RAD_DESCRIBE(QmlPageConfig) {
@@ -29,6 +39,8 @@ RAD_DESCRIBE(QmlPageConfig) {
     RAD_MEMBER(title);
     RAD_MEMBER(hub);
     RAD_MEMBER(view);
+    RAD_MEMBER(views);
+    RAD_MEMBER(theme);
 }
 
 static http::Response Text(QString const& body, QByteArray const& type, int status = 200)
@@ -45,13 +57,18 @@ class PageHandler final : public QObject, public http::Handler {
     QString const component;
     QString const appJs;
     QString const title;
+    QString const theme;
     uint16_t hub;
     QString view;
+    /// `{ page_property = hub_namespace }` for a page hosting several panels; the
+    /// `view` entry, when it is here, is bridged as a model under that name.
+    QMap<QString, QString> views;
 public:
-    PageHandler(QString const& name, QString const& app, QString const& pageTitle, uint16_t hubPort,
-                QString const& viewName, QObject* parent) :
-        QObject(parent), component(name), appJs(app), title(pageTitle), hub(hubPort),
-        view(viewName.isEmpty() ? name : viewName)
+    PageHandler(QString const& name, QString const& app, QString const& pageTitle,
+                QString const& themeCss, uint16_t hubPort, QString const& viewName,
+                QMap<QString, QString> const& viewMap, QObject* parent) :
+        QObject(parent), component(name), appJs(app), title(pageTitle), theme(themeCss),
+        hub(hubPort), view(viewName.isEmpty() ? name : viewName), views(viewMap)
     {}
 
     http::Response handle(http::Request const& request) override {
@@ -62,6 +79,9 @@ public:
         if (path == "/app.js") {
             return Text(appJs, "application/javascript");
         }
+        if (path == "/theme.css" && !theme.isEmpty()) {
+            return Text(theme, "text/css; charset=utf-8");
+        }
         if (path == "/qmlcore/runtime.js") {
             return Text(qmlcore::RuntimeSource(), "application/javascript");
         }
@@ -71,15 +91,35 @@ public:
 private:
     QString bootstrapHtml() const {
         auto pageTitle = title.isEmpty() ? component : title;
-        auto connect = hub
-            ? QStringLiteral("var hub = __qc.connect(\"ws://\" + location.hostname + \":%1\");\n"
-                             "var view = hub.view(\"%2\");\n"
-                             "__qc.bridge(view, page);\n")
-                  .arg(QString::number(hub), view)
-            : QString();
+        // a single-panel page gets the one view flat (its keys land on the
+        // component); a shell gets one model per panel, under its own name
+        QString connect;
+        if (hub) {
+            QString body = QStringLiteral("var hub = __qc.connect(\"ws://\" + location.hostname + \":%1\");\n")
+                               .arg(QString::number(hub));
+            if (views.isEmpty()) {
+                body += QStringLiteral("var view = hub.view(\"%1\");\n"
+                                       "__qc.bridge(view, page);\n").arg(view);
+            } else {
+                // the panel namespace flat, the others under their own prefix
+                body += QStringLiteral("__qc.bridge(hub.view(\"%1\"), page);\n").arg(view);
+                for (auto it = views.begin(); it != views.end(); ++it) {
+                    body += QStringLiteral("__qc.bridge(hub.view(\"%1\"), page, \"%2\");\n")
+                                .arg(it.value(), it.key());
+                }
+            }
+            connect = body;
+        }
+        // the theme comes last in the document, so it wins over the runtime's
+        // base rules and the inline styles QML sets can be overridden with
+        // !important — the page's look is a stylesheet, not a QML property
+        auto themeLink = theme.isEmpty()
+            ? QString()
+            : QStringLiteral("<link rel=\"stylesheet\" href=\"/theme.css\">\n");
         return QStringLiteral(
             "<!doctype html>\n"
-            "<html><head><meta charset=\"utf-8\"><title>%1</title></head>\n"
+            "<html><head><meta charset=\"utf-8\"><title>%1</title>\n"
+            "%4</head>\n"
             "<body style=\"margin:0\"><div id=\"app\"></div>\n"
             "<script src=\"/qmlcore/runtime.js\"></script>\n"
             "<script src=\"/app.js\"></script>\n"
@@ -88,7 +128,7 @@ private:
             "%3"
             "page.attach(document.getElementById(\"app\"));\n"
             "</script>\n</body></html>\n")
-            .arg(pageTitle, component, connect);
+            .arg(pageTitle, component, connect, themeLink);
     }
 };
 
@@ -98,6 +138,7 @@ class QmlPage final : public Worker {
     QmlPageConfig config;
     QString component;
     QString appJs;
+    QString theme;
 public:
     QmlPage(QmlPageConfig conf, Instance* inst) :
         Worker(inst,
@@ -108,6 +149,14 @@ public:
         component = QFileInfo(QString::fromStdString(config.url)).baseName();
         appJs = qmlcore::CompilePage(QString::fromStdString(config.url));
         Info("page {} compiled ({} bytes of JS)", component.toStdString(), appJs.size());
+        if (!config.theme.value.empty()) {
+            QFile css(QString::fromStdString(config.theme));
+            if (!css.open(QIODevice::ReadOnly)) {
+                Raise("theme {} cannot be read", config.theme.value);
+            }
+            theme = QString::fromUtf8(css.readAll());
+            Info("theme {} ({} bytes of CSS)", config.theme.value, theme.size());
+        }
     }
 
     /// A native handler HttpServer mounts on a route:
@@ -115,7 +164,12 @@ public:
     QVariant CreateHttpHandler(QVariantList) {
         auto title = QString::fromStdString(config.title);
         auto view = QString::fromStdString(config.view);
-        PageHandler* handler = new PageHandler(component, appJs, title, config.hub, view, this);
+        QMap<QString, QString> viewMap;
+        for (auto& entry: config.views.value) {
+            viewMap.insert(entry.first, entry.second);
+        }
+        PageHandler* handler =
+            new PageHandler(component, appJs, title, theme, config.hub, view, viewMap, this);
         return QVariant::fromValue<QObject*>(handler);
     }
 

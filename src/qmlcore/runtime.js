@@ -22,6 +22,29 @@
   /// delegates from them.
   var invisible = { ListModel: true, Repeater: true };
 
+  /// Correctness defaults for the generated DOM — not a look: a page theme (a
+  /// later stylesheet, so it wins at equal specificity) decides how the GUI
+  /// actually looks, and this must never need editing for that.
+  var BASE_CSS = [
+    "html, body { margin: 0; padding: 0; }",
+    ".qc-Text, .qc-TextInput { font-family: inherit; font-size: inherit; }",
+    ".qc-TextInput { background: inherit; padding: 0 4px; box-sizing: border-box; }",
+    ".qc-Flickable > *, .qc-ScrollView > * { box-sizing: border-box; }"
+  ].join("\n");
+
+  var baseStyled = false;
+
+  /// Insert the base rules as the FIRST stylesheet in the document, so a theme
+  /// linked after the runtime (or authored in the page) overrides them.
+  function baseStyles() {
+    if (baseStyled || typeof document === "undefined" || !document.head) return;
+    baseStyled = true;
+    var style = document.createElement("style");
+    style.id = "qc-base";
+    style.textContent = BASE_CSS;
+    document.head.insertBefore(style, document.head.firstChild);
+  }
+
   function num(value) { return typeof value === "number" && isFinite(value) ? value : undefined; }
 
   /// Property equality: a NaN (a binding whose inputs are not resolvable yet)
@@ -79,6 +102,12 @@
           // `width`/`height`/`x`/`y` are what the layout resolved when no
           // explicit value or binding set them
           if (value === undefined && geometryKey(key)) return this._box[key];
+          // a scrolling box reports what the DOM measured: `contentY` is where
+          // it is scrolled, `contentHeight` the whole content
+          if (value === undefined && this.el && (key === "contentY" || key === "contentHeight")) {
+            if (key === "contentY") return this.el.scrollTop;
+            return this._contentHeight !== undefined ? this._contentHeight : this.el.scrollHeight;
+          }
           return value;
         },
         set: function(value) { this.set(key, value); }
@@ -197,16 +226,19 @@
     var value = this.props[key];
     switch (key) {
     case "text":
+      // only a Text renders text: an item may carry a `text` property of its own
+      // (our Button's label), and textContent would wipe the children it is made of
       if (this.type === "TextInput") {
         if (el.value !== (value === undefined ? "" : String(value))) el.value = value === undefined ? "" : String(value);
-      } else {
+      } else if (this.type === "Text") {
         el.textContent = value === undefined ? "" : String(value);
       }
       break;
     case "color":
-      // a Rectangle's `color` is its fill; a Text's is the glyph colour
+      // a Rectangle's `color` is its fill; a Text's is the glyph colour; any
+      // other item's is data for its own children
       if (this.type === "Rectangle") el.style.backgroundColor = value;
-      else el.style.color = value;
+      else if (this.type === "Text") el.style.color = value;
       break;
     case "font.pixelSize": el.style.fontSize = value + "px"; break;
     case "font.bold": el.style.fontWeight = value ? "bold" : "normal"; break;
@@ -224,6 +256,19 @@
     case "z": el.style.zIndex = value; break;
     case "clip": el.style.overflow = value ? "hidden" : ""; break;
     case "url": if (this.type === "Image" && value) el.src = value; break;
+    case "objectName":
+      // the name the GUI tests drive the desktop tree by; on the page it is a
+      // CSS hook (`[data-qc-name="tgtSlider"]`)
+      if (value === undefined) el.removeAttribute("data-qc-name");
+      else el.setAttribute("data-qc-name", String(value));
+      break;
+    case "pressed":
+      // a stylesheet can style the pressed state of any component that carries
+      // the property (`Button.pressed`), instead of hard-coding it in QML
+      if (value) el.classList.add("qc-pressed");
+      else el.classList.remove("qc-pressed");
+      break;
+    case "contentY": if (this.el) this.el.scrollTop = num(value) || 0; break;
     }
   };
 
@@ -464,6 +509,16 @@
       el.style.left = box.x + "px";
     }
     if (this.type === "Canvas" || this.type === "Chart") this.paint();
+    // A scrolling box measures its content here and tells whoever binds
+    // `contentHeight`: the DOM has no property change of its own to observe.
+    if (this.type === "Flickable" || this.type === "ScrollView") {
+      var measured = el.scrollHeight;
+      if (this._contentHeight !== measured) {
+        this._contentHeight = measured;
+        var subs = this.subs.slice();
+        for (var d = 0; d < subs.length; ++d) subs[d]();
+      }
+    }
   };
 
   /// A canvas repaints through its `onPaint` handler, exactly like Qt Quick's
@@ -522,9 +577,12 @@
 
   Node.prototype.ensureDom = function(domParent) {
     if (invisible[this.type] || this.el) return;
+    baseStyles();
     var tag = builtins[this.type] || "div";
     var el = document.createElement(tag);
-    el.className = "qc-" + this.type;
+    // a component instance also carries its own name, so a stylesheet can target
+    // a whole widget class (`.qc-c-Button`) instead of its internals
+    el.className = "qc-" + this.type + (this.componentClass ? " " + this.componentClass : "");
     if (tag === "div") {
       el.style.boxSizing = "border-box";
       el.style.margin = "0";
@@ -763,7 +821,12 @@
 
     create: function(name, parent) {
       var factory = defs[name];
-      if (factory) return factory(api, parent);
+      if (factory) {
+        var node = factory(api, parent);
+        // the instance answers to its component's name in CSS (see ensureDom)
+        if (node) node.componentClass = "qc-c-" + name;
+        return node;
+      }
       if (!builtins[name] && !invisible[name]) {
         throw new Error("qmlcore: unknown component '" + name + "'");
       }
@@ -883,14 +946,23 @@
     /// component (`page.set(key, value)`), `send()` goes back over the same
     /// socket, and a pushed `{strings, lang}` pair becomes the `tr` lookup.
     /// The component fills the page window.
-    bridge: function(view, page) {
+    ///
+    /// With `prefix` every key of the view lands on the component under that
+    /// prefix (`page.diagwin_status`): a page hosting several panels needs one
+    /// namespace per panel, and the flat keys of the first one stay as they are.
+    /// `tr`/`send` always come from the flat view.
+    bridge: function(view, page, prefix) {
       page.send = function(msg) { view.send(msg); };
+      // an extra namespace gets its own way back (`page.diagwin_send`)
+      if (prefix) page.set(prefix + "_send", function(msg) { view.send(msg); });
       var lastStrings = null;
       var lastLang = null;
       var push = function() {
-        for (var key in view.props) page.set(key, view.props[key]);
-        var strings = page.props.strings;
-        var lang = page.props.lang;
+        var head = prefix ? prefix + "_" : "";
+        for (var key in view.props) page.set(head + key, view.props[key]);
+        // the chrome strings ride the flat view
+        var strings = prefix ? page.props.strings : view.props.strings;
+        var lang = prefix ? page.props.lang : view.props.lang;
         if (strings !== lastStrings || lang !== lastLang) {
           lastStrings = strings;
           lastLang = lang;
@@ -900,12 +972,20 @@
       view.subs.push(push);
       push();
       if (typeof window !== "undefined" && window.addEventListener) {
+        // The page fills the viewport; the *client* size (not the window's) is
+        // what a scrollbar leaves over, and it is re-measured once the document
+        // has settled — an early pass sees an intermediate height.
         var fit = function() {
-          page.set("width", window.innerWidth);
-          page.set("height", window.innerHeight);
+          var doc = document.documentElement;
+          page.set("width", doc.clientWidth || window.innerWidth);
+          page.set("height", doc.clientHeight || window.innerHeight);
         };
         fit();
         window.addEventListener("resize", fit);
+        window.addEventListener("load", fit);
+        setTimeout(fit, 0);
+        setTimeout(fit, 60);
+        if (typeof ResizeObserver !== "undefined") new ResizeObserver(fit).observe(document.documentElement);
       }
     },
 
