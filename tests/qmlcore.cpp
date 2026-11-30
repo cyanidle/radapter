@@ -225,6 +225,11 @@ Item {
           "the page's tr lookup names cart identifiers like the desktop's");
     check(runtime.contains("Window: \"div\"") && runtime.contains("ApplicationWindow: \"div\""),
           "a window is the page: a window-rooted file mounts as-is");
+    // a hub push applies only the keys it carries: re-applying the namespace per
+    // message re-decodes an unchanged costmap and repaints the map (see
+    // docs/qml-web.md for the CDP measurement)
+    check(runtime.contains("pushed[key] === raw"),
+          "the bridge skips a key whose value did not change");
 
     if (failures) {
         return 1;
