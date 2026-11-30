@@ -148,6 +148,8 @@ Item {
 
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
+    check(runtime.contains("anchorBox") && runtime.contains("absoluteOf"),
+          "an anchor id is resolved in the anchoring node's parent space");
     check(runtime.contains("bind: function"), "runtime implements bindings");
     check(runtime.contains("attach"), "runtime knows how to render");
 

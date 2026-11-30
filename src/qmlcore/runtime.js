@@ -268,6 +268,11 @@
       if (value) el.classList.add("qc-pressed");
       else el.classList.remove("qc-pressed");
       break;
+    case "selected":
+      // … and the chosen one of a set (`Button.selected` on a tab), the same way
+      if (value) el.classList.add("qc-selected");
+      else el.classList.remove("qc-selected");
+      break;
     case "contentY": if (this.el) this.el.scrollTop = num(value) || 0; break;
     }
   };
@@ -456,7 +461,6 @@
     }
   }
 
-  /// The box an anchor line refers to: the parent's, or a sibling's by id.
   /// The box an anchor line refers to: the parent's, or a sibling's by id. A
   /// node's own box is stored relative to its parent, so the parent's box is
   /// seen at the origin (that is what an anchor inside it means).
@@ -471,7 +475,26 @@
       return { x: 0, y: 0, width: parent.width, height: parent.height };
     }
     var found = node.findId(target);
-    return found ? found._box : null;
+    if (!found) return null;
+    // Every box is relative to its own parent, so an id has to be expressed in
+    // the anchoring node's parent space: a sibling lands at its own box, an
+    // ancestor (a component root anchoring its children to itself) at the
+    // origin — anything else would count the chain twice.
+    var base = node.parent ? absoluteOf(node.parent) : { x: 0, y: 0 };
+    var box = absoluteOf(found);
+    return { x: box.x - base.x, y: box.y - base.y,
+             width: found._box.width, height: found._box.height };
+  }
+
+  /// A node's position on the page: the box offsets from the root down to it.
+  function absoluteOf(node) {
+    var x = 0;
+    var y = 0;
+    for (var n = node; n; n = n.parent) {
+      x += n._box.x || 0;
+      y += n._box.y || 0;
+    }
+    return { x: x, y: y };
   }
 
   function anchorEdge(node, ref, name) {
