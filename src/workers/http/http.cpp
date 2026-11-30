@@ -179,7 +179,11 @@ public:
             Parse(format, f);
         }
 
-        QNetworkReply* reply = manager->sendCustomRequest(req, method.toUtf8(), payload);
+        // HEAD has no body by definition: QNAM only knows that when the request
+        // goes through head(), and would otherwise wait for Content-Length bytes
+        QNetworkReply* reply = method == "HEAD"
+            ? manager->head(req)
+            : manager->sendCustomRequest(req, method.toUtf8(), payload);
         Info("{} {}", method, target.toString());
 
         unsigned timeout = config.timeout_ms.value;
