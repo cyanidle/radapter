@@ -157,6 +157,27 @@ Item {
 )", "LocalFn");
     check(!localFn.contains("root[\"f\"]()"), "a local function shadows the component's method");
 
+    // A `{ … }` property initializer is a block expression with its own return,
+    // as in Qt Quick: wrapping it in `return (…)` is a syntax error on the page
+    auto block = Compile(R"(
+import QtQuick;
+
+Item {
+    property var status;
+
+    Text {
+        text: {
+            var s = panel.status;
+            if (!s) return "none";
+            return "driving";
+        }
+    }
+}
+)", "Block");
+    check(block.contains("__qc.bind(child1, \"text\", function() {"),
+          "a block binding becomes the function body");
+    check(!block.contains("return ({var"), "a block binding is not wrapped as a value");
+
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("initTimer") && runtime.contains("syncTimer"),
@@ -171,6 +192,17 @@ Item {
           "a subtree is attached and rebuilt with a single layout request");
     check(runtime.contains("bind: function"), "runtime implements bindings");
     check(runtime.contains("attach"), "runtime knows how to render");
+    // what a panel with a canvas needs: Qt-shaped mouse events, the Qt colour
+    // and cursor names, binary payloads over the json hub, and a file dialog
+    check(runtime.contains("mouseOf") && runtime.contains("LeftButton"),
+          "mouse events are Qt-shaped (button, buttons, modifiers, accepted)");
+    check(runtime.contains("rgba = function") && runtime.contains("PointingHandCursor"),
+          "Qt.rgba and the cursor names exist on the page");
+    check(runtime.contains("b64ToBytes") && runtime.contains("bytesToB64")
+              && runtime.contains("__bytes"),
+          "a binary payload rides the json hub as {__bytes}");
+    check(runtime.contains("initFileDialog") && runtime.contains("dialogFiles"),
+          "a FileDialog is the browser's own picker");
 
     if (failures) {
         return 1;

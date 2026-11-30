@@ -20,7 +20,7 @@
 
   /// Types with no DOM element of their own: models, the repeater driving
   /// delegates from them, and timers.
-  var invisible = { ListModel: true, Repeater: true, Timer: true };
+  var invisible = { ListModel: true, Repeater: true, Timer: true, FileDialog: true };
 
   /// Correctness defaults for the generated DOM — not a look: a page theme (a
   /// later stylesheet, so it wins at equal specificity) decides how the GUI
@@ -80,6 +80,7 @@
     }
     if (type === "ListModel") this.initModel();
     if (type === "Timer") this.initTimer();
+    if (type === "FileDialog") this.initFileDialog();
     if (parent) parent.children.push(this);
   }
 
@@ -296,6 +297,10 @@
       }
       break;
     case "contentY": if (this.el) this.el.scrollTop = num(value) || 0; break;
+    case "cursorShape":
+      if (value === undefined) break;
+      el.style.cursor = value === 13 ? "pointer" : (value === 18 ? "grabbing" : "default");
+      break;
     }
   };
 
@@ -672,31 +677,56 @@
 
   // ---- signals of the built-in input types ----------------------------------
 
+  /// A Qt-shaped mouse event: the button mask, the modifiers, the position in
+  /// the area and `accepted` (a handler that takes an event stops the rest).
+  function mouseOf(node, event, kind) {
+    var button = event.button === 2 ? 2 : (event.button === 1 ? 4 : 1);
+    var modifiers = 0;
+    if (event.shiftKey) modifiers |= 0x02000000;
+    if (event.ctrlKey) modifiers |= 0x04000000;
+    if (event.altKey) modifiers |= 0x08000000;
+    return {
+      x: event.offsetX, y: event.offsetY, button: button, buttons: event.buttons | 0,
+      modifiers: modifiers, accepted: false, kind: kind, source: node
+    };
+  }
+
+  function maskOf(event) {
+    return event.button === 2 ? 2 : (event.button === 1 ? 4 : 1);
+  }
+
   Node.prototype.wire = function() {
     var self = this;
     var el = this.el;
     if (this.type === "MouseArea") {
-      var release = function() {
+      var release = function(event) {
         if (!self.props.pressed) return;
         self.set("pressed", false);
+        self.set("pressedButtons", 0);
         self.emit("pressedChanged");
-        self.emit("released");
+        var mouse = event ? mouseOf(self, event, "released") : null;
+        self.emit("released", mouse);
       };
-      var move = function(event) {
+      var move = function(event, kind) {
         self.set("mouseX", event.offsetX);
         self.set("mouseY", event.offsetY);
-        self.emit("positionChanged");
+        var mouse = mouseOf(self, event, kind || "positionChanged");
+        self.emit(kind || "positionChanged", mouse);
       };
       el.addEventListener("mousedown", function(event) {
+        var accepted = self.props.acceptedButtons;
+        var mask = maskOf(event);
+        if (accepted !== undefined && (accepted & mask) === 0) return;
         self.set("mouseX", event.offsetX);
         self.set("mouseY", event.offsetY);
         self.set("pressed", true);
+        self.set("pressedButtons", mask);
         self.emit("pressedChanged");
-        self.emit("pressed");
+        self.emit("pressed", mouseOf(self, event, "pressed"));
       });
       el.addEventListener("mouseup", release);
       document.addEventListener("mouseup", release);
-      el.addEventListener("mousemove", move);
+      el.addEventListener("mousemove", function(event) { move(event); });
       el.addEventListener("mouseenter", function() {
         if (!self.props.hoverEnabled) return;
         self.set("containsMouse", true);
@@ -707,14 +737,18 @@
         self.set("containsMouse", false);
         self.emit("containsMouseChanged");
       });
+      el.addEventListener("contextmenu", function(event) { event.preventDefault(); });
       el.addEventListener("click", function(event) {
         self.set("mouseX", event.offsetX);
         self.set("mouseY", event.offsetY);
-        self.emit("clicked");
+        self.emit("clicked", mouseOf(self, event, "clicked"));
       });
       el.addEventListener("wheel", function(event) {
         event.preventDefault();
-        self.emit("wheel", { angleDelta: { x: -event.deltaX, y: -event.deltaY } });
+        var wheel = mouseOf(self, event, "wheel");
+        wheel.angleDelta = { x: -event.deltaX, y: -event.deltaY };
+        self.emit("wheel", wheel);
+        if (wheel.accepted) event.preventDefault();
       }, { passive: false });
       el.style.cursor = "pointer";
     } else if (this.type === "TextInput") {
@@ -743,10 +777,16 @@
       Key_Left: 0x01000012, Key_Up: 0x01000013, Key_Right: 0x01000014, Key_Down: 0x01000015,
       Key_PageUp: 0x01000016, Key_PageDown: 0x01000017,
       Key_Space: 0x20, NoModifier: 0, ShiftModifier: 0x02000000,
-      ControlModifier: 0x04000000, AltModifier: 0x08000000
+      ControlModifier: 0x04000000, AltModifier: 0x08000000,
+      LeftButton: 1, RightButton: 2, MiddleButton: 4,
+      ArrowCursor: 0, PointingHandCursor: 13, ClosedHandCursor: 18
     };
     for (var c = 0; c < 26; ++c) keys["Key_" + String.fromCharCode(65 + c)] = 65 + c;
     for (var d = 0; d < 10; ++d) keys["Key_" + d] = 48 + d;
+    keys.rgba = function(r, g, b, a) {
+      return "rgba(" + Math.round(r * 255) + "," + Math.round(g * 255) + ","
+        + Math.round(b * 255) + "," + (a === undefined ? 1 : a) + ")";
+    };
     global.Qt = keys;
   })();
 
@@ -816,6 +856,150 @@
     document.addEventListener("keydown", deliver("pressed"));
     document.addEventListener("keyup", deliver("released"));
   }
+
+  // ---- binary payloads over the json hub --------------------------------------
+
+  /// A `{__bytes: "<base64>"}` object is an ArrayBuffer on arrival and an
+  /// ArrayBuffer goes out the same way: the desktop bridge carries QByteArray
+  /// natively, and a page has only JSON, so the conversion lives here rather
+  /// than in every panel that moves a costmap, a scan or a map image.
+  function b64ToBytes(text) {
+    var clean = String(text).replace(/[^A-Za-z0-9+/]/g, "");
+    var out = new Uint8Array(Math.floor(clean.length * 3 / 4));
+    var at = 0;
+    var buffer = 0, bits = 0;
+    for (var i = 0; i < clean.length; ++i) {
+      var ch = clean.charCodeAt(i);
+      var v = ch >= 65 && ch <= 90 ? ch - 65
+        : ch >= 97 && ch <= 122 ? ch - 71
+        : ch >= 48 && ch <= 57 ? ch + 4
+        : ch === 43 ? 62 : 63;
+      buffer = (buffer << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        if (at < out.length) out[at++] = (buffer >> bits) & 0xff;
+      }
+    }
+    return out.buffer;
+  }
+
+  function bytesToB64(buffer) {
+    var bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var out = "";
+    for (var i = 0; i < bytes.length; i += 3) {
+      var b1 = bytes[i];
+      var b2 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      var b3 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += alphabet[b1 >> 2];
+      out += alphabet[((b1 & 3) << 4) | (b2 >> 4)];
+      out += i + 1 < bytes.length ? alphabet[((b2 & 15) << 2) | (b3 >> 6)] : "=";
+      out += i + 2 < bytes.length ? alphabet[b3 & 63] : "=";
+    }
+    return out;
+  }
+
+  function isBytes(value) {
+    return value instanceof ArrayBuffer || (typeof Uint8Array !== "undefined" && value instanceof Uint8Array);
+  }
+
+  /// Incoming JSON → JS: `{__bytes}` becomes an ArrayBuffer (recursively).
+  function inflate(value) {
+    if (!value || typeof value !== "object") return value;
+    if (typeof value.__bytes === "string") return b64ToBytes(value.__bytes);
+    if (Array.isArray(value)) {
+      for (var i = 0; i < value.length; ++i) value[i] = inflate(value[i]);
+      return value;
+    }
+    for (var key in value) value[key] = inflate(value[key]);
+    return value;
+  }
+
+  /// Outgoing JS → JSON: a binary buffer becomes `{__bytes}` (recursively), and
+  /// so does a `file:///` URL a file dialog picked on this page — the host has
+  /// no access to that file, the bytes are what it asked for.
+  function deflate(value) {
+    if (isBytes(value)) return { __bytes: bytesToB64(value) };
+    if (typeof value === "string") {
+      var picked = dialogFiles[value];
+      return picked ? { __bytes: bytesToB64(picked) } : value;
+    }
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) {
+      for (var i = 0; i < value.length; ++i) value[i] = deflate(value[i]);
+      return value;
+    }
+    for (var key in value) value[key] = deflate(value[key]);
+    return value;
+  }
+
+  // ---- file dialogs ---------------------------------------------------------
+
+  /// `FileDialog` without a desktop: an OpenFile dialog is the browser's file
+  /// picker and its chosen content is remembered under the `file:///` URL the
+  /// QML reads (`selectedFile`), so a message that names that URL can travel to
+  /// a host with no access to it (the hub carries the bytes); a SaveFile dialog
+  /// asks for the name only — the payload is downloaded by whoever produces it.
+  /// A native window uses the real dialog: this file is the same either way.
+  var dialogFiles = Object.create(null);
+
+  /// The bytes behind a file-dialog URL, when the page picked them.
+  function fileBytes(url) {
+    return dialogFiles[String(url)] || null;
+  }
+
+  Node.prototype.initFileDialog = function() {
+    var self = this;
+    this.open = function() {
+      var save = (self.props.fileMode | 0) === 1;
+      if (save) {
+        var name = self.props.defaultSuffix ? "map." + self.props.defaultSuffix : "file";
+        var chosen = global.prompt ? global.prompt(String(self.props.title || ""), name) : null;
+        if (chosen === null || chosen === undefined) {
+          self.emit("rejected");
+          return;
+        }
+        self.set("selectedFile", "file:///" + chosen);
+        self.emit("accepted");
+        return;
+      }
+      var input = document.createElement("input");
+      input.type = "file";
+      input.style.display = "none";
+      var accept = "";
+      var filters = self.props.nameFilters;
+      if (filters && filters.length) {
+        for (var i = 0; i < filters.length; ++i) {
+          var pattern = String(filters[i]).match(/\(([^)]+)\)/);
+          if (pattern) {
+            var parts = pattern[1].split(/[ ,]+/);
+            for (var p = 0; p < parts.length; ++p) {
+              if (parts[p].indexOf("*") === 0) accept += (accept ? "," : "") + parts[p];
+            }
+          }
+        }
+      }
+      if (accept) input.accept = accept;
+      input.addEventListener("change", function() {
+        var file = input.files && input.files[0];
+        if (!file) {
+          self.emit("rejected");
+          return;
+        }
+        var url = "file:///" + file.name;
+        var reader = new global.FileReader();
+        reader.onload = function() {
+          dialogFiles[url] = reader.result;
+          self.set("selectedFile", url);
+          self.emit("accepted");
+        };
+        reader.readAsArrayBuffer(file);
+      });
+      document.body.appendChild(input);
+      input.click();
+    };
+  };
 
   // ---- models and repeaters ------------------------------------------------
 
@@ -1157,7 +1341,7 @@
       var lastLang = null;
       var push = function() {
         var head = prefix ? prefix + "_" : "";
-        for (var key in view.props) page.set(head + key, view.props[key]);
+        for (var key in view.props) page.set(head + key, inflate(view.props[key]));
         // the chrome strings ride the flat view
         var strings = prefix ? page.props.strings : view.props.strings;
         var lang = prefix ? page.props.lang : view.props.lang;
@@ -1201,7 +1385,7 @@
         if (!views[name]) {
           var node = new Node("Model", null);
           node.send = function(msg) {
-            if (socket && socket.readyState === 1) socket.send(JSON.stringify(msg));
+            if (socket && socket.readyState === 1) socket.send(JSON.stringify(deflate(msg)));
           };
           views[name] = node;
         }

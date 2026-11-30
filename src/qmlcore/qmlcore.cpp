@@ -761,9 +761,18 @@ private:
             }
         }
         auto deps = depsOf(expr, scope, var);
+        auto list = QStringLiteral("[") + deps.join(", ") + QStringLiteral("]");
+        // A `{ … }` expression is a QML block: a body with its own `return`,
+        // not a value, so it becomes the function body verbatim
+        auto body = expr.trimmed();
+        if (body.startsWith('{') && body.endsWith('}')) {
+            add(indent, "__qc.bind(" + var + ", " + jsString(key) + ", function() "
+                + qualify(body, scope, var) + ", " + list + ");");
+            return;
+        }
         add(indent, "__qc.bind(" + var + ", " + jsString(key)
-            + ", function() { return (" + qualify(expr, scope, var) + "); }, ["
-            + deps.join(", ") + "]);");
+            + ", function() { return (" + qualify(expr, scope, var) + "); }, "
+            + list + ");");
     }
 
     static QString blockBody(QString block) {
