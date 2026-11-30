@@ -78,7 +78,10 @@
     this._define("height");
     if (type === "Canvas") {
       var canvas = this;
-      this.getContext = function(id) { return canvas.el ? canvas.el.getContext(id) : null; };
+      this.getContext = function(id) {
+        var surface = canvas.paintSurface();
+        return surface && surface.getContext ? surface.getContext(id) : null;
+      };
       this.requestPaint = function() { canvas.paint(); };
     }
     if (type === "ListModel") this.initModel();
@@ -617,7 +620,7 @@
   /// A canvas repaints through its `onPaint` handler, exactly like Qt Quick's
   /// Canvas: the handler reads `getContext("2d")` and draws.
   Node.prototype.paint = function() {
-    var el = this.el;
+    var el = this.paintSurface();
     if (!el || !el.getContext) return;
     var width = Math.round(this._box.width || 0);
     var height = Math.round(this._box.height || 0);
@@ -696,13 +699,33 @@
     if (this.type === "TextInput") el.style.border = "1px solid transparent";
     if (this.type === "Flickable" || this.type === "ScrollView") el.style.overflow = "auto";
     if (tag === "canvas") {
-      el.width = num(this.props.width) || 0;
-      el.height = num(this.props.height) || 0;
+      // A canvas is a bitmap: the browser neither lays out nor hit-tests what is
+      // inside the element, and in Qt Quick the items a Canvas holds are ordinary
+      // children drawn on top of it (the nav panel's MouseArea is one). So the
+      // item's element is a wrapper that fills the canvas area, and the canvas
+      // itself sits inside it — children attach to the wrapper, above the paint.
+      var surface = el;
+      el = document.createElement("div");
+      el.className = surface.className;
+      el.style.boxSizing = "border-box";
+      el.style.overflow = "hidden";
+      surface.style.display = "block";
+      surface.style.width = "100%";
+      surface.style.height = "100%";
+      el.appendChild(surface);
+      this.surface = surface;
+      surface.width = num(this.props.width) || 0;
+      surface.height = num(this.props.height) || 0;
     }
     this.el = el;
     for (var key in this.props) this.apply(key);
     if (domParent) domParent.appendChild(el);
     this.wire();
+  };
+
+  /// The element a canvas-like item paints into (its wrapper is `el`).
+  Node.prototype.paintSurface = function() {
+    return this.surface || this.el;
   };
 
   // ---- signals of the built-in input types ----------------------------------
@@ -1153,7 +1176,7 @@
   /// A chart drawn into a canvas: the same `samples`/`series`/`title` surface
   /// the desktop shell's QtCharts component exposes.
   Node.prototype.drawChart = function() {
-    var el = this.el;
+    var el = this.paintSurface();
     if (!el || el.tagName !== "CANVAS") return;
     var width = num(this.props.width) || el.width || 100;
     var height = num(this.props.height) || el.height || 100;
