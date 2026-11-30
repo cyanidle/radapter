@@ -376,6 +376,9 @@ private:
 struct Scope {
     QSet<QString> ids;
     QSet<QString> props;
+    /// The component root's own methods: QML resolves an unqualified call to
+    /// one of them through the component's scope, JS only through the object.
+    QSet<QString> functions;
 };
 
 static QString idName(QString const& expr) {
@@ -397,6 +400,15 @@ static void collectScope(std::vector<Stmt> const& body, Scope& scope) {
         }
         if (stmt.kind == Stmt::Property) scope.props.insert(stmt.name);
         if (stmt.kind == Stmt::Child) collectScope(stmt.children, scope);
+    }
+}
+
+/// The component root's own methods (not those of its children, and not the
+/// helpers a method declares in its own body): a bare `foo(...)` in the
+/// component's scope reaches one of these exactly like `root.foo(...)`.
+static void collectFunctions(std::vector<Stmt> const& body, Scope& scope) {
+    for (auto& stmt: body) {
+        if (stmt.kind == Stmt::Function) scope.functions.insert(stmt.name);
     }
 }
 
@@ -499,6 +511,10 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
                 && (previous == '{' || previous == ',');
             if (declared || key) {
                 out += name;
+            } else if (!afterDot && isCall && scope.functions.contains(name)) {
+                // a call to a method of this very component: QML finds it in the
+                // component's scope, JS must go through the root node
+                out += "root[\"" + name + "\"]";
             } else if (!afterDot && !isCall && name == "parent") {
                 out += var + ".parent";
             } else if (!afterDot && !isCall && scope.ids.contains(name)) {
@@ -643,6 +659,7 @@ private:
                 Element child{stmt.type, stmt.children};
                 Scope nestedScope;
                 collectScope(child.body, nestedScope);
+                collectFunctions(child.body, nestedScope);
                 // a delegate also sees the ids of the component that declares it
                 // (they are closure variables of the enclosing factory)
                 nestedScope.ids.unite(scope.ids);
@@ -727,6 +744,7 @@ QString Compile(QString const& source, QString const& name)
     auto root = parser.parse();
     Scope scope;
     collectScope(root.body, scope);
+    collectFunctions(root.body, scope);
     Emitter emitter(std::move(scope), 1);
     return emitter.generateDef(name.isEmpty() ? root.type : name, root);
 }

@@ -129,6 +129,23 @@ Item {
     check(shared.contains("\"font.pixelSize\""), "a dotted property name");
     check(shared.contains("__qc.onCompleted(root, function() {"), "onCompleted is deferred");
 
+    // An unqualified call to another method of the same component: QML resolves
+    // it in the component's scope, JS must reach it through the root node.
+    auto methods = Compile(R"(
+import QtQuick;
+
+Item {
+    property real value: 0.0;
+
+    function clampToStep(v) { return v; }
+    function applyValue(next) { value = clampToStep(next); }
+}
+)", "Methods");
+    check(methods.contains("root[\"clampToStep\"](next)"),
+          "a call to a sibling method goes through the root node");
+    check(!methods.contains("clampToStep(next)"),
+          "no bare call to a sibling method survives");
+
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("bind: function"), "runtime implements bindings");
