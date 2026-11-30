@@ -4,6 +4,8 @@
 #include "builtin.hpp"
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 
 // A QML component compiled to a browser page and served over HttpServer. This
 // worker needs no GUI: it never instantiates QML, only compiles it with the
@@ -74,7 +76,8 @@ public:
     http::Response handle(http::Request const& request) override {
         auto const& path = request.path;
         if (path == "/" || path == "/index.html") {
-            return Text(bootstrapHtml(), "text/html; charset=utf-8");
+            return Text(bootstrapHtml(request.query.value("panel").toString()),
+                        "text/html; charset=utf-8");
         }
         if (path == "/app.js") {
             return Text(appJs, "application/javascript");
@@ -89,7 +92,14 @@ public:
     }
 
 private:
-    QString bootstrapHtml() const {
+    /// A JS string literal for a value that came from the request.
+    static QString jsString(QString const& text) {
+        QJsonArray one{text};
+        auto json = QJsonDocument(one).toJson(QJsonDocument::Compact);
+        return QString::fromUtf8(json.mid(1, json.size() - 2));
+    }
+
+    QString bootstrapHtml(QString const& panel) const {
         auto pageTitle = title.isEmpty() ? component : title;
         // a single-panel page gets the one view flat (its keys land on the
         // component); a shell gets one model per panel, under its own name
@@ -109,6 +119,27 @@ private:
                 }
             }
             connect = body;
+        }
+        // `?panel=<tab>` is a detached panel's own page: the same component,
+        // showing that one panel alone (the shell's `panel` property). A native
+        // window opens and closes such views declaratively; a page has to do it
+        // with browser tabs, so the shell is handed the two calls (`openPage`,
+        // `closePage`). The tabbed page keeps the handles of the tabs it opened
+        // — only the window that opened a tab may close it — and a detached
+        // page closes itself when the panel is taken back into the tab bar.
+        if (!panel.isEmpty()) {
+            connect += QStringLiteral("page.set(\"panel\", %1);\n").arg(jsString(panel));
+            connect += QStringLiteral(
+                "page.set(\"closePage\", function() { window.close(); });\n");
+        } else {
+            connect += QStringLiteral(
+                "var openPages = {};\n"
+                "page.set(\"openPage\", function(tab) {\n"
+                " openPages[tab] = window.open(location.pathname + \"?panel=\"\n"
+                "  + encodeURIComponent(tab), \"_blank\"); });\n"
+                "page.set(\"closePage\", function(tab) {\n"
+                " var w = openPages[tab];\n"
+                " if (w && !w.closed) { w.close(); openPages[tab] = null; } });\n");
         }
         // the theme comes last in the document, so it wins over the runtime's
         // base rules and the inline styles QML sets can be overridden with

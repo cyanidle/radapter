@@ -223,6 +223,8 @@ Item {
           "a FileDialog is the browser's own picker");
     check(runtime.contains("sourceName: function"),
           "the page's tr lookup names cart identifiers like the desktop's");
+    check(runtime.contains("Window: \"div\"") && runtime.contains("ApplicationWindow: \"div\""),
+          "a window is the page: a window-rooted file mounts as-is");
 
     if (failures) {
         return 1;

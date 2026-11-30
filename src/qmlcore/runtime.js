@@ -15,7 +15,10 @@
   var builtins = {
     Item: "div", Row: "div", Column: "div", Rectangle: "div",
     Text: "div", TextInput: "input", Image: "img", MouseArea: "div",
-    Flickable: "div", ScrollView: "div", Chart: "canvas", Canvas: "canvas"
+    Flickable: "div", ScrollView: "div", Chart: "canvas", Canvas: "canvas",
+    // a window is a page here: it fills the viewport and its content is the
+    // document, so a file that is window-rooted (qml/Main.qml) mounts as-is
+    Window: "div", ApplicationWindow: "div"
   };
 
   /// Types with no DOM element of their own: models, the repeater driving
@@ -247,10 +250,21 @@
       }
       break;
     case "color":
-      // a Rectangle's `color` is its fill; a Text's is the glyph colour; any
-      // other item's is data for its own children
+      // a Rectangle's `color` is its fill; a Text's is the glyph colour; a
+      // window's is the page background; any other item's is data for its own
+      // children
       if (this.type === "Rectangle") el.style.backgroundColor = value;
       else if (this.type === "Text") el.style.color = value;
+      else if (this.type === "Window" || this.type === "ApplicationWindow") {
+        if (typeof document !== "undefined") document.body.style.backgroundColor = value;
+      }
+      break;
+    case "title":
+      // a window's title is the document's: the page shows one window
+      if ((this.type === "Window" || this.type === "ApplicationWindow")
+          && typeof document !== "undefined" && value !== undefined) {
+        document.title = String(value);
+      }
       break;
     case "font.pixelSize": el.style.fontSize = value + "px"; break;
     case "font.bold": el.style.fontWeight = value ? "bold" : "normal"; break;
@@ -1037,6 +1051,21 @@
       self.emit("changed");
       self.changed("model");
     };
+    /// `ListModel.setProperty(index, name, value)` — the Qt API a panel uses to
+    /// update a row in place: a value echo must not rebuild the delegates, or the
+    /// slider under the operator's finger is destroyed and comes back at the
+    /// echoed value (which reads as the drag sticking).
+    this.setProperty = function(index, name, value) {
+      var row = self.rows[index];
+      if (!row || typeof row !== "object" || row[name] === value) return;
+      var next = {};
+      for (var key in row) next[key] = row[key];
+      next[name] = value;
+      self.rows[index] = next;
+      var rep = self.repeater;
+      if (rep && rep.delegates && rep.delegates[index]) rep.delegates[index].set("model", next);
+      self.emit("changed");
+    };
     this.get = function(index) { return self.rows[index]; };
     Object.defineProperty(this, "count", {
       configurable: true, enumerable: true, get: function() { return self.rows.length; }
@@ -1087,6 +1116,8 @@
       var self = this;
       this.modelSub = function() { self.rebuild(); };
       model.subs.push(this.modelSub);
+      // `setProperty` reaches its delegates through the repeater
+      model.repeater = this;
     }
     if (this.delegates) {
       for (var d = 0; d < this.delegates.length; ++d) removeNode(this.delegates[d], owner);

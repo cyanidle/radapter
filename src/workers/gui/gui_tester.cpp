@@ -683,6 +683,18 @@ public:
         return vl;
     }
 
+    /// The titles of the windows that are actually shown: a QML `Window` exists
+    /// (and is findable) while hidden, so a detach/attach check looks here.
+    QVariantList visibleWindows() {
+        QVariantList vl;
+        for (auto* w : allWindows()) {
+            if (!w->isVisible()) continue;
+            auto t = w->title();
+            vl.append(t.isEmpty() ? QStringLiteral("<untitled>") : t);
+        }
+        return vl;
+    }
+
     bool find(QString name) {
         return findItem(name) != nullptr;
     }
@@ -786,6 +798,7 @@ void qml_test_init(Instance* inst) {
         {"process_events", AsExtraMethod<&QML_Tester::processEvents>},
         {"set_window",     AsExtraMethod<&QML_Tester::set_window>},
         {"windows",        AsExtraMethod<&QML_Tester::windows>},
+        {"visible_windows", AsExtraMethod<&QML_Tester::visibleWindows>},
         {"find",           AsExtraMethod<&QML_Tester::find>},
         {"find_all",       AsExtraMethod<&QML_Tester::find_all>},
         {"prop",           AsExtraMethod<&QML_Tester::prop>},
