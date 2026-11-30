@@ -18,9 +18,9 @@
     Flickable: "div", ScrollView: "div", Chart: "canvas", Canvas: "canvas"
   };
 
-  /// Types with no DOM element of their own: models and the repeater driving
-  /// delegates from them.
-  var invisible = { ListModel: true, Repeater: true };
+  /// Types with no DOM element of their own: models, the repeater driving
+  /// delegates from them, and timers.
+  var invisible = { ListModel: true, Repeater: true, Timer: true };
 
   /// Correctness defaults for the generated DOM — not a look: a page theme (a
   /// later stylesheet, so it wins at equal specificity) decides how the GUI
@@ -79,6 +79,7 @@
       this.requestPaint = function() { canvas.paint(); };
     }
     if (type === "ListModel") this.initModel();
+    if (type === "Timer") this.initTimer();
     if (parent) parent.children.push(this);
   }
 
@@ -179,6 +180,7 @@
 
   Node.prototype.changed = function(key) {
     if (this.type === "Repeater" && (key === "model" || key === "delegate")) this.rebuild();
+    if (this.type === "Timer" && (key === "running" || key === "interval" || key === "repeat")) this.syncTimer();
     if (this.type === "Chart") this.drawChart();
     if (key === undefined || layoutKey(key)) this.requestLayout();
     else this.apply(key);
@@ -249,6 +251,16 @@
     case "border.color": el.style.borderColor = value; break;
     case "opacity": el.style.opacity = value; break;
     case "visible": el.style.visibility = (value === undefined || !value) ? "hidden" : ""; break;
+    case "focus":
+      // a focusable item takes the keyboard when it appears (the page has one
+      // document, so `Keys` handlers listen at the document level)
+      if (value) {
+        el.setAttribute("tabindex", "0");
+        el.style.outline = "none";
+      } else {
+        el.removeAttribute("tabindex");
+      }
+      break;
     case "horizontalAlignment":
       el.style.textAlign = value === 1 ? "left" : (value === 2 ? "right" : "center");
       break;
@@ -628,6 +640,7 @@
     this.ensureDom(domParent);
     for (var i = 0; i < this.children.length; ++i) this.children[i].attachTree(this.el || domParentOf(this));
     this.runCompleted();
+    if (this.props.focus === true && this.el && this.el.focus) this.el.focus();
     return this.el;
   };
 
@@ -718,6 +731,92 @@
     }
   };
 
+  // ---- keyboard ---------------------------------------------------------------
+
+  /// The Qt key codes a shared source compares `event.key` against.
+  (function() {
+    var keys = {
+      Key_Escape: 0x01000000, Key_Tab: 0x01000001, Key_Backtab: 0x01000002,
+      Key_Backspace: 0x01000003, Key_Return: 0x01000004, Key_Enter: 0x01000005,
+      Key_Insert: 0x01000006, Key_Delete: 0x01000007, Key_Pause: 0x01000008,
+      Key_Home: 0x01000010, Key_End: 0x01000011,
+      Key_Left: 0x01000012, Key_Up: 0x01000013, Key_Right: 0x01000014, Key_Down: 0x01000015,
+      Key_PageUp: 0x01000016, Key_PageDown: 0x01000017,
+      Key_Space: 0x20, NoModifier: 0, ShiftModifier: 0x02000000,
+      ControlModifier: 0x04000000, AltModifier: 0x08000000
+    };
+    for (var c = 0; c < 26; ++c) keys["Key_" + String.fromCharCode(65 + c)] = 65 + c;
+    for (var d = 0; d < 10; ++d) keys["Key_" + d] = 48 + d;
+    global.Qt = keys;
+  })();
+
+  /// The Qt key code of a DOM keyboard event (letters are uppercase ASCII, as in
+  /// Qt; the named keys carry Qt's 0x010000xx block).
+  function qtKey(event) {
+    var named = {
+      "ArrowLeft": 0x01000012, "ArrowUp": 0x01000013, "ArrowRight": 0x01000014,
+      "ArrowDown": 0x01000015, "Escape": 0x01000000, "Tab": 0x01000001,
+      "Backspace": 0x01000003, "Enter": 0x01000004, "Delete": 0x01000007,
+      "Home": 0x01000010, "End": 0x01000011, "PageUp": 0x01000016,
+      "PageDown": 0x01000017, " ": 0x20
+    };
+    var key = event.key || "";
+    if (named[key] !== undefined) return named[key];
+    if (key.length === 1) {
+      var up = key.toUpperCase();
+      if (up >= "A" && up <= "Z") return up.charCodeAt(0);
+      if (key >= "0" && key <= "9") return key.charCodeAt(0);
+    }
+    return event.keyCode || 0;
+  }
+
+  /// The nodes that asked for keyboard events, in registration order.
+  var keyNodes = [];
+  var keyWired = false;
+
+  function keyboardEvent(event, kind) {
+    var target = event.target;
+    // a field keeps what was typed into it: the page has one document, while a
+    // window has one focus scope per item
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return null;
+    var active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return null;
+    var modifiers = 0;
+    if (event.shiftKey) modifiers |= 0x02000000;
+    if (event.ctrlKey) modifiers |= 0x04000000;
+    if (event.altKey) modifiers |= 0x08000000;
+    return {
+      key: qtKey(event), text: event.key || "", kind: kind,
+      isAutoRepeat: event.repeat === true, modifiers: modifiers, accepted: false
+    };
+  }
+
+  function wireKeyboard() {
+    if (keyWired || typeof document === "undefined" || !document.addEventListener) return;
+    keyWired = true;
+    var deliver = function(kind) {
+      return function(event) {
+        if (!keyNodes.length) return;
+        var kev = keyboardEvent(event, kind);
+        if (!kev) return;
+        var nodes = keyNodes.slice();
+        for (var i = 0; i < nodes.length; ++i) {
+          var handlers = (nodes[i].keyHandlers || {})[kind];
+          if (!handlers) continue;
+          for (var h = 0; h < handlers.length; ++h) {
+            handlers[h](kev);
+            if (kev.accepted) {
+              event.preventDefault();
+              return;
+            }
+          }
+        }
+      };
+    };
+    document.addEventListener("keydown", deliver("pressed"));
+    document.addEventListener("keyup", deliver("released"));
+  }
+
   // ---- models and repeaters ------------------------------------------------
 
   Node.prototype.initModel = function() {
@@ -742,6 +841,34 @@
     Object.defineProperty(this, "count", {
       configurable: true, enumerable: true, get: function() { return self.rows.length; }
     });
+  };
+
+  // ---- timers ---------------------------------------------------------------
+
+  /// `Timer`: `interval`, `running`, `repeat` (default false, as in QML) and the
+  /// `triggered` signal — a shared source drives a stream of commands with it,
+  /// and the page has no other clock of its own.
+  Node.prototype.initTimer = function() {
+    var self = this;
+    this._timer = null;
+    this.syncTimer = function() {
+      if (this._timer !== null) {
+        clearInterval(this._timer);
+        clearTimeout(this._timer);
+        this._timer = null;
+      }
+      if (this.props.running !== true) return;
+      var interval = Math.max(0, num(this.props.interval) || 0);
+      if (this.props.repeat === true) {
+        this._timer = setInterval(function() { self.emit("triggered"); }, interval);
+      } else {
+        this._timer = setTimeout(function() {
+          self._timer = null;
+          self.set("running", false);
+          self.emit("triggered");
+        }, interval);
+      }
+    };
   };
 
   Node.prototype.rebuild = function() {
@@ -970,6 +1097,16 @@
 
     on: function(node, name, fn) {
       (node.signals[name] = node.signals[name] || []).push(fn);
+    },
+
+    /// `Keys.onPressed` / `Keys.onReleased`: the page delivers DOM keyboard
+    /// events to every node that asked for them, with Qt's key codes, so a
+    /// shared source reads exactly like it does in a native window.
+    keys: function(node, kind, fn) {
+      wireKeyboard();
+      (node.keyHandlers = node.keyHandlers || {});
+      (node.keyHandlers[kind] = node.keyHandlers[kind] || []).push(fn);
+      if (keyNodes.indexOf(node) < 0) keyNodes.push(node);
     },
 
     /// `Component.onCompleted`: runs once the tree is attached, as in QML.

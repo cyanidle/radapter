@@ -159,6 +159,10 @@ Item {
 
     auto runtime = RuntimeSource();
     check(runtime.contains("__qc"), "runtime source is embedded");
+    check(runtime.contains("initTimer") && runtime.contains("syncTimer"),
+          "the runtime drives a Timer like the native one");
+    check(runtime.contains("keys: function") && runtime.contains("global.Qt = keys"),
+          "Keys handlers and the Qt key codes exist on the page");
     check(runtime.contains("anchorBox") && runtime.contains("absoluteOf"),
           "an anchor id is resolved in the anchoring node's parent space");
     // one layout per subtree: a request per node rendered the root per element

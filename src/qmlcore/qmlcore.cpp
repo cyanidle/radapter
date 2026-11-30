@@ -224,6 +224,11 @@ private:
                     stmt.kind = Stmt::Handler;
                     stmt.name = "completed";
                     stmt.type = "component";
+                } else if (word.startsWith("Keys.on") && word.size() > 7) {
+                    stmt.kind = Stmt::Handler;
+                    stmt.type = "keys";
+                    stmt.name = word.mid(7);
+                    stmt.name[0] = stmt.name.at(0).toLower();
                 } else if (word.startsWith("on") && word.size() > 2 && word.at(2).isUpper()
                            && !word.contains('.')) {
                     stmt.kind = Stmt::Handler;
@@ -298,6 +303,19 @@ private:
     /// property such as a repeater delegate, compiled into a factory), or a
     /// plain expression.
     void parseValue(Stmt& stmt) {
+        // a handler written the native way — `Keys.onPressed: function (event) { … }`
+        // — carries its own parameter list; the block is the body
+        if (stmt.kind == Stmt::Handler && tok.kind == Token::Ident && tok.text == "function") {
+            advance();
+            expect("(");
+            while (!(tok.kind == Token::Punct && tok.text == ")")) {
+                stmt.params.push_back(expectIdent("a parameter name"));
+                if (tok.kind == Token::Punct && tok.text == ",") advance();
+            }
+            expect(")");
+            stmt.expr = captureBlock();
+            return;
+        }
         if (tok.kind == Token::Ident) {
             auto const& next = peek();
             if (next.kind == Token::Punct && next.text == "{") {
@@ -711,15 +729,22 @@ private:
                 add(indent, "};");
                 break;
             }
-            case Stmt::Handler:
+            case Stmt::Handler: {
+                auto params = stmt.params.isEmpty() ? QStringLiteral("event")
+                                                    : stmt.params.join(", ");
                 if (stmt.type == "component") {
                     add(indent, "__qc.onCompleted(" + var + ", function() {");
+                } else if (stmt.type == "keys") {
+                    add(indent, "__qc.keys(" + var + ", " + jsString(stmt.name)
+                        + ", function(" + params + ") {");
                 } else {
-                    add(indent, "__qc.on(" + var + ", " + jsString(stmt.name) + ", function() {");
+                    add(indent, "__qc.on(" + var + ", " + jsString(stmt.name)
+                        + ", function(" + (stmt.params.isEmpty() ? QString() : params) + ") {");
                 }
                 add(indent + 1, blockBody(qualify(stmt.expr, scope, var)));
                 add(indent, "});");
                 break;
+            }
             case Stmt::Signal:
                 add(indent, "__qc.signal(" + var + ", " + jsString(stmt.name) + ");");
                 break;
