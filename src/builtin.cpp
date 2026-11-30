@@ -277,68 +277,87 @@ int builtin::api::Format(lua_State* L) {
         fmt = {s, len};
         lua_pop(L, 1);
     }
-    fmt::dynamic_format_arg_store<fmt::format_context> args;
-    args.reserve(size_t(top - idx + 1), 0);
-    for (; idx <= top; ++idx) {
-        auto t = lua_type(L, idx);
-        switch (t) {
-        case LUA_TBOOLEAN: {
-            args.push_back(lua_toboolean(L, idx));
-            break;
-        }
-        case LUA_TNUMBER: {
+    /// Collect the arguments. `numbers_as_double` forces the float reading of a
+    /// number: a LuaJIT number is a double, so an integral value (0.0 from a
+    /// telemetry field, say) must still take a float spec like {:.3f}.
+    auto collect = [&](bool numbers_as_double) {
+        fmt::dynamic_format_arg_store<fmt::format_context> args;
+        args.reserve(size_t(top - idx + 1), 0);
+        for (int i = idx; i <= top; ++i) {
+            switch (lua_type(L, i)) {
+            case LUA_TBOOLEAN: {
+                args.push_back(lua_toboolean(L, i));
+                break;
+            }
+            case LUA_TNUMBER: {
+                if (numbers_as_double) {
+                    args.push_back(lua_tonumber(L, i));
+                    break;
+                }
 #ifdef RADAPTER_JIT
-            lua_Integer i;
-            lua_Number n;
-            if (is_int(L, idx, i, n)) {
-                args.push_back(i);
-            } else {
-                args.push_back(n);
-            }
+                lua_Integer i2;
+                lua_Number n2;
+                if (is_int(L, i, i2, n2)) {
+                    args.push_back(i2);
+                } else {
+                    args.push_back(n2);
+                }
 #else
-            if (lua_isinteger(L, idx)) {
-                args.push_back(lua_tointeger(L, idx));
-            } else {
-                args.push_back(lua_tonumber(L, idx));
-            }
+                if (lua_isinteger(L, i)) {
+                    args.push_back(lua_tointeger(L, i));
+                } else {
+                    args.push_back(lua_tonumber(L, i));
+                }
 #endif
-            break;
+                break;
+            }
+            case LUA_TSTRING: {
+                size_t len;
+                auto s = lua_tolstring(L, i, &len);
+                args.push_back(string_view{s, len});
+                break;
+            }
+            case LUA_TTABLE: {
+                lua_pushvalue(L, i);
+                auto var = builtin::help::toQVar(L);
+                auto j = QJsonDocument::fromVariant(help::reprBinaries(std::move(var)));
+                lua_pop(L, 1);
+                args.push_back(j.toJson().toStdString());
+                break;
+            }
+            case LUA_TFUNCTION: {
+                args.push_back("<func>");
+                break;
+            }
+            case LUA_TTHREAD: {
+                args.push_back("<thread>");
+                break;
+            }
+            case LUA_TUSERDATA:
+            case LUA_TLIGHTUSERDATA: {
+                size_t len;
+                auto s = luaL_tolstring(L, i, &len);
+                args.push_back(string{s, len});
+                lua_pop(L, 1);
+                break;
+            }
+            default:
+                args.push_back("<nil>");
+            }
         }
-        case LUA_TSTRING: {
-            size_t len;
-            auto s = lua_tolstring(L, idx, &len);
-            args.push_back(string_view{s, len});
-            break;
-        }
-        case LUA_TTABLE: {
-            lua_pushvalue(L, idx);
-            auto var = builtin::help::toQVar(L);
-            auto j = QJsonDocument::fromVariant(help::reprBinaries(std::move(var)));
-            lua_pop(L, 1);
-            args.push_back(j.toJson().toStdString());
-            break;
-        }
-        case LUA_TFUNCTION: {
-            args.push_back("<func>");
-            break;
-        }
-        case LUA_TTHREAD: {
-            args.push_back("<thread>");
-            break;
-        }
-        case LUA_TUSERDATA:
-        case LUA_TLIGHTUSERDATA: {
-            size_t len;
-            auto s = luaL_tolstring(L, idx, &len);
-            args.push_back(string{s, len});
-            lua_pop(L, 1);
-            break;
-        }
-        default:
-            args.push_back("<nil>");
-        }
+        return args;
+    };
+
+    std::string str;
+    try {
+        auto args = collect(false);
+        str = fmt::vformat(fmt, args);
+    } catch (fmt::format_error&) {
+        // the integer reading was rejected by the spec — read the numbers as the
+        // doubles they are in Lua and let a genuinely bad spec raise
+        auto args = collect(true);
+        str = fmt::vformat(fmt, args);
     }
-    auto str = fmt::vformat(fmt, args);
     lua_pushlstring(L, str.data(), str.size());
     return 1;
 }

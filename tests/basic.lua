@@ -150,6 +150,15 @@ assert(not pcall(function() b.x = 1 end), "bytes must be immutable")
 assert(not pcall(bytes, { 300 }), "non-byte item must fail")
 assert(bytes():size() == 0 and tostring(bytes()) == "bytes[0]")
 
+-- fmt(): a number is a double (LuaJIT has no integer subtype), so an integral
+-- value must still take a float spec — a telemetry line prints 0.0 as "0.000".
+assert(fmt("{:.3f}", 0) == "0.000", "an integral number takes a float spec")
+assert(fmt("{:.3f}", 0.0) == "0.000")
+assert(fmt("{:.1f}/{:.1f}", 1.25, -2) == "1.2/-2.0", "mixed integral and fractional")
+assert(fmt("{}", 42) == "42", "a number prints without a trailing .0")
+assert(fmt("{}", 1.5) == "1.5")
+assert(fmt("{:d}", 42) == "42", "an integral number still takes an integer spec")
+
 local test_func = function() end
 
 assert(type(pipe(test_func)) == "function", "pipe(func) returns cancel function")
