@@ -4,8 +4,6 @@
 #include "builtin.hpp"
 #include <QFile>
 #include <QFileInfo>
-#include <QHttpServerRequest>
-#include <QHttpServerResponse>
 
 // A QML component compiled to a browser page and served over HttpServer. This
 // worker needs no GUI: it never instantiates QML, only compiles it with the
@@ -33,11 +31,13 @@ RAD_DESCRIBE(QmlPageConfig) {
     RAD_MEMBER(view);
 }
 
-static QHttpServerResponse Text(QString const& body, QByteArray const& type,
-                                QHttpServerResponder::StatusCode status
-                                    = QHttpServerResponder::StatusCode::Ok)
+static http::Response Text(QString const& body, QByteArray const& type, int status = 200)
 {
-    return QHttpServerResponse(type, body.toUtf8(), status);
+    http::Response response;
+    response.status = status;
+    response.contentType = type;
+    response.body = body.toUtf8();
+    return response;
 }
 
 class PageHandler final : public QObject, public http::Handler {
@@ -54,8 +54,8 @@ public:
         view(viewName.isEmpty() ? name : viewName)
     {}
 
-    QHttpServerResponse handle(QHttpServerRequest const& request) override {
-        auto path = request.url().path();
+    http::Response handle(http::Request const& request) override {
+        auto const& path = request.path;
         if (path == "/" || path == "/index.html") {
             return Text(bootstrapHtml(), "text/html; charset=utf-8");
         }
@@ -65,8 +65,7 @@ public:
         if (path == "/qmlcore/runtime.js") {
             return Text(qmlcore::RuntimeSource(), "application/javascript");
         }
-        return Text(QStringLiteral("not found: ") + path + "\n", "text/plain",
-                    QHttpServerResponder::StatusCode::NotFound);
+        return Text(QStringLiteral("not found: ") + path + "\n", "text/plain", 404);
     }
 
 private:

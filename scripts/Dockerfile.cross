@@ -22,12 +22,9 @@ ARG TARGET_PLATFORM=arm64
 # ═══════════════════════════════════════════════════════════════════════
 FROM --platform=${TARGET_PLATFORM} debian:bookworm-slim AS sysroot
 ENV DEBIAN_FRONTEND=noninteractive
-# qt6-httpserver-dev requires Qt >= 6.8; bookworm ships Qt 6.4, so this image must
-# move to trixie (or a newer sysroot) before the DEB can be built
 RUN apt update && apt install -y \
         qt6-base-dev \
         qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
-        qt6-httpserver-dev \
         qt6-declarative-dev qt6-charts-dev \
         libgl1-mesa-dev libxkbcommon-dev \
         libssl-dev libluajit-5.1-dev \
@@ -44,7 +41,6 @@ RUN apt update && apt install -y \
         gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
         qt6-base-dev qt6-base-dev-tools \
         qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
-        qt6-httpserver-dev \
         qt6-declarative-dev qt6-declarative-dev-tools \
         qt6-charts-dev \
         libqt6sql6-sqlite \

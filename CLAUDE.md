@@ -137,7 +137,8 @@ loopback, services, worker naming). `tests/modbus_loopback.lua` is a deeper Modb
 ModbusMaster test; `tests/basic.lua` covers the Lua builtins (pipe/get/set);
 `tests/local.lua` the local-IPC workers; `projects/scada/scada.lua test` runs the golden test suite;
 `tests/tags.lua` the tag system (run with `--tags`); `tests/cli_args.lua` the CLI args
-contract (`get_arg`, `check_args`); `tests/httpserver.lua` static files and Lua routes;
+contract (`get_arg`, `check_args`); `tests/httpserver.lua` static files, Lua routes and raw
+keep-alive/pipelining/POST-body framing;
 `tests/qml_http.lua` a QML component served over HTTP (GUI builds only); the `qmlcore_test`
 C++ target covers the QML-to-JS compiler.
 
@@ -440,9 +441,15 @@ Lua loads it with `load_plugin("path/to/lib")`.
 
 ### HTTP: HttpServer, Lua routes and QML pages
 
-`HttpServer` (`src/workers/httpserver/`) is Qt's `QHttpServer` behind a worker: static
-files from `root` (index fallback, content types, `..` traversal refused, GET/HEAD only)
-plus Lua routes — `root` is optional, a routes-only server is legal.
+`HttpServer` (`src/workers/httpserver/`) is HTTP/1.1 on `QTcpServer`, parsed by **llhttp**
+(`deps/CMakeLists.txt` builds it from source, 9.4.4 — the parser Node.js uses, so no Qt
+HTTP module is involved). The grammar, not a scan for `\r\n\r\n`, frames the messages:
+keep-alive, request pipelining, chunked request bodies, and a HEAD reply carrying the
+entity's `Content-Length` with no body. Limits are `max_header_kb` (64 → 431) and
+`max_body_kb` (8192 → 413), a malformed message answers 400, all three close the
+connection; an idle keep-alive connection is dropped after 30 s. Static files come from
+`root` (index fallback, content types, `..` traversal refused, GET/HEAD only, 405
+otherwise) plus Lua routes — `root` is optional, a routes-only server is legal.
 
 ```lua
 local http = HttpServer { port = 8080, root = "web/build.web" }
@@ -458,6 +465,11 @@ A Lua handler receives `{method, path, url, query, headers, body}` and returns a
 loop thread through `CallLuaSync` (a fresh fiber per request) — a handler that `await`s
 never completes and the call raises. Requests no route claims fall through to the static
 root (404 when there is none).
+
+**A blocking call in Lua starves the server.** Scripts run on the event loop thread (the
+fibers are cooperative), so a blocking lua-socket `receive`/`connect` while this process
+also serves HTTP stops the loop and the request is never answered. Raw-protocol checks
+use a non-blocking socket with `sleep()` polling — see `tests/httpserver.lua`.
 
 The second argument may also be a native handler implementing `radapter::http::Handler`
 (`include/radapter/http_handler.hpp`). The `QmlPage` worker provides one:

@@ -49,7 +49,7 @@ if (NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY)
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core WebSockets Network SerialPort SerialBus Sql HttpServer)
+find_package(Qt6 REQUIRED COMPONENTS Core WebSockets Network SerialPort SerialBus Sql)
 
 # Probe the Qt GUI components once, then resolve RADAPTER_GUI to a plain ON/OFF that the
 # rest of the build (and Packaging.cmake) sees. Every configure reports the outcome.
@@ -214,7 +214,8 @@ add_library(radapter-qt INTERFACE)
 
 target_link_libraries(radapter-qt INTERFACE
     Qt6::Core Qt6::SerialPort Qt6::SerialBus
-    Qt6::Sql Qt6::WebSockets Qt6::Network Qt6::HttpServer
+    Qt6::Sql Qt6::WebSockets Qt6::Network
+    llhttp
 )
 if (RADAPTER_GUI)
     target_link_libraries(radapter-qt INTERFACE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets)

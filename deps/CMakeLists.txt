@@ -165,6 +165,24 @@ CPMAddPackage(NAME libcxxcanard
   DOWNLOAD_ONLY YES
 )
 
+# HTTP/1.1 parsing for the HttpServer worker: llhttp is the parser Node.js
+# uses, so keep-alive, pipelining, chunked bodies and HEAD framing come from the
+# grammar instead of a hand-written scan (and no Qt HTTP module is needed).
+# Built from its sources — the upstream CMake would also want its test tree.
+CPMAddPackage(NAME llhttp
+  VERSION 9.4.4
+  URL https://github.com/nodejs/llhttp/archive/refs/tags/release/v9.4.4.tar.gz
+  DOWNLOAD_ONLY YES
+)
+
+add_library(llhttp STATIC
+  ${llhttp_SOURCE_DIR}/src/llhttp.c
+  ${llhttp_SOURCE_DIR}/src/api.c
+  ${llhttp_SOURCE_DIR}/src/http.c
+)
+target_include_directories(llhttp PUBLIC ${llhttp_SOURCE_DIR}/include)
+
+
 add_library(libcxxcanard STATIC ${libcxxcanard_SOURCE_DIR}/libs/libcanard/canard.c)
 target_include_directories(libcxxcanard PUBLIC
   ${libcxxcanard_SOURCE_DIR}/libs

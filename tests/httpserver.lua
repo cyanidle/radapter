@@ -48,6 +48,9 @@ end)
 server:Route("/api/hello", function(req)
     return "hello " .. req.method
 end)
+server:Route("/api/post", function(req)
+    return ('{"method":"%s","body":"%s"}'):format(req.method, req.body)
+end)
 
 local checks = {
     index = true,
@@ -58,6 +61,8 @@ local checks = {
     head = true,
     traversal = true,
     route = true,
+    keep_alive = true,
+    post_body = true,
 }
 
 local function pass(name)
@@ -78,6 +83,52 @@ after(10000, function()
 end)
 
 local http = Http { base_url = "http://127.0.0.1:" .. PORT, response_format = "text" }
+
+-- Raw HTTP checks. Every Lua entry point runs on the event loop thread (the
+-- fibers are cooperative), so a *blocking* socket call would starve the very
+-- server under test — the request would sit unread until the read timed out.
+-- The raw client therefore polls a non-blocking socket and sleeps (which yields
+-- the fiber) while the loop serves it.
+local socket = require "socket"
+
+local function raw_connect(port)
+    local sock = assert(socket.tcp())
+    -- the loopback handshake completes in the kernel from the listen backlog,
+    -- so this connect does not wait for the server to run
+    sock:settimeout(2)
+    local ok, err = sock:connect("127.0.0.1", port)
+    assert(ok, "raw connect: " .. tostring(err))
+    sock:settimeout(0)
+    return sock
+end
+
+local function raw_send(sock, data)
+    local sent = 0
+    while sent < #data do
+        local n, err = sock:send(data:sub(sent + 1))
+        if n then sent = sent + n end
+        if sent >= #data then break end
+        assert(err == "timeout" or n, "raw send: " .. tostring(err))
+        sleep(1)
+    end
+end
+
+-- everything the peer sends until it closes the connection
+local function raw_read_until_close(sock)
+    local chunks = {}
+    for _ = 1, 400 do
+        local data, err, partial = sock:receive(4096)
+        if data then
+            chunks[#chunks + 1] = data
+        elseif partial and #partial > 0 then
+            chunks[#chunks + 1] = partial
+        end
+        if err == "closed" then break end
+        assert(err == nil or err == "timeout", "raw read: " .. tostring(err))
+        sleep(5)
+    end
+    return table.concat(chunks)
+end
 
 -- the requests, one fiber: each pass() clears a check, the last one shuts down
 after(200, function()
@@ -112,7 +163,9 @@ after(200, function()
     assert(h.status == 200, "HEAD status: " .. tostring(h.status))
     assert(not h.body or h.body == "", "HEAD must carry no body: " .. tostring(h.body))
     local clen = h.headers and (h.headers["Content-Length"] or h.headers["content-length"])
-    assert(clen == "0", "HEAD carries the framework Content-Length: " .. tostring(clen))
+    -- the length describes the entity, as for GET: only the body is omitted
+    assert(tonumber(clen) == #"// fs test script",
+        "HEAD carries the file's Content-Length: " .. tostring(clen))
     local htype = h.headers and (h.headers["Content-Type"] or h.headers["content-type"])
     assert(htype and tostring(htype):find("application/javascript", 1, true),
         "HEAD content type: " .. tostring(htype))
@@ -144,4 +197,33 @@ after(200, function()
     assert(hello.status == 200 and tostring(hello.body):find("hello GET", 1, true),
         "string route: " .. tostring(hello.body))
     pass("route")
+
+    -- one connection, two requests written at once: HTTP/1.1 keep-alive plus
+    -- pipelining, which the parser (not a scan for "\r\n\r\n") has to frame.
+    -- The second request asks for the connection to be closed, so everything
+    -- arrives before the socket ends.
+    local raw = raw_connect(PORT)
+    raw_send(raw, "GET /app.js HTTP/1.1\r\nHost: t\r\n\r\n"
+        .. "GET /index.html HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+    local pipelined = raw_read_until_close(raw)
+    raw:close()
+    assert(pipelined:find("// fs test script", 1, true),
+        "keep-alive first body missing: " .. pipelined)
+    assert(pipelined:find("fs test index", 1, true),
+        "pipelined second body missing: " .. pipelined)
+    assert(pipelined:find("Connection: keep%-alive") ~= nil,
+        "keep-alive was not advertised: " .. pipelined)
+    pass("keep_alive")
+
+    -- a request body reaches the route intact
+    local post_body = '{"hello":"world"}'
+    local poster = raw_connect(PORT)
+    raw_send(poster, "POST /api/post HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
+        .. "Content-Length: " .. #post_body .. "\r\nConnection: close\r\n\r\n" .. post_body)
+    local posted = raw_read_until_close(poster)
+    poster:close()
+    assert(posted:find('"method":"POST"', 1, true), "POST method: " .. posted)
+    assert(posted:find("hello", 1, true) and posted:find("world", 1, true),
+        "the request body did not reach the route: " .. posted)
+    pass("post_body")
 end)
