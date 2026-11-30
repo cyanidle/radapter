@@ -76,7 +76,12 @@ public:
     http::Response handle(http::Request const& request) override {
         auto const& path = request.path;
         if (path == "/" || path == "/index.html") {
-            return Text(bootstrapHtml(request.query.value("panel").toString()),
+            // `?panel=<tab>` only names a panel this page hosts: the names are
+            // the namespaces it bridges, never free text from the URL. An
+            // unknown one is ignored and the shell comes up tabbed — a URL that
+            // can mount a component as a shell must be a URL that can inject.
+            QString const panel = request.query.value("panel").toString();
+            return Text(bootstrapHtml(views.contains(panel) ? panel : QString()),
                         "text/html; charset=utf-8");
         }
         if (path == "/app.js") {
@@ -92,11 +97,15 @@ public:
     }
 
 private:
-    /// A JS string literal for a value that came from the request.
+    /// A JS string literal for a value that came from the request. JSON escapes
+    /// quotes and backslashes but not `<`, and the literal lands inside a
+    /// `<script>` element: an unescaped `</script>` there closes the element and
+    /// the rest of the value parses as HTML.
     static QString jsString(QString const& text) {
         QJsonArray one{text};
         auto json = QJsonDocument(one).toJson(QJsonDocument::Compact);
-        return QString::fromUtf8(json.mid(1, json.size() - 2));
+        QString body = QString::fromUtf8(json.mid(1, json.size() - 2));
+        return body.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026");
     }
 
     QString bootstrapHtml(QString const& panel) const {
