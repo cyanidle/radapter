@@ -161,6 +161,10 @@ Item {
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("anchorBox") && runtime.contains("absoluteOf"),
           "an anchor id is resolved in the anchoring node's parent space");
+    // one layout per subtree: a request per node rendered the root per element
+    // and made a 15-row rebuild take seconds (see docs/qml-web.md)
+    check(runtime.contains("attachTree") && runtime.contains("suspendLayout"),
+          "a subtree is attached and rebuilt with a single layout request");
     check(runtime.contains("bind: function"), "runtime implements bindings");
     check(runtime.contains("attach"), "runtime knows how to render");
 
