@@ -1441,10 +1441,18 @@
       if (prefix) page.set(prefix + "_send", function(msg) { view.send(msg); });
       var lastStrings = null;
       var lastLang = null;
+      // Only the keys a push actually carries reach the page. A view keeps every
+      // key it has ever received, so re-applying the whole namespace on each
+      // message re-decodes payloads that did not change — a costmap is a 15 kB
+      // buffer and every push of it repaints the map.
+      var pushed = Object.create(null);
       var push = function() {
         var head = prefix ? prefix + "_" : "";
         for (var key in view.props) {
-          var value = inflate(view.props[key]);
+          var raw = view.props[key];
+          if (pushed[key] === raw) continue;
+          pushed[key] = raw;
+          var value = inflate(raw);
           page.set(head + key, value);
           // a namespace's `download` is a file the host hands the page
           if (key === "download" && value && value.data) api.saveFile(value.name, value.data);
