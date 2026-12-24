@@ -29,7 +29,6 @@ function(radapter_system_dep name pkg)
     endif()
 endfunction()
 
-# libuv: the event loop
 radapter_system_dep(uv libuv)
 if (TARGET radapter::uv)
     set(RADAPTER_UV_INCLUDES ${RADAPTER_SYS_uv_INCLUDE_DIRS})
@@ -54,13 +53,9 @@ else()
     message(STATUS "radapter: uv <- fetched")
 endif()
 
-# asio: serial port and other system primitives (header-only, from the Boost package)
-if (NOT TARGET radapter::asio)
-    radapter_alias(asio Boost::asio)
-    message(STATUS "radapter: asio <- Boost")
-endif()
+radapter_alias(asio Boost::asio)
+message(STATUS "radapter: asio <- Boost")
 
-# PCRE2: regexes
 radapter_system_dep(pcre2 libpcre2-8)
 if (NOT TARGET radapter::pcre2)
     CPMAddPackage(NAME pcre2
@@ -76,7 +71,6 @@ if (NOT TARGET radapter::pcre2)
     message(STATUS "radapter: pcre2 <- fetched")
 endif()
 
-# zlib / lz4 / zstd: compression
 radapter_system_dep(zlib zlib)
 if (TARGET radapter::zlib)
     set(RADAPTER_ZLIB_INCLUDES ${RADAPTER_SYS_zlib_INCLUDE_DIRS})
@@ -97,8 +91,12 @@ else()
     file(MAKE_DIRECTORY ${_zlib_include})
     file(COPY ${zlib_SOURCE_DIR}/zlib.h ${zlib_BINARY_DIR}/zconf.h DESTINATION ${_zlib_include})
     set(RADAPTER_ZLIB_INCLUDES ${_zlib_include})
+    get_target_property(_zlib_name zlibstatic OUTPUT_NAME)
+    if (NOT _zlib_name)
+        set(_zlib_name zlibstatic)
+    endif()
     set(RADAPTER_ZLIB_LIBRARIES
-        ${zlib_BINARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}z${CMAKE_STATIC_LIBRARY_SUFFIX})
+        ${zlib_BINARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}${_zlib_name}${CMAKE_STATIC_LIBRARY_SUFFIX})
 endif()
 
 radapter_system_dep(lz4 liblz4)
@@ -135,7 +133,6 @@ if (NOT TARGET radapter::zstd)
     message(STATUS "radapter: zstd <- fetched")
 endif()
 
-# sqlite3: the SQL worker's sqlite backend
 radapter_system_dep(sqlite3 sqlite3)
 if (NOT TARGET radapter::sqlite3)
     CPMAddPackage(NAME sqlite3
@@ -150,12 +147,10 @@ if (NOT TARGET radapter::sqlite3)
     message(STATUS "radapter: sqlite3 <- fetched")
 endif()
 
-# libpq: always the system client library
 find_package(PostgreSQL REQUIRED)
 radapter_alias(pq PostgreSQL::PostgreSQL)
 message(STATUS "radapter: pq <- system (${PostgreSQL_VERSION_STRING})")
 
-# libcurl: the HTTP client
 radapter_system_dep(curl libcurl)
 if (NOT TARGET radapter::curl)
     # A fetched libcurl looks its zlib up with find_package(ZLIB). FindZLIB inside
@@ -200,7 +195,6 @@ if (NOT TARGET radapter::curl)
     message(STATUS "radapter: curl <- fetched")
 endif()
 
-# libwebsockets: websocket client and server, driven by the libuv loop
 radapter_system_dep(websockets libwebsockets)
 if (NOT TARGET radapter::websockets)
     # Force the options: CPM only sets a cache entry that does not exist yet, so a
@@ -223,8 +217,12 @@ if (NOT TARGET radapter::websockets)
     set(LWS_WITH_JPEG OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_DLO OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_LIBUV ON CACHE BOOL "" FORCE)
+    # lws passes LWS_LIBUV_LIBRARIES straight to target_link_libraries, so for a fetched
+    # uv it carries the target name (uv_a), for a system one the pkg-config library path
     set(LWS_LIBUV_INCLUDE_DIRS "${RADAPTER_UV_INCLUDES}" CACHE PATH "" FORCE)
     set(LWS_LIBUV_LIBRARIES "${RADAPTER_UV_LIBRARIES}" CACHE PATH "" FORCE)
+    # lws also falls back to find_path/find_library and caches the NOTFOUND result;
+    # keep the resolved values there too so a stale cache cannot break the configure
     set(LIBUV_INCLUDE_DIRS "${RADAPTER_UV_INCLUDES}" CACHE PATH "" FORCE)
     set(LIBUV_LIBRARIES "${RADAPTER_UV_LIBRARIES}" CACHE PATH "" FORCE)
     CPMAddPackage(NAME libwebsockets
@@ -236,7 +234,6 @@ if (NOT TARGET radapter::websockets)
     message(STATUS "radapter: websockets <- fetched")
 endif()
 
-# liblightmodbus: header-only Modbus RTU/TCP master and slave
 if (RADAPTER_PREFER_SYSTEM_LIBS)
     find_package(lightmodbus CONFIG QUIET)
 endif()
