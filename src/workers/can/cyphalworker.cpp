@@ -28,7 +28,7 @@ namespace radapter::can
 
 struct CyphalTopic
 {
-    QString type;
+    string type;
     CanardPortID port;
 };
 
@@ -66,11 +66,11 @@ struct CyphalNodeInfo
     WithDefault<CyphalNodeInfoVersion> protocol_version = CyphalNodeInfoVersion{1, 0};
     WithDefault<CyphalNodeInfoVersion> hardware_version = CyphalNodeInfoVersion{VerMajor, VerMinor};
     WithDefault<CyphalNodeInfoVersion> software_version = CyphalNodeInfoVersion{1, 0};
-    WithDefault<uint64_t> software_vcs_revision_id = QString(BuildId).toULongLong(nullptr, 16);
+    WithDefault<uint64_t> software_vcs_revision_id = BuildId ? std::strtoull(BuildId, nullptr, 16) : 0;
     WithDefault<QUuid> unique_id = QUuid::createUuid();
-    WithDefault<QString> name = QString("org.radapter");
+    WithDefault<string> name = "org.radapter";
     WithDefault<std::vector<uint64_t>> software_image_crc;
-    WithDefault<QString> certificate_of_authenticity;
+    WithDefault<string> certificate_of_authenticity;
 };
 
 RAD_DESCRIBE(CyphalNodeInfo)
@@ -92,8 +92,8 @@ struct CyphalConfig : WorkerConfig
     WithDefault<int> heartbeat_period = 1000;
     WithDefault<int> tx_timeout = 200;
     WithDefault<size_t> tx_cap = 100ull;
-    WithDefault<std::map<QString, CyphalTopic>> subscribe;
-    WithDefault<std::map<QString, CyphalTopic>> publish;
+    WithDefault<std::map<string, CyphalTopic>> subscribe;
+    WithDefault<std::map<string, CyphalTopic>> publish;
     WithDefault<CyphalNodeInfo> node_info;
     WithDefault<std::vector<LocalCyphalService>> services;
 };
@@ -114,7 +114,7 @@ RAD_DESCRIBE(CyphalConfig)
 
 struct RequestParams
 {
-    QString type;
+    string type;
     CanardNodeID server;
     CanardPortID port;
     WithDefault<uint32_t> timeout = 5000u;
@@ -144,11 +144,11 @@ private:
     struct RxSub : CanardRxSubscription
     {
         const CanardMessageDynamic* dyn;
-        QString name;
+        string name;
     };
 
     struct Service : CanardRxSubscription {
-        QString type_name;
+        string type_name;
         const CanardMessageDynamic* req_dyn;
         const CanardMessageDynamic* resp_dyn;
         MoveFunc<auto(QVariant) -> Future<QVariant>> handler;
@@ -175,11 +175,11 @@ private:
         const CanardMessageDynamic* dyn;
         CanardPortID port;
     };
-    std::unordered_map<QString, PubMeta> pubs;
+    std::unordered_map<string, PubMeta> pubs;
     QVariant node_info_resp;
 public:
     CyphalWorker(CyphalConfig conf, radapter::Instance* inst) :
-        radapter::Worker(inst, EnsureName(conf, QString("cyphal:%1").arg(conf.node_id)), "cyphal")
+        radapter::Worker(inst, EnsureName(conf, fmt::format("cyphal:{}", conf.node_id)), "cyphal")
     {
         config = std::move(conf);
         if (conf.node_id > CANARD_NODE_ID_MAX)
@@ -196,7 +196,7 @@ public:
         start = QDateTime::currentDateTime().time();
         connect(can, &ICanWorker::gotFrame, this, &CyphalWorker::on_frame);
         for (auto& [name, topic]: config.publish.value) {
-            const CanardMessageDynamic* dyn = lookup_canard_type(topic.type);
+            const CanardMessageDynamic* dyn = lookup_canard_type(QString::fromStdString(topic.type));
             if (!dyn) {
                 Raise("Pub {}: Canard type '{}' not recognized", name, topic.type);
             }
@@ -213,7 +213,7 @@ public:
             filterList.append(filter);
         };
         for (auto& [name, topic]: config.subscribe.value) {
-            const CanardMessageDynamic* dyn = lookup_canard_type(topic.type);
+            const CanardMessageDynamic* dyn = lookup_canard_type(QString::fromStdString(topic.type));
             if (!dyn) {
                 Raise("Sub {}: Canard type '{}' not recognized", name, topic.type);
             }
@@ -227,13 +227,13 @@ public:
             add_filter(canardMakeFilterForSubject(port_id));
         }
         if (TagsEnabled()) {
-            QStringList fields;
+            vector<string> fields;
             for (auto& [name, topic]: config.subscribe.value)
-                fields << name;
+                fields.push_back(name);
             AdvertiseFields(fields);
         }
         for (auto& service: config.services.value) {
-            auto [req, resp] = lookup_service_types(service.type);
+            auto [req, resp] = lookup_service_types(QString::fromStdString(service.type));
             if (!req || !resp) {
                 Raise("Service: Canard service type '{}' not recognized", service.type);
             }
@@ -241,8 +241,9 @@ public:
             srv->type_name = service.type;
             srv->req_dyn = req;
             srv->resp_dyn = resp;
-            srv->handler = [func = service.handler](QVariant msg){
-                return func.Call(QVariantList{msg});
+            srv->handler = [func = service.handler](QVariant msg) {
+                return func.Call({FromQVariant(func._L, msg)})
+                    .ThenSync([](Value v) { return ToQVariant(v); });
             };
             CanardPortID port_id = service.port;
             if (!canardRxSubscribe(&canard, CanardTransferKindRequest, port_id, req->extent, CANARD_DEFAULT_TRANSFER_ID_TIMEOUT_USEC, srv)) {
@@ -250,7 +251,9 @@ public:
             }
         }
         { // NodeInfo handler
-            Dump(config.node_info, node_info_resp);
+            Value info{_Inst->_L};
+            Dump(config.node_info, info);
+            node_info_resp = ToQVariant(info);
             auto* info_sub = &subs_storage.emplace_back();
             info_sub->user_reference = (void*)lookup_canard_type(u"uavcan.node.GetInfo.Response.1.0");
             if (!info_sub->user_reference) {
@@ -300,8 +303,9 @@ public:
             Raise("Could not push msg of type: {}: Out of memory", QString(dyn->name_and_ver.data(), int(dyn->name_and_ver.size())));
         }
     }
-    QVariant Request(RequestParams params, QVariant msg, std::optional<LuaFunction> cb) {
-        auto [req, resp] = lookup_service_types(params.type);
+    Value Request(RequestParams params, Value rawMsg, std::optional<LuaFunction> cb) {
+        auto msg = ToQVariant(rawMsg);
+        auto [req, resp] = lookup_service_types(QString::fromStdString(params.type));
         if (!req || !resp)
             Raise("Could not find types for service: {}", params.type);
 
@@ -351,10 +355,12 @@ public:
             return MakeLuaPromise(this, future);
         }
     }
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
+        auto msg = ToQVariant(raw);
         auto map = msg.toMap();
         for (auto it = map.constKeyValueBegin(); it != map.constKeyValueEnd(); ++it) {
-            const auto& [k, v] = *it;
+            const auto& [kq, v] = *it;
+            auto k = kq.toStdString();
             auto pit = pubs.find(k);
             if (pit == pubs.end()) {
                 Warn("Publisher topic with name {} not registered", k);
@@ -502,7 +508,7 @@ private:
         } else {
             auto* rx_sub = static_cast<RxSub*>(sub);
             QVariant msg = rx_sub->dyn->deserialize(reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
-            emit SendMsgField(rx_sub->name, msg);
+            emit SendMsgField(rx_sub->name, FromQVariant(_Inst->_L, msg));
         }
     } catch (std::exception& e) {
         Error("Could not receive frame: {}", e.what());

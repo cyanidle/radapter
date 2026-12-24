@@ -5,6 +5,7 @@
 #include "instance_impl.hpp"
 #include "radapter/async_helpers.hpp"
 #include "tags.hpp"
+#include "radapter/qt_bridge.hpp"
 #include <QQmlEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -21,8 +22,8 @@ namespace radapter::gui
 {
 
 struct QMLConfig : WorkerConfig {
-    QString url;
-    optional<QVariantMap> properties;
+    string url;
+    optional<Value> properties;
 };
 
 RAD_DESCRIBE(QMLConfig) {
@@ -31,10 +32,10 @@ RAD_DESCRIBE(QMLConfig) {
     MEMBER("properties", &_::properties);
 }
 
-static QMLConfig baseConfig(QVariantList const& args) {
+static QMLConfig baseConfig(vector<Value> const& args) {
     QMLConfig c;
-    auto first = args.value(0);
-    if (first.metaType().id() != QMetaType::QString) {
+    auto first = args.empty() ? Value{} : args[0];
+    if (!first.IsString()) {
         Parse(c, first);
         EnsureName(c, c.url);
     }
@@ -133,8 +134,8 @@ public:
         QQmlPropertyMap(this, parent), _quality(quality)
     {
         for (auto const& name : reg->TagNames()) {
-            if (auto const* tag = reg->GetTag(name)) {
-                QQmlPropertyMap::insert(name, tag->value);
+            if (auto const* tag = reg->GetTag(name.toStdString())) {
+                QQmlPropertyMap::insert(name, ToQVariant(tag->value));
                 _quality->insert(name, QString(radapter::TagRegistry::qualityStr(tag->quality)));
             }
         }
@@ -185,7 +186,7 @@ class QMLWorker final : public radapter::Worker
     TagsProxy* tags = nullptr;
     QQmlPropertyMap* quality = nullptr;
 public:
-    QMLWorker(QVariantList const& args, radapter::Instance* inst) :
+    QMLWorker(vector<Value> const& args, radapter::Instance* inst) :
 		Worker(inst, baseConfig(args), "qml")
     {
         RunOnLoop(this, [&]{
@@ -199,17 +200,18 @@ public:
             proxy = new GuiInstanceProxy{this};
             auto ctx = new QQmlContext(engine, this);
             ctx->setContextProperty("radapter", proxy);
-            auto first = args.value(0);
-            if (first.metaType().id() == QMetaType::QString) {
+            auto first = args.empty() ? Value{} : args[0];
+            if (first.IsString()) {
                 creator = new QQmlComponent(engine);
                 auto f = inst->CurrentFile();
                 auto base = QUrl::fromLocalFile(f ? QString::fromStdString(f->u8string()) : QDir::currentPath());
-                creator->setData(first.toByteArray(), base);
+                auto code = first.get<string>();
+                creator->setData(QByteArray(code.data(), int(code.size())), base);
             } else {
                 Parse(config, first);
                 // A relative url resolves against the running script's URL when that script was
                 // itself loaded over HTTP, mirroring how `require` resolves Lua modules.
-                QUrl qmlUrl(config.url);
+                QUrl qmlUrl(QString::fromStdString(config.url));
                 auto const& scriptBase = inst->_GetPrivate()->scriptBaseUrl;
                 if (qmlUrl.isRelative() && !scriptBase.isEmpty()) {
                     qmlUrl = QUrl(scriptBase).resolved(qmlUrl);
@@ -217,12 +219,12 @@ public:
                 if (qmlUrl.scheme() == "http" || qmlUrl.scheme() == "https") {
                     creator = new QQmlComponent(engine, qmlUrl);
                 } else {
-                    creator = new QQmlComponent(engine, config.url);
+                    creator = new QQmlComponent(engine, QString::fromStdString(config.url));
                 }
             }
             if (config.properties) {
-                for (auto it = config.properties->constBegin(); it != config.properties->constEnd(); ++it) {
-                    ctx->setContextProperty(it.key(), it.value());
+                for (auto const& [key, val] : config.properties->Fields()) {
+                    ctx->setContextProperty(QString::fromStdString(key), ToQVariant(val));
                 }
             }
             // Remote QML (http/https) loads asynchronously; block until the component resolves
@@ -233,7 +235,7 @@ public:
                 QTimer::singleShot(30000, &loop, &QEventLoop::quit);
                 loop.exec();
                 if (creator->isLoading()) {
-                    Raise("Timed out loading remote QML: {}", config.url.toStdString());
+                    Raise("Timed out loading remote QML: {}", config.url);
                 }
             }
             root = creator->create(ctx);
@@ -256,15 +258,15 @@ public:
         }
         delete root;
     }
-	void OnMsg(QVariant const& msg) override {
+	void OnMsg(Value const& msg) override {
         RunOnLoop(this, [&]{
-            model->applyIncoming(msg);
+            model->applyIncoming(ToQVariant(msg));
         });
     }
     GuiModel* dataModel() const { return model; }
     TagsProxy* tagsProxy() const { return tags; }
     QQmlPropertyMap* qualityProxy() const { return quality; }
-    void emitModelChange(QVariant const& payload) { emit SendMsg(payload); }
+    void emitModelChange(QVariant const& payload) { emit SendMsg(FromQVariant(_Inst->_L, payload)); }
 };
 
 QVariant GuiModel::wrapPath(QVariant payload) const {

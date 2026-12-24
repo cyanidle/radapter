@@ -14,7 +14,6 @@
 #include "fmt/compile.h"
 #include "glua/glua.hpp"
 #include "instance_impl.hpp"
-#include "lazy.hpp"
 #include "pretty.hpp"
 
 static void init_qrc() {
@@ -57,7 +56,7 @@ void Instance::EnableGui() {
     if constexpr (GUI) {
         builtin::workers::gui(this);
         builtin::workers::qml_test_init(this);
-        RegisterGlobal("RADAPTER_GUI", true);
+        RegisterGlobal("RADAPTER_GUI", Value::From(LuaState(), true));
     } else {
         Raise("GUI support was not enabled during build");
     }
@@ -91,16 +90,15 @@ static int _gen_id(lua_State* L) {
 // schema("RedisCache")       -> that worker's schema, or nil
 // schema("RedisCache","Sql") -> map of just the named workers' schemas
 static int lua_schema(lua_State* L) {
-    QStringList only;
+    vector<string> only;
     for (int i = 1, n = lua_gettop(L); i <= n; ++i) {
-        if (lua_type(L, i) == LUA_TSTRING) only << QString::fromUtf8(lua_tostring(L, i));
+        if (lua_type(L, i) == LUA_TSTRING) only.emplace_back(lua_tostring(L, i));
     }
     auto res = Instance::FromLua(L)->GetSchemas(only);
     if (only.size() == 1) {
-        auto it = res.find(only.front());
-        glua::Push(L, it == res.end() ? QVariant{} : *it);
+        PushValue(L, res.Get(only.front()));
     } else {
-        glua::Push(L, res);
+        PushValue(L, res);
     }
     return 1;
 }
@@ -148,7 +146,7 @@ Instance::Instance(QObject *parent) :
     // the C locale; pin LC_NUMERIC back to it (Qt's own formatting reads the
     // env directly and is not affected).
     setlocale(LC_NUMERIC, "C");
-    auto L = d->L = luaL_newstate();
+    auto L = _L = luaL_newstate();
     init_qrc();
     lua_gc(L, LUA_GCSTOP, 0);
     defer _restart([&]{
@@ -156,7 +154,6 @@ Instance::Instance(QObject *parent) :
     });
 
     luaL_openlibs(L);
-    lazy::Init(L);
 
     lua_pushlightuserdata(L, instKey);
     lua_pushlightuserdata(L, this);
@@ -288,9 +285,9 @@ static int load_embedded_module(lua_State* L) {
 
 void Instance::LoadEmbeddedFile(string name, int opts)
 {
-    compat::prequiref(d->L, name.c_str(), builtin::protect<load_embedded_module>, opts & LoadEmbedGlobal ? 1 : 0);
+    compat::prequiref(_L, name.c_str(), builtin::protect<load_embedded_module>, opts & LoadEmbedGlobal ? 1 : 0);
     if (!(opts & LoadEmbedNoPop)) {
-        lua_pop(d->L, 1);
+        lua_pop(_L, 1);
     }
 }
 
@@ -308,14 +305,15 @@ Instance *Instance::FromLua(lua_State *L)
     return static_cast<Instance*>(res);
 }
 
-QVariantMap Instance::GetSchemas(QStringList const& only)
+Value Instance::GetSchemas(vector<string> const& only)
 {
-    QVariantMap res;
-    for (auto& [k, v]: d->schemas) {
-        auto key = QString::fromStdString(k);
-        if (only.isEmpty() || only.contains(key)) {
-            res[key] = v();
+    auto L = _L;
+    auto res = Value::Map(L);
+    for (auto& [k, gen]: d->schemas) {
+        if (!only.empty() && std::find(only.begin(), only.end(), k) == only.end()) {
+            continue;
         }
+        res.Set(k, gen(L));
     }
     return res;
 }
@@ -378,20 +376,20 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
     ::fflush(stderr);
 
     if (d->luaLogHandler != LUA_NOREF && !d->insideLogHandler) {
-        auto L = d->L;
+        auto L = _L;
         lua_rawgeti(L, LUA_REGISTRYINDEX, d->luaLogHandler);
         LuaFunction handler(L, ConsumeTop);
-        QVariantMap record;
-        record.insert("level", QString::fromUtf8(name.data(), int(name.size())));
-        record.insert("timestamp", dt.toSecsSinceEpoch());
-        record.insert("msg", QString::fromUtf8(msg.c_str(), int(msg.size())));
-        record.insert("category", QString::fromUtf8(cat));
+        auto record = Value::Map(L);
+        record.Set("level", Value::From(L, string_view(name)));
+        record.Set("timestamp", Value::From(L, dt.toSecsSinceEpoch()));
+        record.Set("msg", Value::From(L, string_view(msg)));
+        record.Set("category", Value::From(L, string_view(cat)));
         d->insideLogHandler = true;
         auto cleanup = [this]{
             d->insideLogHandler = false;
         };
         Fibers()->Run([drop = defer{cleanup}, self = std::move(handler), record](Fiber*) {
-            self.CallNoWait(QVariantList{record}, "log handler");
+            self.CallNoWait({record}, "log handler");
         });
     }
 } catch (std::exception& e) {
@@ -514,13 +512,13 @@ void Instance::EvalHttp(QString const& url)
             Shutdown();
             return;
         }
-        auto L = d->L;
+        auto L = _L;
         d->scriptBaseUrl = url;
         installHttpSearcher(L);
 
         QUrl dir = QUrl(url).resolved(QUrl("."));
-        RegisterGlobal("SCRIPT_PATH", QVariant(url));
-        RegisterGlobal("SCRIPT_DIR", QVariant(dir.toString()));
+        RegisterGlobal("SCRIPT_PATH", Value::From(L, string_view(url.toStdString())));
+        RegisterGlobal("SCRIPT_DIR", Value::From(L, string_view(dir.toString().toStdString())));
 
         try {
             auto chunk = ("@" + url).toStdString();
@@ -539,15 +537,16 @@ void Instance::EvalFile(fs::path path)
 {
     path = fs::absolute(fs::weakly_canonical(path));
 
-    auto L = d->L;
+    auto L = _L;
     auto was = std::move(d->currentFile);
     defer revert([&]{
         d->currentFile = std::move(was);
     });
     d->currentFile = path;
-    auto load = luaL_loadfile(L, path.string().c_str());
+    auto pstr = path.u8string();
+    auto load = luaL_loadfile(L, string(pstr).c_str());
     if (load != LUA_OK) {
-        Raise("Error loading file {}: {}", path.string(), builtin::help::toSV(L));
+        Raise("Error loading file {}: {}", pstr, builtin::help::toSV(L));
     }
 
     auto dir = path.parent_path();
@@ -566,18 +565,19 @@ void Instance::EvalFile(fs::path path)
         lua_pop(L, 1);
     }
 
-    RegisterGlobal("SCRIPT_PATH", QVariant(QString::fromStdString(path.u8string())));
-    RegisterGlobal("SCRIPT_DIR", QVariant(QString::fromStdString(dir.u8string())));
+    auto dstr = dir.u8string();
+    RegisterGlobal("SCRIPT_PATH", Value::From(L, string_view(pstr)));
+    RegisterGlobal("SCRIPT_DIR", Value::From(L, string_view(dstr)));
 
-    runChunkOnFiber(L, path.string());
+    runChunkOnFiber(L, string(pstr));
 }
 
 void Instance::Eval(string_view code, string_view chunk)
 {
-    RegisterGlobal("SCRIPT_PATH", QVariant());
-    RegisterGlobal("SCRIPT_DIR", QVariant());
+    auto L = _L;
+    RegisterGlobal("SCRIPT_PATH", Value(L));
+    RegisterGlobal("SCRIPT_DIR", Value(L));
 
-    auto L = d->L;
     auto load = luaL_loadbufferx(L, code.data(), code.size(), string{chunk}.c_str(), "t");
     if (load != LUA_OK) {
         Raise("Error loading code: {}", builtin::help::toSV(L));
@@ -625,7 +625,7 @@ void Instance::Shutdown(unsigned int timeout)
 
 lua_State *Instance::LuaState()
 {
-    return d->L;
+    return _L;
 }
 
 void Instance::SetExitCode(int code)
@@ -652,32 +652,28 @@ Instance::~Instance()
     QCoreApplication::removePostedEvents(this);
     auto temp = d->workers; // modified due to deletion of each entry
     qDeleteAll(temp);
-    luaL_unref(d->L, LUA_REGISTRYINDEX, d->luaLogHandler);
+    luaL_unref(_L, LUA_REGISTRYINDEX, d->luaLogHandler);
     // the tag registry holds LuaFunctions whose destructors luaL_unref into L, so it
     // must be torn down before lua_close (else it unrefs into a freed state -> crash)
     d->tagRegistry.reset();
     // fibers hold refs to their Lua threads: release them before lua_close (the pool
     // unwinds whatever is still suspended, so nothing outlives the state)
     d->fibers.reset();
-    lua_close(d->L);
+    lua_close(_L);
+    _L = nullptr;
 }
 
-void Instance::RegisterGlobal(const char *name, const QVariant &value)
+void Instance::RegisterGlobal(const char *name, const Value &value)
 {
-    auto L = d->L;
-    glua::Push(L, value);
+    auto L = _L;
+    PushValue(L, value);
     lua_setglobal(L, name);
-}
-
-QVariant MakeFunction(ExtraFunction func)
-{
-    return QVariant::fromValue(std::make_shared<ExtraFunction>(std::move(func)));
 }
 
 void Instance::RegisterFunc(const char* name, ExtraFunction func)
 {
-    glua::Push(d->L, MakeFunction(std::move(func)));
-    lua_setglobal(d->L, name);
+    PushFunction(_L, std::move(func));
+    lua_setglobal(_L, name);
 }
 
 #ifndef RADAPTER_GUI

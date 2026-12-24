@@ -1,6 +1,5 @@
 #include "tags.hpp"
 #include "glua/glua.hpp"
-#include "lazy.hpp"
 #include "instance_impl.hpp"
 
 namespace radapter {
@@ -20,12 +19,16 @@ static void pushPipable(lua_State* L, LuaValue& listeners) {
     lua_setfield(L, -2, "get_listeners");
 }
 
-static void callListeners(Instance* inst, LuaValue& listeners, QVariant const& ev) {
+static void callListeners(Instance* inst, LuaValue& listeners, Value const& ev) {
     if (!listeners) return;
     LuaFunction::Global(inst->LuaState(), "call_all")
-        .CallOnFiber({QVariant::fromValue(listeners), ev, QVariant{}}, [inst](std::string_view err) {
+        .CallOnFiber({listeners, ev, Value{}}, [inst](std::string_view err) {
             inst->Error("tags", "call_all error: {}", err);
         });
+}
+
+static bool startsWith(string const& s, string_view prefix) {
+    return s.compare(0, prefix.size(), prefix.data(), prefix.size()) == 0;
 }
 
 TagRegistry::TagRegistry(Instance* inst) : QObject(inst), _inst(inst) {
@@ -50,19 +53,19 @@ TagRegistry::TagRegistry(Instance* inst) : QObject(inst), _inst(inst) {
 }
 
 void TagRegistry::onWorkerCreated(Worker* w) {
-    auto wname = w->objectName();
-    for (auto it = _tags.begin(); it != _tags.end(); ++it) {
-        if (!it.key().startsWith(wname + ":")) continue;
-        auto& tag = it.value();
+    auto wname = w->Name();
+    auto prefix = wname + ":";
+    for (auto& [tagName, tag] : _tags) {
+        if (!startsWith(tagName, prefix)) continue;
         if (!tag.source) {
             tag.source = w;
-            tag.field = it.key().mid(wname.size() + 1);
+            tag.field = tagName.substr(prefix.size());
         }
     }
 }
 
-void TagRegistry::Advertise(Worker* w, QStringList const& fields) {
-    auto wname = w->objectName();
+void TagRegistry::Advertise(Worker* w, vector<string> const& fields) {
+    auto wname = w->Name();
     for (auto const& field : fields) {
         auto tagName = wname + ":" + field;
         auto& tag = _tags[tagName];
@@ -72,60 +75,95 @@ void TagRegistry::Advertise(Worker* w, QStringList const& fields) {
     }
 }
 
-void TagRegistry::Subscribe(QString const& tagName, LuaFunction fn) {
+void TagRegistry::Subscribe(string const& tagName, LuaFunction fn) {
     _tags[tagName].subscribers.push_back(std::move(fn));
 }
 
-TagRegistry::Tag const* TagRegistry::GetTag(QString const& tagName) const {
+TagRegistry::Tag const* TagRegistry::GetTag(string const& tagName) const {
     auto it = _tags.find(tagName);
-    return it != _tags.end() ? &it.value() : nullptr;
+    return it != _tags.end() ? &it->second : nullptr;
 }
 
-void TagRegistry::onWorkerMsg(Worker* w, QVariant const& msg) {
-    FlatMap flat;
-    Flatten(flat, msg);
-    auto wname = w->objectName();
-    for (auto& [k, v] : flat) {
-        if (!v.isValid()) continue;
-        updateTag(wname + ":" + QString::fromStdString(k), v, w);
+QStringList TagRegistry::TagNames() const {
+    QStringList res;
+    for (auto const& [name, tag] : _tags) {
+        res << QString::fromStdString(name);
+    }
+    return res;
+}
+
+static void flattenMsg(Value const& input, string& path, vector<std::pair<string, Value>>& out) {
+    if (input.IsMap()) {
+        for (auto const& [key, val] : input.Fields()) {
+            auto was = path.size();
+            path += key;
+            path += ':';
+            flattenMsg(val, path, out);
+            path.resize(was);
+        }
+    } else if (input.IsList()) {
+        auto items = input.Items();
+        for (size_t i = 0; i < items.size(); ++i) {
+            auto was = path.size();
+            path += fmt::format("[{}]:", i);
+            flattenMsg(items[i], path, out);
+            path.resize(was);
+        }
+    } else {
+        if (!path.empty() && path.back() == ':') {
+            path.pop_back();
+        }
+        if (!input.IsNil()) {
+            out.emplace_back(path, input);
+        }
     }
 }
 
-void TagRegistry::onWorkerEvent(Worker* w, QVariant const& msg) {
-    if (msg.metaType().id() != QMetaType::QVariantMap) return;
-    auto m = msg.toMap();
+void TagRegistry::onWorkerMsg(Worker* w, Value const& msg) {
+    vector<std::pair<string, Value>> flat;
+    string path;
+    flattenMsg(msg, path, flat);
+    auto wname = w->Name();
+    for (auto& [k, v] : flat) {
+        updateTag(wname + ":" + k, v, w);
+    }
+}
+
+void TagRegistry::onWorkerEvent(Worker* w, Value const& msg) {
+    if (!msg.IsMap()) return;
 
     bool disconnected = false;
     bool connected = false;
 
-    if (m.contains("state")) {
-        auto s = m["state"].toString();
+    if (auto state = msg.Get("state"); !state.IsNil()) {
+        auto s = state.IsString() ? state.get<string>() : string{};
         disconnected = (s == "UnconnectedState" || s == "disconnected");
         connected = (s == "ConnectedState" || s == "connected");
     }
-    if (m.contains("disconnected")) disconnected = true;
-    if (m.contains("connected")) connected = true;
+    if (msg.Has("disconnected")) disconnected = true;
+    if (msg.Has("connected")) connected = true;
 
     if (disconnected) setWorkerQuality(w, Quality::CommFail);
     else if (connected) setWorkerQuality(w, Quality::Good);
 }
 
 void TagRegistry::setWorkerQuality(Worker* w, Quality q) {
-    auto wname = w->objectName();
-    for (auto it = _tags.begin(); it != _tags.end(); ++it) {
-        if (!it.key().startsWith(wname + ":")) continue;
-        auto& tag = it.value();
+    auto wname = w->Name();
+    auto prefix = wname + ":";
+    for (auto& [tagName, tag] : _tags) {
+        if (!startsWith(tagName, prefix)) continue;
         if (tag.quality == q) continue;
         tag.quality = q;
-        notifyTag(it.key(), tag);
+        notifyTag(tagName, tag);
     }
 }
 
-void TagRegistry::updateTag(QString const& tagName, QVariant const& value, Worker* source) {
+void TagRegistry::updateTag(string const& tagName, Value const& value, Worker* source) {
     auto& tag = _tags[tagName];
     if (!tag.source) {
         tag.source = source;
-        tag.field = tagName.mid(source->objectName().size() + 1);
+        auto prefix = source->Name() + ":";
+        tag.field = startsWith(tagName, prefix) ? tagName.substr(prefix.size()) : tagName;
     }
     tag.value = value;
     tag.ts = QDateTime::currentMSecsSinceEpoch();
@@ -133,33 +171,33 @@ void TagRegistry::updateTag(QString const& tagName, QVariant const& value, Worke
     notifyTag(tagName, tag);
 }
 
-void TagRegistry::notifyTag(QString const& tagName, Tag const& tag) {
-    QVariantMap ev;
-    ev["name"] = tagName;
-    ev["value"] = tag.value;
-    ev["quality"] = QString(qualityStr(tag.quality));
-    ev["ts"] = tag.ts;
+void TagRegistry::notifyTag(string const& tagName, Tag const& tag) {
+    auto* L = _inst->LuaState();
+    auto ev = Value::Map(L);
+    ev.Set("name", Value::From(L, string_view(tagName)));
+    ev.Set("value", tag.value);
+    ev.Set("quality", Value::From(L, string_view(qualityStr(tag.quality))));
+    ev.Set("ts", Value::From(L, tag.ts));
 
-    QVariant evVar = QVariant::fromValue(LazyNode{ev});
     for (auto& fn : tag.subscribers) {
-        fn.CallNoWait({evVar}, "tags");
+        fn.CallNoWait({ev}, "tags");
     }
 
-    callListeners(_inst, changedListeners, evVar);       // tags.changed
-    auto it = _perTag.find(tagName);
-    if (it != _perTag.end()) {
-        callListeners(_inst, it.value(), evVar);         // tags.changed["name"]
+    callListeners(_inst, changedListeners, ev);       // tags.changed
+    if (auto it = _perTag.find(tagName); it != _perTag.end()) {
+        callListeners(_inst, it->second, ev);         // tags.changed["name"]
     }
 
-    emit tagChanged(tagName, tag.value, QString(qualityStr(tag.quality)));
+    emit tagChanged(QString::fromStdString(tagName), ToQVariant(tag.value),
+                    QString(qualityStr(tag.quality)));
 }
 
-LuaValue& TagRegistry::PerTagListeners(QString const& tagName) {
+LuaValue& TagRegistry::PerTagListeners(string const& tagName) {
     auto it = _perTag.find(tagName);
-    if (it != _perTag.end()) return it.value();
+    if (it != _perTag.end()) return it->second;
     auto* L = _inst->LuaState();
     lua_newtable(L);
-    return _perTag.insert(tagName, LuaValue(L, ConsumeTop)).value();
+    return _perTag.emplace(tagName, LuaValue(L, ConsumeTop)).first->second;
 }
 
 // Lua API functions – each captures a TagRegistry* upvalue
@@ -168,18 +206,22 @@ static TagRegistry* getRegistry(lua_State* L) {
     return static_cast<TagRegistry*>(lua_touserdata(L, lua_upvalueindex(1)));
 }
 
+static string checkTagName(lua_State* L) {
+    auto* s = luaL_checkstring(L, 2);
+    return string(s);
+}
+
 // tags.changed[tagName] -> a pipe target scoped to that single tag
 static int changed_index(lua_State* L) {
     auto* reg = getRegistry(L);
-    auto name = QString::fromUtf8(luaL_checkstring(L, 2));
-    pushPipable(L, reg->PerTagListeners(name));
+    pushPipable(L, reg->PerTagListeners(checkTagName(L)));
     return 1;
 }
 
 static int tags_subscribe(lua_State* L) {
     auto* reg = getRegistry(L);
     // args: [1]=self (ignored), [2]=name, [3]=fn
-    auto name = QString::fromUtf8(luaL_checkstring(L, 2));
+    auto name = checkTagName(L);
     luaL_checktype(L, 3, LUA_TFUNCTION);
     reg->Subscribe(name, LuaFunction{L, 3});
     return 0;
@@ -187,14 +229,14 @@ static int tags_subscribe(lua_State* L) {
 
 static int tags_get(lua_State* L) {
     auto* reg = getRegistry(L);
-    auto name = QString::fromUtf8(luaL_checkstring(L, 2));
+    auto name = checkTagName(L);
     auto const* tag = reg->GetTag(name);
-    if (!tag || !tag->value.isValid()) {
+    if (!tag || !tag->value.IsValid() || tag->value.IsNil()) {
         lua_pushnil(L);
         return 1;
     }
     lua_createtable(L, 0, 3);
-    glua::Push(L, tag->value);
+    PushValue(L, tag->value);
     lua_setfield(L, -2, "value");
     lua_pushstring(L, TagRegistry::qualityStr(tag->quality));
     lua_setfield(L, -2, "quality");
@@ -209,7 +251,7 @@ static int tags_get(lua_State* L) {
 #endif
 static int tags_source(lua_State* L) {
     auto* reg = getRegistry(L);
-    auto name = QString::fromUtf8(luaL_checkstring(L, 2));
+    auto name = checkTagName(L);
     auto const* tag = reg->GetTag(name);
     if (!tag || !tag->source) {
         lua_pushnil(L);
@@ -235,7 +277,7 @@ void Instance::EnableTags() {
     if (d->tagRegistry) return;
     d->tagRegistry = std::make_unique<TagRegistry>(this);
     auto* reg = d->tagRegistry.get();
-    auto* L = d->L;
+    auto* L = _L;
 
     lua_newtable(L); // the `tags` global
 

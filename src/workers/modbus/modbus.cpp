@@ -22,9 +22,8 @@ public:
     QMap<string, QVariant> currentState;
     Master(MasterConfig conf, Instance* parent) :
         Worker(parent,
-               EnsureName(conf, QString("%1/slave:%2")
-                                    .arg(conf.device->objectName())
-                                    .arg(conf.slave_id)),
+               EnsureName(conf, fmt::format("{}/slave:{}", conf.device->objectName().toStdString(),
+                                            conf.slave_id)),
                "modbus")
     {
         config = std::move(conf);
@@ -36,10 +35,10 @@ public:
         }
         writable = prepareWrites(config.registers);
         if (TagsEnabled()) {
-            QStringList fields;
+            vector<string> fields;
             for (auto& merged : reads)
                 for (auto& reg : merged.regs)
-                    fields << QString::fromStdString(reg.key);
+                    fields.push_back(reg.key);
             AdvertiseFields(fields);
         }
         QTimer* poller = new QTimer(this);
@@ -48,10 +47,10 @@ public:
         connect(config.device, &MasterDevice::ConnectedChanged, this, [=](bool state){
             if (state) {
                 poller->start();
-                emit SendEvent(QVariantMap{{"state", "ConnectedState"}});
+                emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"state", "ConnectedState"}}));
             } else {
                 poller->stop();
-                emit SendEvent(QVariantMap{{"state", "UnconnectedState"}});
+                emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"state", "UnconnectedState"}}));
             }
         });
         config.device->Start();
@@ -94,12 +93,12 @@ public:
         if (!diff.empty()) {
             QVariant unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(unflat);
+            emit SendMsg(FromQVariant(_Inst->_L, unflat));
         }
     }
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
         FlatMap flat;
-        Flatten(flat, msg);
+        Flatten(flat, ToQVariant(raw));
         for (auto& [k, v]: flat) {
             if (!v.isValid()) continue;
             auto it = writable.find(k);
@@ -107,8 +106,8 @@ public:
             auto& reg = it->second;
             if (reg.validator) {
                 try {
-                    auto res = Await(reg.validator->Call(QVariantList{}));
-                    if (!res.value<bool>()) {
+                    auto res = Await(reg.validator->Call({}));
+                    if (!(res.IsBool() && res.get<bool>())) {
                         Debug("Writing {} with => {} failed validation", k, v.toString());
                         continue;
                     }
@@ -168,7 +167,7 @@ public:
         if (reg->writeOnly) {
             QVariant diff;
             Unflatten(diff, {{reg->key, std::move(v)}});
-            emit SendMsg(diff);
+            emit SendMsg(FromQVariant(_Inst->_L, diff));
         }
         inFlight.erase(reg->key);
     }
@@ -177,12 +176,13 @@ public:
 }
 
 template<typename Device, typename T>
-static QVariant makeDevice(radapter::Instance* inst, QVariantList args) {
+static radapter::Value makeDevice(radapter::Instance* inst, radapter::vector<radapter::Value> const& args) {
     using namespace radapter;
+    if (args.empty()) Raise("device config expected");
     T dev;
-    Parse(dev, args.value(0));
+    Parse(dev, args[0]);
     QObject* device = new Device(std::move(dev), inst);
-    return QVariant::fromValue(device);
+    return builtin::help::FromQObject(inst->_L, device);
 }
 
 void radapter::builtin::workers::modbus(Instance* inst) {

@@ -10,7 +10,7 @@ namespace radapter::local {
 
 // `socket` is the local socket / named-pipe name (the base `name` is the worker name).
 struct ServerConfig : WorkerConfig {
-    QString socket;
+    string socket;
     WithDefault<wire::Protocol> protocol = wire::json;
     std::optional<wire::Compression> compression;
     WithDefault<bool> per_client = false;   // route per connection (see OnMsg)
@@ -24,7 +24,7 @@ RAD_DESCRIBE(ServerConfig) {
 }
 
 struct ClientConfig : WorkerConfig {
-    QString socket;
+    string socket;
     WithDefault<wire::Protocol> protocol = wire::json;
     std::optional<wire::Compression> compression;
     WithDefault<unsigned> reconnect_timeout = 300u;
@@ -65,9 +65,10 @@ public:
         Worker(inst, EnsureName(conf, conf.socket), "local_server")
     {
         config = std::move(conf);
-        QLocalServer::removeServer(config.socket);   // clear a stale socket file
+        auto sockName = QString::fromStdString(config.socket);
+        QLocalServer::removeServer(sockName);   // clear a stale socket file
         server = new QLocalServer(this);
-        if (!server->listen(config.socket)) {
+        if (!server->listen(sockName)) {
             Raise("could not listen on local socket {}: {}",
                   config.socket, server->errorString());
         }
@@ -85,21 +86,21 @@ public:
         socks[id] = sock;
         bufs[sock] = {};
         Info("new client {}", id);
-        emit SendEvent(QVariantMap{{"connected", id}});
+        emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"connected", id}}));
         auto onRead = [this, sock, id]{
             auto& buf = bufs[sock];
             buf += sock->readAll();
             wire::DrainFrames(buf, config.protocol.value, config.compression,
                 [this, &id](QVariant const& v){
-                    if (config.per_client.value) emit SendMsg(QVariantMap{{id, v}});
-                    else emit SendMsg(v);
+                    if (config.per_client.value) emit SendMsg(FromQVariant(_Inst->_L, QVariantMap{{id, v}}));
+                    else emit SendMsg(FromQVariant(_Inst->_L, v));
                 },
                 [this](QString e){ Error("receive parse error: {}", e); });
         };
         connect(sock, &QLocalSocket::readyRead, this, onRead);
         connect(sock, &QLocalSocket::disconnected, this, [this, sock, id]{
             Warn("client disconnected {}", id);
-            emit SendEvent(QVariantMap{{"disconnected", id}});
+            emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"disconnected", id}}));
             socks.erase(id);
             bufs.erase(sock);
             sock->deleteLater();
@@ -109,7 +110,8 @@ public:
         if (sock->bytesAvailable() > 0) onRead();
     }
 
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
+        auto msg = ToQVariant(raw);
         if (!msg.isValid()) return;
         if (config.per_client.value && msg.metaType().id() == QMetaType::QVariantMap) {
             auto m = msg.toMap();
@@ -159,25 +161,25 @@ public:
             // before the device is fully open. Deliver the event on the next tick so a
             // handler that replies (e.g. sends on ConnectedState) sees an open socket.
             QMetaObject::invokeMethod(this, [this, name]{
-                emit SendEvent(QVariantMap{{"state", name}});
+                emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"state", name}}));
             }, Qt::QueuedConnection);
             if (st == QLocalSocket::UnconnectedState) {
                 QTimer::singleShot(int(config.reconnect_timeout.value), this, [this]{
-                    sock->connectToServer(config.socket);
+                    sock->connectToServer(QString::fromStdString(config.socket));
                 });
             }
         });
         connect(sock, &QLocalSocket::readyRead, this, [this]{
             buf += sock->readAll();
             wire::DrainFrames(buf, config.protocol.value, config.compression,
-                [this](QVariant const& v){ emit SendMsg(v); },
+                [this](QVariant const& v){ emit SendMsg(FromQVariant(_Inst->_L, v)); },
                 [this](QString e){ Error("receive parse error: {}", e); });
         });
-        sock->connectToServer(config.socket);
+        sock->connectToServer(QString::fromStdString(config.socket));
     }
 
-    void OnMsg(QVariant const& msg) override {
-        sock->write(wire::Frame(config.protocol.value, config.compression, msg));
+    void OnMsg(Value const& msg) override {
+        sock->write(wire::Frame(config.protocol.value, config.compression, ToQVariant(msg)));
     }
 };
 

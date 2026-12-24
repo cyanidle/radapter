@@ -1,14 +1,18 @@
 #ifndef RADAPTER_CONFIG_HPP
 #define RADAPTER_CONFIG_HPP
 
-#include <QVariant>
 #include <fmt/ranges.h>
+#include <limits>
 #include <optional>
+#include <tuple>
+#include <type_traits>
+#include <QObject>
 #include "describe/describe.hpp"
 #include "radapter/common.hpp"
 #include "logs.hpp"
 #include "trace_frame.hpp"
 #include "function.hpp"
+#include "value.hpp"
 
 #define RAD_DESCRIBE(x) DESCRIBE(#x, x, void)
 #define RAD_MEMBER(x) MEMBER(#x, &_::x)
@@ -40,15 +44,11 @@ struct OptionalPtr {
     }
 };
 
-string RADAPTER_API TypeNameOf(QVariant const& conf);
-void RADAPTER_API CheckCanConvert(int targetTypeId, QVariant const& from, TraceFrame const& frame);
-template<typename T>
-void CheckCanConvert(QVariant const& from, TraceFrame const& frame) {
-    CheckCanConvert(QMetaType::fromType<T>().id(), from, frame);
-}
+string RADAPTER_API TypeNameOf(Value const& conf);
+string RADAPTER_API NumericTypeName(int size, bool isSigned, bool isFloat);
 
 template<typename T>
-constexpr bool string_like = std::is_convertible_v<T, QString> || std::is_convertible_v<T, string>;
+constexpr bool string_like = std::is_convertible_v<T, string_view>;
 template<typename T>
 using if_struct = std::enable_if_t<describe::is_described_struct_v<T>, int>;
 template<typename T>
@@ -60,17 +60,18 @@ using if_custom_object = std::enable_if_t<std::is_base_of_v<QObject, T>, int>;
 
 /// Parse
 
-void RADAPTER_API Parse(bool& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(string& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QString& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QVariant& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QVariantMap& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QVariantList& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QObject*& out, QVariant const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(LuaFunction& out, QVariant const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(bool& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(string& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(Bytes& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(Value& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(vector<Value>& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(QObject*& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(LuaFunction& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(QUuid& out, Value const& conf, const TraceFrame &frame = {});
+
 template<typename T, if_custom_object<T> = 1>
-void Parse(T*& out, QVariant const& conf, TraceFrame const& frame = {}) {
-    QObject* o;
+void Parse(T*& out, Value const& conf, TraceFrame const& frame = {}) {
+    QObject* o = nullptr;
     Parse(o, conf, frame);
     if (auto c = qobject_cast<T*>(o)) {
         out = c;
@@ -83,12 +84,12 @@ void Parse(T*& out, QVariant const& conf, TraceFrame const& frame = {}) {
 }
 
 template<typename T, if_enum<T> = 1>
-void Parse(T& out, QVariant const& conf, TraceFrame const& frame = {}) {
+void Parse(T& out, Value const& conf, TraceFrame const& frame = {}) {
     constexpr auto desc = describe::Get<T>();
-    if (!conf.canConvert<QString>()) {
+    if (!conf.IsString()) {
         Raise("{}: Cannot convert to {} from {}", frame, desc.name, TypeNameOf(conf));
     }
-    auto name = conf.toString().toStdString();
+    auto name = conf.get<string>();
     if (!describe::name_to_enum(name, out)) {
         Raise("{}: Invalid value for enum ({}): {}. Valid: [{}]",
                   frame, desc.name, name, fmt::join(describe::enum_names<T>(), ", "));
@@ -96,43 +97,41 @@ void Parse(T& out, QVariant const& conf, TraceFrame const& frame = {}) {
 }
 
 template<typename T, if_numeric<T> = 1>
-void Parse(T& out, QVariant const& conf, TraceFrame const& frame = {}) {
-    CheckCanConvert<T>(conf, frame);
-    out = conf.value<T>();
-    if (QVariant::fromValue(out) != conf) {
-        Raise("{}: Could not convert to number from: {} ({})",
-                  frame, conf.toString().toStdString(), TypeNameOf(conf));
+void Parse(T& out, Value const& conf, TraceFrame const& frame = {}) {
+    if (!conf.IsNumber()) {
+        Raise("{}: Could not convert to number from a {}", frame, TypeNameOf(conf));
+    }
+    if constexpr (std::is_floating_point_v<T>) {
+        out = static_cast<T>(conf.get<double>());
+    } else {
+        out = conf.get<T>();
     }
 }
 
-void Parse(QUuid& out, QVariant const& conf, TraceFrame const& frame = {});
-
 template<typename T, if_struct<T> = 1>
-void Parse(T& out, QVariant const& conf, TraceFrame const& frame = {}) {
+void Parse(T& out, Value const& conf, TraceFrame const& frame = {}) {
     constexpr auto desc = describe::Get<T>();
     TraceFrame clsroot = TraceFrame(desc.name, frame);
     TraceFrame const& current = frame.IsRoot() ? clsroot : frame;
-    if (conf.metaType().id() != QMetaType::QVariantMap) {
+    if (!conf.IsMap()) {
         Raise("{}: Cannot get {} from {}", current, desc.name, TypeNameOf(conf));
     }
-    auto asMap = conf.toMap();
     desc.for_each([&](auto f){
         if constexpr (f.is_field) {
-            static const QString k = QString::fromLatin1(f.name.data(), int(f.name.size()));
-            Parse(f.get(out), asMap.value(k), TraceFrame(f.name, current));
+            Parse(f.get(out), conf.Get(string_view(f.name.data(), f.name.size())), TraceFrame(f.name, current));
         }
     });
 }
 
 template<typename T>
-void Parse(WithDefault<T>& out, QVariant const& conf, TraceFrame const& frame = {}) {
-    if (conf.isNull()) return;
+void Parse(WithDefault<T>& out, Value const& conf, TraceFrame const& frame = {}) {
+    if (conf.IsNil()) return;
     Parse(out.value, conf, frame);
 }
 
 template<typename T>
-void Parse(std::optional<T>& out, QVariant const& conf, TraceFrame const& frame = {}) {
-    if (conf.isNull()) {
+void Parse(std::optional<T>& out, Value const& conf, TraceFrame const& frame = {}) {
+    if (conf.IsNil()) {
         out.reset();
     } else {
         Parse(out.emplace(), conf, frame);
@@ -140,8 +139,8 @@ void Parse(std::optional<T>& out, QVariant const& conf, TraceFrame const& frame 
 }
 
 template<typename T>
-void Parse(OptionalPtr<T>& out, QVariant const& conf, TraceFrame const& frame = {}) {
-    if (conf.isNull()) {
+void Parse(OptionalPtr<T>& out, Value const& conf, TraceFrame const& frame = {}) {
+    if (conf.IsNil()) {
         out.value.reset();
     } else {
         out.value.reset(new T);
@@ -149,297 +148,301 @@ void Parse(OptionalPtr<T>& out, QVariant const& conf, TraceFrame const& frame = 
     }
 }
 
-
 template<typename T>
-void Parse(vector<T>& out, QVariant const& conf, TraceFrame const& frame = {}) {
-    auto t = conf.metaType().id();
-    if constexpr (string_like<T>) {
-        if (t == QMetaType::QStringList) {
-            auto l = conf.toStringList();
-            out.resize(unsigned(l.size()));
-            int idx = 0;
-            for (auto& str: out) {
-                auto i = idx++;
-                if constexpr (std::is_same_v<T, string>) {
-                    str = l.at(i).toStdString();
-                } else {
-                    str = l.at(i);
-                }
-            }
-            return;
-        }
-    }
-    if (t == QMetaType::QVariantList) {
-        auto l = conf.toList();
-        out.resize(size_t(l.size()));
-        int idx = 0;
-        for (auto& v: out) {
-            auto i = idx++;
-            Parse(v, l[i], TraceFrame(unsigned(i), frame));
-        }
+void Parse(vector<T>& out, Value const& conf, TraceFrame const& frame = {}) {
+    if (conf.IsEmptyTable()) {
+        out.clear();
         return;
     }
-    if (t == QMetaType::QVariantMap && conf.toMap().empty()) {
-        return;
+    if (!conf.IsList()) {
+        Raise("{}: Non-array config passed ({})", frame, TypeNameOf(conf));
     }
-    Raise("{}: Non-array config passed ({})", frame, TypeNameOf(conf));
+    auto items = conf.Items();
+    out.resize(items.size());
+    int idx = 0;
+    for (auto& v: out) {
+        auto i = idx++;
+        Parse(v, items[size_t(i)], TraceFrame(unsigned(i), frame));
+    }
 }
 
-
 template<typename K, typename T>
-void Parse(map<K, T>& out, QVariant const& conf, TraceFrame const& frame = {}) {
+void Parse(map<K, T>& out, Value const& conf, TraceFrame const& frame = {}) {
     static_assert(string_like<K>);
-    if (conf.metaType().id() != QMetaType::QVariantMap) {
+    if (!conf.IsTable() || conf.IsList()) {
         Raise("{}: Cannot parse map from {}", frame, TypeNameOf(conf));
     }
     out.clear();
-    auto asmap = conf.toMap();
-    for (auto it = asmap.keyValueBegin(); it != asmap.keyValueEnd(); ++it) {
+    for (auto const& [key, val]: conf.Fields()) {
         if constexpr (std::is_same_v<K, string>) {
-            auto k = K(it->first.toStdString());
-            auto sv = string_view(k); //unsafe? (k is moved but view should be valid)
-            Parse(out[k], it->second, TraceFrame(sv, frame));
+            Parse(out[key], val, TraceFrame(key, frame));
         } else {
-            Parse(out[K(it->first)], it->second, TraceFrame(it->first.toStdString(), frame));
+            Parse(out[K(key)], val, TraceFrame(key, frame));
         }
     }
 }
 
 template<typename...Ts, size_t...Is>
-void ParseTuple(std::tuple<Ts...>& tup, QVariantList const& conf, std::index_sequence<Is...>, TraceFrame const& frame) {
-    (Parse(std::get<Is>(tup), conf.value(Is), TraceFrame(Is, frame)), ...);
+void ParseTuple(std::tuple<Ts...>& tup, vector<Value> const& conf, std::index_sequence<Is...>, TraceFrame const& frame) {
+    (Parse(std::get<Is>(tup), conf[Is], TraceFrame(Is, frame)), ...);
 }
 
 template<typename...Ts>
-void Parse(std::tuple<Ts...>& tup, QVariant const& conf, TraceFrame const& frame = {}) {
+void Parse(std::tuple<Ts...>& tup, Value const& conf, TraceFrame const& frame = {}) {
     constexpr size_t sz = sizeof...(Ts);
-    QVariantList list = conf.toList();
-    if (!conf.canConvert<QVariantList>())
+    if (!conf.IsList() && !conf.IsEmptyTable()) {
         Raise("{}: Tuple of size at least({}) expected", frame, sz);
+    }
+    auto list = conf.Items();
+    if (list.size() < sz) {
+        Raise("{}: Tuple of size at least({}) expected, got {}", frame, sz, list.size());
+    }
     ParseTuple(tup, list, std::make_index_sequence<sz>{}, frame);
 }
 
 template<typename T>
-T ParseAs(QVariant const& conf, TraceFrame const& frame = {}) {
+T ParseAs(Value const& conf, TraceFrame const& frame = {}) {
     T res;
     Parse(res, conf, frame);
     return res;
 }
 
-/// Dump
+/// Dump: writes into `out`, which must already carry the lua_State (Value{L})
 
-void RADAPTER_API Dump(const bool&, QVariant& out);
-void RADAPTER_API Dump(const string&, QVariant& out);
-void RADAPTER_API Dump(const QString&, QVariant& out);
-void RADAPTER_API Dump(const QVariant&, QVariant& out);
-void RADAPTER_API Dump(const QVariantMap&, QVariant& out);
-void RADAPTER_API Dump(const QVariantList&, QVariant& out);
-void RADAPTER_API Dump(QObject *, QVariant& out);
-void RADAPTER_API Dump(const LuaFunction&, QVariant& out);
-
-template<typename T, if_custom_object<T> = 1>
-void Dump(const T*& in, QVariant& out) {
-    out = QVariant::fromValue(in);
-}
+void RADAPTER_API Dump(const bool&, Value& out);
+void RADAPTER_API Dump(const string&, Value& out);
+void RADAPTER_API Dump(const Bytes&, Value& out);
+void RADAPTER_API Dump(const Value&, Value& out);
+void RADAPTER_API Dump(const vector<Value>&, Value& out);
+void RADAPTER_API Dump(QObject*, Value& out);
+void RADAPTER_API Dump(const LuaFunction&, Value& out);
+void RADAPTER_API Dump(const QUuid&, Value& out);
 
 template<typename T, if_enum<T> = 1>
-void Dump(T in, QVariant& out) {
+void Dump(T in, Value& out) {
     std::string_view name;
     if (!describe::enum_to_name(in, name)) {
         Raise("Invalid enum value: {}", fmt::underlying(in));
     }
-    out = QString::fromUtf8(name.data(), int(name.size()));
+    out = Value::From(out.Lua(), name);
 }
 
 template<typename T, if_numeric<T> = 1>
-void Dump(const T& in, QVariant& out) {
-    out = QVariant::fromValue(in);
+void Dump(const T& in, Value& out) {
+    if constexpr (std::is_same_v<T, uint64_t>) {
+        if (in > uint64_t((std::numeric_limits<int64_t>::max)())) {
+            out = Value::From(out.Lua(), double(in));
+            return;
+        }
+    }
+    out = Value::From(out.Lua(), in);
 }
 
-template<typename T> void Dump(const WithDefault<T>& in, QVariant& out);
-template<typename T> void Dump(const std::optional<T>& in, QVariant& out);
-template<typename T> void Dump(const std::optional<T>& in, QVariant& out);
-template<typename K, typename T> void Dump(const map<K, T>& in, QVariant& out);
-template<typename T> void Dump(const vector<T>& in, QVariant& out);
+template<typename T> void Dump(const WithDefault<T>& in, Value& out);
+template<typename T> void Dump(const std::optional<T>& in, Value& out);
+template<typename T> void Dump(const OptionalPtr<T>& in, Value& out);
+template<typename K, typename T> void Dump(const map<K, T>& in, Value& out);
+template<typename T> void Dump(const vector<T>& in, Value& out);
 
 template<typename T, if_struct<T> = 1>
-void Dump(const T& in, QVariant& out) {
+void Dump(const T& in, Value& out) {
     constexpr auto desc = describe::Get<T>();
-    QVariantMap map;
+    auto L = out.Lua();
+    out = Value::Map(L);
     desc.for_each([&](auto f){
         if constexpr (f.is_field) {
-            QVariant nested;
+            Value nested{L};
             Dump(f.get(in), nested);
-            map[QString::fromLatin1(f.name.data(), int(f.name.size()))] = nested;
+            out.Set(string_view(f.name.data(), f.name.size()), nested);
         }
     });
-    out = map;
 }
 
 template<typename T>
-void Dump(const WithDefault<T>& in, QVariant& out) {
+void Dump(const WithDefault<T>& in, Value& out) {
     Dump(in.value, out);
 }
 
 template<typename T>
-void Dump(const std::optional<T>& in, QVariant& out) {
+void Dump(const std::optional<T>& in, Value& out) {
     if (in) {
         Dump(*in, out);
     } else {
-        out = {};
+        out = Value(out.Lua());
     }
 }
 
 template<typename T>
-void Dump(const OptionalPtr<T>& in, QVariant& out) {
+void Dump(const OptionalPtr<T>& in, Value& out) {
     if (in) {
         Dump(*in.value, out);
+    } else {
+        out = Value(out.Lua());
     }
 }
 
 template<typename T>
-void Dump(const vector<T>& in, QVariant& out) {
-    QVariantList res;
-    res.reserve(int(in.size()));
+void Dump(const vector<T>& in, Value& out) {
+    auto L = out.Lua();
+    out = Value::List(L);
     for (auto& v: in) {
-        QVariant item;
+        Value item{L};
         Dump(v, item);
-        res.append(std::move(item));
+        out.Append(item);
     }
-    out = std::move(res);
 }
 
 template<typename K, typename T>
-void Dump(const map<K, T>& in, QVariant& out) {
-    QVariantMap res;
+void Dump(const map<K, T>& in, Value& out) {
+    auto L = out.Lua();
+    out = Value::Map(L);
     for (auto& [k, v]: in) {
-        if constexpr (std::is_constructible_v<QString, K>) {
-            Dump(v, res[QString(k)]);
-        } else {
-            auto view = std::string_view(k);
-            Dump(v, res[QString::fromUtf8(view.data(), int(view.size()))]);
-        }
+        Value item{L};
+        Dump(v, item);
+        out.Set(string_view(k), item);
     }
-    out = std::move(res);
+}
+
+template<typename T>
+void DumpItem(Value& out, T const& item) {
+    Value nested{out.Lua()};
+    Dump(item, nested);
+    out.Append(nested);
 }
 
 template<typename...Ts, size_t...Is>
-void DumpTuple(std::tuple<Ts...> const&, QVariant& out, std::index_sequence<Is...>) {
-    QVariant temp[sizeof...(Is)];
-    (Dump(temp[Is]), ...);
-    out = QVariantList{temp[Is]...};
+void DumpTuple(std::tuple<Ts...> const& tup, Value& out, std::index_sequence<Is...>) {
+    auto L = out.Lua();
+    out = Value::List(L);
+    (DumpItem(out, std::get<Is>(tup)), ...);
 }
 
 template<typename...Ts>
-void Dump(std::tuple<Ts...> const& tup, QVariant& out) {
+void Dump(std::tuple<Ts...> const& tup, Value& out) {
     DumpTuple(tup, out, std::make_index_sequence<sizeof...(Ts)>{});
 }
 
 /// Populate Schema
 
-void RADAPTER_API PopulateSchema(bool&, QVariant& schema);
-void RADAPTER_API PopulateSchema(string&, QVariant& schema);
-void RADAPTER_API PopulateSchema(QString&, QVariant& schema);
-void RADAPTER_API PopulateSchema(QVariant&, QVariant& schema);
-void RADAPTER_API PopulateSchema(QVariantMap&, QVariant& schema);
-void RADAPTER_API PopulateSchema(QVariantList&, QVariant& schema);
-void RADAPTER_API PopulateSchema(QObject*&, QVariant& schema);
-void RADAPTER_API PopulateSchema(LuaFunction&, QVariant& schema);
+void RADAPTER_API PopulateSchema(bool&, Value& schema);
+void RADAPTER_API PopulateSchema(string&, Value& schema);
+void RADAPTER_API PopulateSchema(Bytes&, Value& schema);
+void RADAPTER_API PopulateSchema(Value&, Value& schema);
+void RADAPTER_API PopulateSchema(vector<Value>&, Value& schema);
+void RADAPTER_API PopulateSchema(QObject*&, Value& schema);
+void RADAPTER_API PopulateSchema(LuaFunction&, Value& schema);
+void RADAPTER_API PopulateSchema(QUuid&, Value& schema);
 
 template<typename T, if_custom_object<T> = 1>
-void PopulateSchema(T*&, QVariant& schema) {
-    schema = T::staticMetaObject.className();
+void PopulateSchema(T*&, Value& schema) {
+    schema = Value::From(schema.Lua(), T::staticMetaObject.className());
 }
 
 template<typename T, if_enum<T> = 1>
-void PopulateSchema(T&, QVariant& schema) {
-    QVariantList opts;
+void PopulateSchema(T&, Value& schema) {
+    auto L = schema.Lua();
+    schema = Value::List(L);
     for (auto k: describe::enum_names<T>()) {
-        opts.push_back(QString::fromLatin1(k.data(), int(k.size())));
+        schema.Append(Value::From(L, string_view(k)));
     }
-    schema = opts;
 }
 
 template<typename T, if_numeric<T> = 1>
-void PopulateSchema(T&, QVariant& schema) {
-    schema = QMetaType::fromType<T>().name();
+void PopulateSchema(T&, Value& schema) {
+    schema = Value::From(schema.Lua(),
+        NumericTypeName(int(sizeof(T)), std::is_signed_v<T>, std::is_floating_point_v<T>));
 }
 
-template<typename T> void PopulateSchema(WithDefault<T>&, QVariant& schema);
-template<typename T> void PopulateSchema(std::optional<T>& in, QVariant& schema);
-template<typename T> void PopulateSchema(std::optional<T>& in, QVariant& schema);
-template<typename K, typename T> void PopulateSchema(map<K, T>& in, QVariant& schema);
-template<typename T> void PopulateSchema(vector<T>& in, QVariant& schema);
+template<typename T> void PopulateSchema(WithDefault<T>&, Value& schema);
+template<typename T> void PopulateSchema(std::optional<T>& in, Value& schema);
+template<typename T> void PopulateSchema(OptionalPtr<T>& in, Value& schema);
+template<typename K, typename T> void PopulateSchema(map<K, T>& in, Value& schema);
+template<typename T> void PopulateSchema(vector<T>& in, Value& schema);
 
 template<typename T, if_struct<T> = 1>
-void PopulateSchema(T& in, QVariant& schema) {
+void PopulateSchema(T& in, Value& schema) {
     constexpr auto desc = describe::Get<T>();
-    QVariantMap map;
+    auto L = schema.Lua();
+    schema = Value::Map(L);
     desc.for_each([&](auto f){
         if constexpr (f.is_field) {
-            QVariant nested;
+            Value nested{L};
             PopulateSchema(f.get(in), nested);
-            map[QString::fromLatin1(f.name.data(), int(f.name.size()))] = nested;
+            schema.Set(string_view(f.name.data(), f.name.size()), nested);
         }
     });
-    schema = map;
 }
 
-void PopulateSchema(QUuid&, QVariant& schema);
-
 template<typename T>
-void PopulateSchema(WithDefault<T>& in, QVariant& schema) {
-    QVariant nested;
+void PopulateSchema(WithDefault<T>& in, Value& schema) {
+    auto L = schema.Lua();
+    Value nested{L};
     PopulateSchema(in.value, nested);
-    QVariantMap map{{"[has_default]", nested}};
+    auto map = Value::Map(L);
+    map.Set("[has_default]", nested);
     // Some fields use a sentinel value (e.g. an unregistered 0) to mean "leave at
     // engine default"; Dump raises for those. Omit "default" in that case — the
     // schema consumer still knows the field has a default, just not what it is.
     try {
-        QVariant def;
+        Value def{L};
         Dump(in.value, def);
-        map.insert("default", def);
+        map.Set("default", def);
     } catch (...) {}
     schema = map;
 }
 
 template<typename T>
-void PopulateSchema(std::optional<T>& in, QVariant& schema) {
-    QVariant nested;
+void PopulateSchema(std::optional<T>& in, Value& schema) {
+    auto L = schema.Lua();
+    Value nested{L};
     PopulateSchema(in.emplace(), nested);
-    schema = QVariantMap{{"[optional]", nested}};
+    auto map = Value::Map(L);
+    map.Set("[optional]", nested);
+    schema = map;
 }
 
 template<typename T>
-void PopulateSchema(OptionalPtr<T>&, QVariant& schema) {
+void PopulateSchema(OptionalPtr<T>&, Value& schema) {
     std::optional<T> opt;
     PopulateSchema(opt, schema);
 }
 
 template<typename T>
-void PopulateSchema(vector<T>& in, QVariant& schema) {
-    QVariant nested;
+void PopulateSchema(vector<T>& in, Value& schema) {
+    auto L = schema.Lua();
+    Value nested{L};
     PopulateSchema(in.emplace_back(), nested);
-    schema = QVariantList{nested};
+    schema = Value::List(L);
+    schema.Append(nested);
+}
+
+template<typename T>
+void PopulateSchemaItem(Value& schema, T& item) {
+    Value nested{schema.Lua()};
+    PopulateSchema(item, nested);
+    schema.Append(nested);
 }
 
 template<typename...Ts, size_t...Is>
-void PopulateSchemaTuple(std::tuple<Ts...>& in, QVariant& schema, std::index_sequence<Is...>) {
-    QVariant temp[sizeof...(Is)];
-    (PopulateSchema(std::get<Is>(in), temp[Is]), ...);
-    schema = QVariantList{temp[Is]...};
+void PopulateSchemaTuple(std::tuple<Ts...>& in, Value& schema, std::index_sequence<Is...>) {
+    auto L = schema.Lua();
+    schema = Value::List(L);
+    (PopulateSchemaItem(schema, std::get<Is>(in)), ...);
 }
 
 template<typename...Ts>
-void PopulateSchema(std::tuple<Ts...>& in, QVariant& schema) {
+void PopulateSchema(std::tuple<Ts...>& in, Value& schema) {
     PopulateSchemaTuple(in, schema, std::make_index_sequence<sizeof...(Ts)>{});
 }
 
 template<typename K, typename T>
-void PopulateSchema(map<K, T>& in, QVariant& schema) {
-    QVariant nested;
+void PopulateSchema(map<K, T>& in, Value& schema) {
+    auto L = schema.Lua();
+    Value nested{L};
     PopulateSchema(in[K{}], nested);
-    schema = QVariantMap{{"<key>", nested}};
+    auto map = Value::Map(L);
+    map.Set("<key>", nested);
+    schema = map;
 }
 
 } //radapter

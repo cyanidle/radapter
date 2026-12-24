@@ -52,6 +52,16 @@ Value &Value::operator=(const Value &o)
     return *this;
 }
 
+Value::Value(lua_State* L)
+{
+    this->_L = mainState(L);
+    if (!lua_checkstack(L, 1)) {
+        Raise("Could not reserve stack space");
+    }
+    lua_pushnil(L);
+    _ref = luaL_ref(L, LUA_REGISTRYINDEX);
+}
+
 Value::Value(lua_State *L, int idx)
 {
     this->_L = mainState(L);
@@ -99,6 +109,20 @@ void Value::Push(lua_State* L) const {
     lua_rawgeti(L, LUA_REGISTRYINDEX, _ref);
 }
 
+Value Value::Map(lua_State* L)
+{
+    if (!lua_checkstack(L, 1)) {
+        Raise("Value::Map: no Lua stack space");
+    }
+    lua_createtable(L, 0, 0);
+    return Value(L, ConsumeTop);
+}
+
+Value Value::List(lua_State* L)
+{
+    return Map(L);
+}
+
 Value::~Value()
 {
     if (_L) {
@@ -106,6 +130,14 @@ Value::~Value()
     }
     _L = nullptr;
     _ref = LUA_NOREF;
+}
+
+static void pushOrNil(lua_State* L, Value const& v) {
+    if (v._L) {
+        v.Push(L);
+    } else {
+        lua_pushnil(L);
+    }
 }
 
 static int pushValue(lua_State* L, Value const& v) {
@@ -183,6 +215,21 @@ bool Value::IsList() const
 bool Value::IsMap() const
 {
     return IsTable() && !IsList();
+}
+
+bool Value::IsEmptyTable() const
+{
+    if (!_L || !lua_checkstack(_L, 3)) {
+        return false;
+    }
+    auto top = pushValue(_L, *this);
+    auto res = lua_istable(_L, top);
+    if (res) {
+        lua_pushnil(_L);
+        res = !lua_next(_L, top);
+    }
+    lua_settop(_L, top - 1);
+    return res;
 }
 
 Value Value::Get(string_view key) const
@@ -293,7 +340,7 @@ vector<std::pair<string, Value>> Value::Fields() const
 
 void Value::Set(string_view key, Value const& v) const
 {
-    if (v._L != _L) {
+    if (v._L && v._L != _L) {
         Raise("Value::Set({}): the value belongs to another Lua state", key);
     }
     auto top = pushValue(_L, *this);
@@ -302,14 +349,14 @@ void Value::Set(string_view key, Value const& v) const
         Raise("Value::Set({}): not a table, but a {}", key, TypeName());
     }
     lua_pushlstring(_L, key.data(), key.size());
-    v.Push(_L);
+    pushOrNil(_L, v);
     lua_settable(_L, top);
     lua_pop(_L, 1);
 }
 
 void Value::Append(Value const& v) const
 {
-    if (v._L != _L) {
+    if (v._L && v._L != _L) {
         Raise("Value::Append(): the value belongs to another Lua state");
     }
     auto top = pushValue(_L, *this);
@@ -318,7 +365,7 @@ void Value::Append(Value const& v) const
         Raise("Value::Append(): not a table, but a {}", TypeName());
     }
     auto n = rawLen(_L, top);
-    v.Push(_L);
+    pushOrNil(_L, v);
     lua_rawseti(_L, top, lua_Integer(n + 1));
     lua_pop(_L, 1);
 }
@@ -407,29 +454,16 @@ string_view GetBytes(Value const& v)
     return res;
 }
 
-static bool emptyTable(Value const& v)
-{
-    if (!v.IsTable()) {
-        return false;
-    }
-    auto L = v._L;
-    v.Push(L);
-    lua_pushnil(L);
-    auto empty = lua_next(L, -2) == 0;
-    lua_pop(L, 1);
-    return empty;
-}
-
 void RequireList(Value const& v)
 {
-    if (!v.IsList() && !emptyTable(v)) {
+    if (!v.IsList() && !v.IsEmptyTable()) {
         Raise("expected a list, got a {}", v.TypeName());
     }
 }
 
 void RequireMap(Value const& v)
 {
-    if (!v.IsMap() && !emptyTable(v)) {
+    if (!v.IsMap() && !v.IsEmptyTable()) {
         Raise("expected a map, got a {}", v.TypeName());
     }
 }

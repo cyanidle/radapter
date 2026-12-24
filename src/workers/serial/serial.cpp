@@ -47,7 +47,7 @@ namespace radapter::serial
 
 struct SerialConfig : BinaryConfig
 {
-	QString port;
+	string port;
 	uint32_t baud;
 
 	WithDefault<uint16_t> data_bits = uint16_t(8);
@@ -80,7 +80,7 @@ public:
 		BinaryWorker(EnsureName(conf, conf.port), inst, "serial")
 	{
 		config = std::move(conf);
-		port = new QSerialPort(config.port, this);
+		port = new QSerialPort(QString::fromStdString(config.port), this);
         port->setBaudRate(int(config.baud));
 		port->setDataBits(QSerialPort::DataBits(config.data_bits.value));
 		port->setParity(config.parity);

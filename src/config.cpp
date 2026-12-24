@@ -1,144 +1,164 @@
 #include "radapter/config.hpp"
+#include "builtin.hpp"
+#include "worker_impl.hpp"
 #include <quuid.h>
 
-void radapter::Parse(bool &out, const QVariant &conf, TraceFrame const& frame) {
-    CheckCanConvert<bool>(conf, frame);
-    out = conf.toBool();
-}
+using namespace radapter;
 
-void radapter::Parse(string &out, const QVariant &conf, TraceFrame const& frame) {
-    CheckCanConvert<QString>(conf, frame);
-    out = conf.toString().toStdString();
-}
-
-void radapter::Parse(QString &out, const QVariant &conf, TraceFrame const& frame) {
-    CheckCanConvert<QString>(conf, frame);
-    out = conf.toString();
-}
-
-void radapter::Parse(QVariantMap &out, const QVariant &conf, const TraceFrame &frame)
+string radapter::TypeNameOf(Value const& conf)
 {
-    CheckCanConvert<QVariantMap>(conf, frame);
-    out = conf.toMap();
+    return conf.TypeName();
 }
 
-void radapter::Parse(QVariant &out, const QVariant &conf, const TraceFrame &)
+string radapter::NumericTypeName(int size, bool isSigned, bool isFloat)
+{
+    if (isFloat) {
+        return size > 4 ? "double" : "float";
+    }
+    switch (size) {
+    case 1: return isSigned ? "qint8" : "uchar";
+    case 2: return isSigned ? "short" : "ushort";
+    case 4: return isSigned ? "int" : "uint";
+    default: return isSigned ? "qlonglong" : "ulong";
+    }
+}
+
+void radapter::Parse(bool &out, Value const &conf, TraceFrame const& frame) {
+    if (!conf.IsBool()) {
+        Raise("{}: Could not convert to 'bool' from '{}'", frame, TypeNameOf(conf));
+    }
+    out = conf.get<bool>();
+}
+
+void radapter::Parse(string &out, Value const &conf, TraceFrame const& frame) {
+    if (!conf.IsString()) {
+        Raise("{}: Could not convert to 'string' from '{}'", frame, TypeNameOf(conf));
+    }
+    out = conf.get<string>();
+}
+
+void radapter::Parse(Bytes &out, Value const &conf, TraceFrame const& frame) {
+    if (!conf.IsBytes()) {
+        Raise("{}: Could not convert to 'bytes' from '{}'", frame, TypeNameOf(conf));
+    }
+    out = conf.get<Bytes>();
+}
+
+void radapter::Parse(Value &out, Value const &conf, const TraceFrame &)
 {
     out = conf;
 }
 
-void radapter::Parse(QVariantList &out, const QVariant &conf, const TraceFrame &frame)
+void radapter::Parse(vector<Value> &out, Value const &conf, const TraceFrame &frame)
 {
-    if (conf.metaType().id() == QMetaType::QVariantMap && conf.toMap().empty()) {
+    if (!conf.IsList() && !conf.IsEmptyTable()) {
+        Raise("{}: Non-array config passed ({})", frame, TypeNameOf(conf));
+    }
+    out = conf.Items();
+}
+
+void radapter::Parse(QObject *&out, Value const &conf, const TraceFrame &frame)
+{
+    if (conf.IsNil()) {
+        out = nullptr;
         return;
     }
-    CheckCanConvert<QVariantList>(conf, frame);
-    out = conf.toList();
-}
-
-void radapter::Parse(QObject *&out, const QVariant &conf, const TraceFrame &frame)
-{
-    CheckCanConvert<QObject*>(conf, frame);
-    out = conf.value<QObject*>();
-}
-
-void radapter::Parse(LuaFunction &out, const QVariant &conf, const TraceFrame &frame)
-{
-    CheckCanConvert<LuaFunction>(conf, frame);
-    out = conf.value<LuaFunction>();
-}
-
-void radapter::Parse(QUuid &out, const QVariant &conf, const TraceFrame &frame) {
-    CheckCanConvert<QUuid>(conf, frame);
-    out = conf.value<QUuid>();
-}
-
-void radapter::CheckCanConvert(int targetTypeId, const QVariant &from, const TraceFrame &frame)
-{
-    if (!from.canConvert(QMetaType(targetTypeId))) {
-        Raise("{}: Could not convert to '{}' from '{}'", frame, QMetaType(targetTypeId).name(), TypeNameOf(from));
+    out = builtin::help::ToQObject(conf);
+    if (!out) {
+        Raise("{}: Could not convert to object from '{}'", frame, TypeNameOf(conf));
     }
 }
 
-std::string radapter::TypeNameOf(const QVariant &conf)
+void radapter::Parse(LuaFunction &out, Value const &conf, const TraceFrame &frame)
 {
-    auto p = conf.typeName();
-    return p ? string{p} : "<nil>";
+    if (!conf.IsFunction()) {
+        Raise("{}: Could not convert to 'function' from '{}'", frame, TypeNameOf(conf));
+    }
+    out = LuaFunction(conf);
 }
 
+void radapter::Parse(QUuid &out, Value const &conf, const TraceFrame &frame) {
+    if (!conf.IsString()) {
+        Raise("{}: Could not convert to 'uuid' from '{}'", frame, TypeNameOf(conf));
+    }
+    out = QUuid::fromString(QString::fromStdString(conf.get<string>()));
+    if (out.isNull()) {
+        Raise("{}: Invalid uuid: {}", frame, conf.get<string_view>());
+    }
+}
 
-void radapter::Dump(const bool& in, QVariant& out)
+void radapter::Dump(const bool& in, Value& out)
 {
-    out = in;
+    out = Value::From(out.Lua(), in);
 }
 
-void radapter::Dump(const string& in, QVariant& out)
+void radapter::Dump(const string& in, Value& out)
 {
-    out = QString::fromStdString(in);
+    out = Value::From(out.Lua(), string_view(in));
 }
 
-void radapter::Dump(const QString& in, QVariant& out)
+void radapter::Dump(const Bytes& in, Value& out)
 {
-    out = in;
+    out = Value::From(out.Lua(), in);
 }
 
-void radapter::Dump(const QVariant& in, QVariant& out)
+void radapter::Dump(const Value& in, Value& out)
 {
-    out = in;
+    out = Value::From(out.Lua(), in);
 }
 
-void radapter::Dump(const QVariantMap& in, QVariant& out)
+void radapter::Dump(const vector<Value>& in, Value& out)
 {
-    out = in;
+    auto L = out.Lua();
+    out = Value::List(L);
+    for (auto const& item: in) {
+        out.Append(item);
+    }
 }
 
-void radapter::Dump(const QVariantList& in, QVariant& out)
+void radapter::Dump(QObject* in, Value& out)
 {
-    out = in;
+    out = builtin::help::FromQObject(out.Lua(), in);
 }
 
-void radapter::Dump(QObject* in, QVariant& out)
+void radapter::Dump(const LuaFunction& in, Value& out)
 {
-    out = QVariant::fromValue(in);
+    out = Value::From(out.Lua(), in);
 }
 
-void radapter::Dump(const LuaFunction& in, QVariant& out)
+void radapter::Dump(const QUuid& in, Value& out)
 {
-    out = QVariant::fromValue(in);
+    out = Value::From(out.Lua(), string_view(in.toString(QUuid::WithoutBraces).toStdString()));
 }
 
-void radapter::PopulateSchema(bool &, QVariant &schema) {
-    schema = "bool";
+void radapter::PopulateSchema(bool &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("bool"));
 }
 
-void radapter::PopulateSchema(string &, QVariant &schema) {
-    schema = "string";
+void radapter::PopulateSchema(string &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("string"));
 }
 
-void radapter::PopulateSchema(QString &, QVariant &schema) {
-    schema = "string";
+void radapter::PopulateSchema(Bytes &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("bytes"));
 }
 
-void radapter::PopulateSchema(QVariant &, QVariant &schema) {
-    schema = "any";
+void radapter::PopulateSchema(Value &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("any"));
 }
 
-void radapter::PopulateSchema(QVariantMap &, QVariant &schema) {
-    schema = "any_map";
+void radapter::PopulateSchema(vector<Value> &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("any_list"));
 }
 
-void radapter::PopulateSchema(QVariantList &, QVariant &schema) {
-    schema = "any_list";
+void radapter::PopulateSchema(QObject *&, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("custom_object"));
 }
 
-void radapter::PopulateSchema(QObject *&, QVariant &schema) {
-    schema = "custom_object";
+void radapter::PopulateSchema(LuaFunction &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("function"));
 }
 
-void radapter::PopulateSchema(LuaFunction &, QVariant &schema) {
-    schema = "function";
-}
-
-void radapter::PopulateSchema(QUuid &, QVariant &schema) {
-    schema = "uuid";
+void radapter::PopulateSchema(QUuid &, Value &schema) {
+    schema = Value::From(schema.Lua(), string_view("uuid"));
 }

@@ -1,9 +1,7 @@
 #ifndef RADAPTER_HPP
 #define RADAPTER_HPP
 
-#include <QString>
 #include <QObject>
-#include <QMap>
 #include <QVariant>
 #include "logs.hpp"
 #include "radapter/worker.hpp"
@@ -35,40 +33,59 @@ void RADAPTER_API prequiref(lua_State *L, const char *modname, lua_CFunction ope
 RADAPTER_API const char* luaL_tolstring(lua_State *L, int idx, size_t *len);
 }
 
+/// QVariant tree conversion (maps, lists, scalars, bytes) for the remaining Qt-facing code
+QVariant RADAPTER_API ToQVariant(Value const& v);
+Value RADAPTER_API FromQVariant(lua_State* L, QVariant const& v);
+
 struct WorkerArguments;
 
 namespace detail {
 template<typename R, typename Cls, typename...Args>
-static QVariant InvokeExtraMethod(Worker* self, R(Cls::*method)(Args...), WorkerArguments&& args);
+static Value InvokeExtraMethod(Worker* self, R(Cls::*method)(Args...), WorkerArguments&& args);
 }
 
 class Instance;
-using Factory = Worker*(*)(QVariantList const&, Instance*);
-using ExtraSchema = QVariant(*)();
+using Factory = Worker*(*)(vector<Value> const&, Instance*);
+using ExtraSchema = Value(*)(lua_State*);
 
 template<typename T>
-QVariant SchemaFor() {
-    T val;
-    QVariant res;
+Value SchemaFor(lua_State* L) {
+    T val{};
+    Value res{L};
     PopulateSchema(val, res);
     return res;
 }
 
 struct WorkerArguments
 {
-    QVariantList args;
+    vector<Value> args;
 
-    operator QVariantList() { return std::move(args); }
+    operator vector<Value>() { return std::move(args); }
 
-    operator QVariant() {
-        if (args.size() < 1)
+    operator Value() {
+        if (args.empty())
             Raise("Expected at least 1 argument");
         return args[0];
     }
 
+    operator QVariantList() {
+        QVariantList res;
+        res.reserve(int(args.size()));
+        for (auto& v: args) {
+            res.append(ToQVariant(v));
+        }
+        return res;
+    }
+
+    operator QVariant() {
+        if (args.empty())
+            Raise("Expected at least 1 argument");
+        return ToQVariant(args[0]);
+    }
+
     template<typename T>
     operator T() {
-        return ParseAs<T>(QVariant(*this));
+        return ParseAs<T>(Value(*this));
     }
 };
 
@@ -79,35 +96,39 @@ using if_valid_worker = std::enable_if_t<
     int>;
 
 template<typename T>
-Worker* FactoryFor(QVariantList const& args, Instance* parent) {
+Worker* FactoryFor(vector<Value> const& args, Instance* parent) {
     return new T{WorkerArguments{args}, parent};
 }
 
 // Adapts a worker member function to an ExtraMethod. Each parameter is parsed
-// positionally from the Lua call arguments (args[i] -> param i via Parse), and a
-// non-void/non-QVariant return is Dump'd back to a QVariant. As an escape hatch
-// for variadic/raw methods, a single-parameter method returning QVariant gets
-// the argument filled by WorkerArguments' implicit conversion: a QVariantList
-// parameter receives the whole argument list, any other type receives args[0].
+// positionally from the Lua call arguments (args[i] -> param i via Parse). A
+// single-parameter method returning QVariant is the escape hatch: it receives the
+// whole argument list through WorkerArguments' implicit conversion.
 
 template<auto f>
-QVariant AsExtraMethod(Worker* w, QVariantList const& argList) {
+Value AsExtraMethod(Worker* w, vector<Value> const& argList) {
     return detail::InvokeExtraMethod(w, f, WorkerArguments{argList});
 }
 
-QVariant RADAPTER_API MakeFunction(ExtraFunction func);
+/// Push `func` as a Lua callable: arguments arrive as a vector<Value>, the result
+/// is pushed back as a Value.
+void RADAPTER_API PushFunction(lua_State* L, ExtraFunction func);
 
 class TagRegistry;
+class FiberPool;
 
 class RADAPTER_API Instance : public QObject
 {
     Q_OBJECT
 public:
     struct Impl;
+    lua_State* _L = nullptr;
     explicit Instance(QObject* parent = nullptr);
     virtual ~Instance() override;
 
-    void RegisterGlobal(const char* name, QVariant const& value);
+    operator lua_State*() const { return _L; }
+
+    void RegisterGlobal(const char* name, Value const& value);
     void RegisterFunc(const char* name, ExtraFunction func);
 
     FiberPool* Fibers();
@@ -131,7 +152,7 @@ public:
     }
 
     // schemas of all registered workers, or only the named ones when `only` is non-empty
-    QVariantMap GetSchemas(QStringList const& only = {});
+    Value GetSchemas(vector<string> const& only = {});
     QSet<Worker*> GetWorkers();
     Worker* GetWorker(QString const& name);
 
@@ -225,25 +246,37 @@ RADAPTER_API void RecordNote(radapter::Instance* inst, QVariant const& data);
 
 namespace detail {
 
+inline Value ArgAt(WorkerArguments const& args, size_t i) {
+    return i < args.args.size() ? args.args[i] : Value{};
+}
+
 template<typename R, typename Cls, typename...Args, size_t...Is>
-static QVariant DoInvokeExtraMethod(Worker* _self, R(Cls::*method)(Args...), WorkerArguments& args, std::index_sequence<Is...>)
+static Value DoInvokeExtraMethod(Worker* _self, R(Cls::*method)(Args...), WorkerArguments& args, std::index_sequence<Is...>)
 {
     Cls* self = static_cast<Cls*>(_self);
-    QVariant res;
+    auto* L = _self->LuaState();
     TraceFrame root;
-    if constexpr (sizeof...(Args) == 1 && std::is_same_v<R, QVariant>) {
-        res = (self->*method)(args);
+    if constexpr (sizeof...(Args) == 1 && std::is_same_v<std::decay_t<R>, QVariant>) {
+        return FromQVariant(L, (self->*method)(args));
+    } else if constexpr (std::is_same_v<decltype(method), Value(Cls::*)(vector<Value> const&)>) {
+        return (self->*method)(args.args);
     } else if constexpr (std::is_void_v<R>) {
-        (self->*method)(ParseAs<std::decay_t<Args>>(args.args.value(Is), TraceFrame(Is, root))...);
+        (self->*method)(ParseAs<std::decay_t<Args>>(ArgAt(args, Is), TraceFrame(Is, root))...);
+        return Value{L};
+    } else if constexpr (std::is_same_v<std::decay_t<R>, QVariant>) {
+        return FromQVariant(L, (self->*method)(ParseAs<std::decay_t<Args>>(ArgAt(args, Is), TraceFrame(Is, root))...));
+    } else if constexpr (std::is_same_v<std::decay_t<R>, Value>) {
+        return (self->*method)(ParseAs<std::decay_t<Args>>(ArgAt(args, Is), TraceFrame(Is, root))...);
     } else {
-        R ret = (self->*method)(ParseAs<std::decay_t<Args>>(args.args.value(Is), TraceFrame(Is, root))...);
-        Dump(ret, res);
+        R ret = (self->*method)(ParseAs<std::decay_t<Args>>(ArgAt(args, Is), TraceFrame(Is, root))...);
+        Value out{L};
+        Dump(ret, out);
+        return out;
     }
-    return res;
 }
 
 template<typename R, typename Cls, typename...Args>
-static QVariant InvokeExtraMethod(Worker* _self, R(Cls::*method)(Args...), WorkerArguments&& args)
+static Value InvokeExtraMethod(Worker* _self, R(Cls::*method)(Args...), WorkerArguments&& args)
 {
     return DoInvokeExtraMethod(_self, method, args, std::make_index_sequence<sizeof...(Args)>{});
 }

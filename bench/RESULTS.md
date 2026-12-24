@@ -1,5 +1,9 @@
 # Reference benchmark results
 
+> NOTE: these figures were measured on the previous QVariant/lazy-view message
+> layer; regenerate with `bench/run_all.lua` after the Value-based message change.
+
+
 - **Date:** 2026-10-21
 - **Machine:** AMD Ryzen 9 7900X3D (12C/24T), Linux 7.0.0-38-generic
 - **Builds:** `build/` = PUC Lua 5.4.7 (reference), `build-jit/` = LuaJIT 2.1.0-beta3 (`RADAPTER_JIT=ON`)

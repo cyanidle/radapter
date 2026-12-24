@@ -1,10 +1,10 @@
--- C++ <-> Lua message conversion cost, measured through the benchmark plugin's
--- `Bench` worker:
---   * Sink     - incoming QVariantList: full Lua table -> QVariant tree (one way)
---   * Deep     - returns a QVariant tree: full QVariant -> Lua table (other way)
---   * Roundtrip- returns its first argument: both directions in one call
+-- C++ <-> Lua message passing cost, measured through the benchmark plugin's
+-- `Bench` worker (messages are Lua tables, passed by reference):
+--   * Sink     - takes the message table (argument pass-through)
+--   * Deep     - returns a freshly built table
+--   * Roundtrip- returns its first argument
 --   * Echo     - emits the message back to its Lua listeners through the real
---                notification path, which hands them a lazy view
+--                notification path
 
 local B = require "bench_lib"
 
@@ -43,24 +43,24 @@ return function(env)
         local nodes = B.tree_nodes(depth, width)
         local label = string.format("depth=%d width=%d nodes=%d", depth, width, nodes)
 
-        B.bench(section, "Lua table -> QVariant   " .. label,
+        B.bench(section, "Sink(table)             " .. label,
             function()
                 bench:Sink(msg)
             end, {meta = {nodes = nodes, depth = depth, width = width}})
 
-        B.bench(section, "QVariant -> Lua table   " .. label,
+        B.bench(section, "DeepCached() -> table   " .. label,
             function()
                 BENCH_SINK = bench:DeepCached()
             end, {meta = {nodes = nodes, depth = depth, width = width}})
 
-        B.bench(section, "roundtrip (both ways)   " .. label,
+        B.bench(section, "Roundtrip(table)        " .. label,
             function()
                 BENCH_SINK = bench:Roundtrip(msg)
             end, {meta = {nodes = nodes, depth = depth, width = width}})
     end
 
-    -- Echo: Lua table -> QVariant (argument), then the engine's lazy
-    -- notification path (view creation, no table build).
+    -- Echo: the message table is passed to the worker and emitted back to the
+    -- listeners through the engine's notification path.
     local depth, width = 2, 4
     bench:Prepare(depth, width)
     local msg = bench:DeepCached()
@@ -68,47 +68,36 @@ return function(env)
     local cancel_echo = pipe(bench, function()
         received = received + 1
     end)
-    B.bench(section, "echo table (Lua->QV + lazy notify) depth=2 width=4",
+    B.bench(section, "echo table (notify listeners) depth=2 width=4",
         function()
             bench:Echo(msg)
         end, {meta = {depth = depth, width = width, received = received}})
     cancel_echo()
 
-    -- Forwarding a received view returns the retained tree (toQVar fast path),
-    -- so a hop costs no conversion at all; materializing first reproduces the
-    -- old eager behaviour.
+    -- Forwarding a received message table to another worker is a reference copy.
     local sink = Bench {name = "bench_sink"}
     local sink2 = Bench {name = "bench_sink2"}
     local cancel_one = pipe(bench, function(m)
         sink(m)
     end)
-    B.bench(section, "forward view 1 hop (zero copy)",
+    B.bench(section, "forward 1 hop",
         function()
             bench:Echo(msg)
         end, {meta = {depth = depth, width = width}})
     cancel_one()
 
-    local cancel_one_eager = pipe(bench, function(m)
-        sink(m:materialize())
-    end)
-    B.bench(section, "forward 1 hop, materialized (converts)",
-        function()
-            bench:Echo(msg)
-        end, {meta = {depth = depth, width = width}})
-    cancel_one_eager()
-
     local cancel_two = pipe(bench, function(m)
         sink2(m)
         sink(m)
     end)
-    B.bench(section, "forward view 2 hops (zero copy)",
+    B.bench(section, "forward 2 hops",
         function()
             bench:Echo(msg)
         end, {meta = {depth = depth, width = width}})
     cancel_two()
 
-    -- Full pipeline across C++ worker boundaries: each hop is a lazy view plus
-    -- the toQVar fast path (no conversion while nobody materializes).
+    -- Full pipeline across C++ worker boundaries: each hop forwards the same
+    -- message table.
     print("\n[pipeline across C++ workers]")
     local pipe_section = "pipeline (C++ hops)"
     local chain_id = 0

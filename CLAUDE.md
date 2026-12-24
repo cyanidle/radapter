@@ -118,8 +118,7 @@ cmake --build build --target bench            # same, via the bench target
 
 `bench/README.md` documents the methodology and the `Bench` plugin worker
 (`bench/bench_plugin.cpp`, built next to the executable). Reference numbers and
-derived per-node costs are in `bench/RESULTS.md`; `bench/LAZY_INDEXING.md`
-documents the lazy message views those numbers justify.
+derived per-node costs are in `bench/RESULTS.md`.
 
 ### Tests
 
@@ -384,28 +383,26 @@ imperatively writes the control's property and **breaks any inline binding** on 
 A `Worker` (`include/radapter/worker.hpp`) is a `QObject` with one inbound entry point and
 outbound signals:
 
-- inbound: `virtual void OnMsg(QVariant const& msg)` — a message arrived for this worker.
+- inbound: `virtual void OnMsg(Value const& msg)` — a message arrived for this worker.
 - outbound: `SendMsg` / `SendMsgField(key, v)` (data channel) and `SendEvent` /
   `SendEventField(key, v)` (event channel). The `*Field` variants wrap the value in a
   single-key map. In Lua, the data channel feeds the worker's normal listeners; the event
   channel feeds `worker.events` (see `radWorkerEvents` / `worker_index` in `src/worker.cpp`).
 
-Messages are `QVariant` trees (maps/lists/scalars/`QByteArray`) — the same shape as JSON.
-`src/builtin.hpp` defines `jv::Convert<QVariant>` bridging QVariant ↔ the `json_view`
-representation used by binary protocols.
+Messages are `radapter::Value` (`include/radapter/value.hpp`, `src/value.cpp`): a handle
+to a Lua value (a registry ref, tied to the instance's `lua_State`) — typically a Lua
+table, which reaches listeners as the same table (zero copy). `Value` converts to native
+types on demand via `v.get<T>()` (`bool`, integers, `double`, `string`, `string_view`,
+`Bytes`, `vector<T>`, `map<string,T>`, `optional<T>`); `v.Get(key)` / `v.At(i)` /
+`v.Fields()` / `v.Items()` / `v.Set(key, v)` / `v.Append(v)` walk tables. `Value::Map(L)`
+and `Value::List(L)` make new tables, `Value::From(L, x)` pushes a native value.
+`include/radapter/json.hpp` bridges `Value` and `json_view` (`JsonOf`, `ToJson`,
+`FromJson`, `ParseJson`). Binary data is `radapter::Bytes` (the `bytes` Lua userdata).
 
-**A message reaches a Lua listener as a lazy view, not a table** (`src/lazy.cpp`,
-`src/lazy.hpp`): a container becomes a `LazyNode` userdata over the retained
-`QVariant`, so `type(msg) == "userdata"`. Indexing converts only the addressed subtree,
-`pairs`/`ipairs`/`#` walk it, `tostring` is exact JSON, forwarding it to another worker
-returns the retained tree (zero-copy). Tag events (`tags.changed`) arrive the same way.
-The views of one message share its owner, so a write at any depth (`msg.a.b = 1`, a
-`get()` result) lands in the message exactly as it did when a message was a plain table:
-the first write converts the whole message into the plain Lua table every view then
-resolves into (copy-on-write, once). Code that needs a real table (passing a subtree to
-`table.*` or to a function asserting `type(x) == "table"`) must call `x:materialize()`,
-which is the message's own table at that view's place; `get`/`set` accept views.
-Semantics, costs and `set`/write rules are in `bench/LAZY_INDEXING.md`.
+`Instance` exposes the state as its first public member `lua_State* _L` and is implicitly
+convertible to `lua_State*`; `LuaState()` returns the same. `ToQVariant(Value)` /
+`FromQVariant(L, QVariant)` in `radapter.hpp` are temporary bridges for the parts still
+using QVariant.
 
 **Pipelines are pure Lua** (`src/scripts/builtins.lua`):
 - `pipe(a, b, c)` subscribes each target to the previous one's listener list and returns
@@ -431,13 +428,15 @@ A worker class must derive from `Worker` and be constructible from `(config, Ins
 (see `if_valid_worker`). `WorkerArguments` implicitly converts to any config type via
 `ParseAs<T>`, so a constructor taking the config struct directly works; the first Lua call
 argument becomes the config. `ExtraMethods` become callable methods on the Lua worker
-object (`worker:Call(...)`); `AsExtraMethod<&Cls::m>` adapts a
-`QVariant(Cls::*)(QVariantList const&)` member. Also available: `RegisterFunc` (plain Lua
-function, e.g. `TcpModbusDevice` is a factory function not a worker) and `RegisterGlobal`.
+object (`worker:Call(...)`); `AsExtraMethod<&Cls::m>` adapts a member whose parameters
+are parsed positionally from the call arguments (a `vector<Value> const&` parameter
+receives the whole argument list; returning `Value` returns it as-is). Also available:
+`RegisterFunc` (plain Lua function, e.g. `TcpModbusDevice` is a factory function not a
+worker) and `RegisterGlobal`.
 
 In a plugin, use the `RADAPTER_PLUGIN(Name, "iid")` macro (`worker.hpp`); its body is the
-`Initialize(Instance*, QVariantList)` implementation where you call `RegisterWorker`/etc.
-Lua loads it with `load_plugin("path/to/lib")`.
+`Initialize(Instance*, vector<Value> args)` implementation where you call
+`RegisterWorker`/etc. Lua loads it with `load_plugin("path/to/lib")`.
 
 ### HTTP: HttpServer, Lua routes and QML pages
 
@@ -531,10 +530,13 @@ Config structs are plain structs annotated with the `describe` reflection librar
 `RAD_DESCRIBE(Type)` + `RAD_MEMBER(field)` (enums use `RAD_ENUM` / `MEMBER`). Three parallel
 template families drive everything off that reflection:
 
-- `Parse(out, QVariant, frame)` — validate + convert incoming config. On mismatch it
+- `Parse(out, Value const&, frame)` — validate + convert incoming config. On mismatch it
   `Raise`s with a `TraceFrame` path (e.g. `ModbusMaster.registers.holding...`).
-- `Dump(in, QVariant&)` — serialize back to a QVariant.
-- `PopulateSchema(in, QVariant&)` — produce the human-readable `--schema` description.
+- `Dump(in, Value&)` — serialize back into a `Value` that carries the Lua state.
+- `PopulateSchema(in, Value&)` — produce the human-readable `--schema` description.
+
+Config fields are std types: `string` (utf8), `Bytes`, `vector<T>`, `map<string,T>`
+(not QString/QVariant).
 
 Field wrappers: `WithDefault<T>` (has a default, schema shows `[has_default]`),
 `std::optional<T>` / `OptionalPtr<T>` (`[optional]`), `vector<T>`, `map<K,T>`, tuples, and

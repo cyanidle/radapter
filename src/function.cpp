@@ -7,7 +7,7 @@
 
 using namespace radapter;
 
-static QVariant callOn(lua_State* T, LuaFunction const& fn, QVariantList const& args, bool result)
+static Value callOn(lua_State* T, LuaFunction const& fn, vector<Value> const& args, bool result)
 {
     if (!lua_checkstack(T, int(args.size() + 2))) {
         Raise("Could not reserve stack for call");
@@ -17,7 +17,11 @@ static QVariant callOn(lua_State* T, LuaFunction const& fn, QVariantList const& 
     auto msgh = lua_gettop(T);
     lua_rawgeti(T, LUA_REGISTRYINDEX, fn._ref);
     for (auto& a: args) {
-        glua::Push(T, a);
+        if (a._L) {
+            a.Push(T);
+        } else {
+            lua_pushnil(T);
+        }
     }
     auto status = lua_pcall(T, int(args.size()), 1, msgh);
     if (status != LUA_OK) {
@@ -25,7 +29,7 @@ static QVariant callOn(lua_State* T, LuaFunction const& fn, QVariantList const& 
             lua_settop(T, base);
             throw ForcedShutdown{};
         }
-        auto err = QString::fromUtf8(lua_tostring(T, -1));
+        auto err = string(builtin::help::toSV(T, -1));
         lua_settop(T, base);
         if (auto f = Fiber::Current(); f && f->Unwinding()) {
             throw ForcedShutdown{};
@@ -33,7 +37,7 @@ static QVariant callOn(lua_State* T, LuaFunction const& fn, QVariantList const& 
         Raise("{}", err);
     }
     if (result) {
-        auto res = builtin::help::toQVar(T);
+        auto res = Value(T, ConsumeTop);
         lua_settop(T, base);
         return res;
     } else {
@@ -56,13 +60,13 @@ static bool isCallable(lua_State* L, int idx)
     return callable;
 }
 
-void LuaFunction::CallNoWait(QVariantList const& args, std::string ctx) const
+void LuaFunction::CallNoWait(vector<Value> args, std::string ctx) const
 {
     if (!(*this)) {
         Raise("Attempt to call invalid lua function");
     }
     auto* inst = Instance::FromLua(_L);
-    CallOnFiber(args, [inst, ctx = std::move(ctx)](std::string_view err) {
+    CallOnFiber(std::move(args), [inst, ctx = std::move(ctx)](std::string_view err) {
         inst->Error(ctx.c_str(), "Uncaught error:\n\t{}", err);
     });
 }
@@ -73,7 +77,7 @@ LuaFunction LuaFunction::Global(lua_State* L, char const* name)
     return {L, ConsumeTop};
 }
 
-void LuaFunction::CallOnFiber(QVariantList args, fut::MoveFunc<void(std::string_view)> onError) const
+void LuaFunction::CallOnFiber(vector<Value> args, fut::MoveFunc<void(std::string_view)> onError) const
 {
     if (!(*this)) {
         Raise("Attempt to call invalid lua function");
@@ -90,10 +94,10 @@ void LuaFunction::CallOnFiber(QVariantList args, fut::MoveFunc<void(std::string_
     });
 }
 
-fut::Future<QVariant> LuaFunction::Call(QVariantList args) const
+fut::Future<Value> LuaFunction::Call(vector<Value> args) const
 {
-    fut::Promise<QVariant> promise;
-    fut::Future<QVariant> res = promise.GetFuture();
+    fut::Promise<Value> promise;
+    fut::Future<Value> res = promise.GetFuture();
     if (!(*this)) {
         promise(std::make_exception_ptr(std::runtime_error("Attempt to call invalid lua function")));
         return res;
@@ -117,7 +121,7 @@ int builtin::api::SpawnNative(lua_State* L)
     auto* inst = Instance::FromLua(L);
     auto args = builtin::help::toArgs(L, 2);
     auto fn = LuaFunction(L, 1);
-    fut::Promise<QVariant> promise;
+    fut::Promise<Value> promise;
     auto fut = promise.GetFuture();
     QMetaObject::invokeMethod(inst, [inst, fn, args = std::move(args), MV(promise)]() mutable {
         if (inst->_GetPrivate()->shutdown)
@@ -130,7 +134,7 @@ int builtin::api::SpawnNative(lua_State* L)
             }
         });
     }, Qt::QueuedConnection);
-    glua::Push(L, MakeLuaPromise(inst, fut));
+    PushValue(L, MakeLuaPromise(inst, fut));
     return 1;
 }
 
@@ -153,9 +157,9 @@ void radapter::RunOnLoop(QObject* ctx, fut::MoveFunc<void()> body)
     Await(std::move(fut));
 }
 
-QVariant radapter::CallLuaSync(Instance* inst, LuaFunction const& fn, QVariantList const& args)
+Value radapter::CallLuaSync(Instance* inst, LuaFunction const& fn, vector<Value> const& args)
 {
-    QVariant result;
+    Value result;
     bool done = false;
     inst->Fibers()->Run([&](Fiber* fiber) {
         result = callOn(fiber->LuaState(), fn, args, true);

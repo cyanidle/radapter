@@ -1,8 +1,7 @@
--- Path indexing cost in Lua, and the engine's lazy message view:
+-- Path indexing cost in Lua, and the engine's message notification path:
 --   * direct table indexing vs get()/filter()/wrap() path helpers, by depth
---   * a real worker notification (lazy view) against an eager QVariant -> Lua
---     conversion of the same message, then reading, iterating, serializing and
---     forwarding it
+--   * real worker notifications: reading, iterating, serializing and forwarding
+--     the message table
 --
 -- Timed bodies rotate over a small pool of inputs and write BENCH_SINK so the
 -- LuaJIT build cannot hoist or eliminate the measured work.
@@ -31,7 +30,7 @@ local function read_eager(msg, depth)
     return node[1]
 end
 
-local function read_lazy(node, depth)
+local function read_msg(node, depth)
     for _ = 1, depth do
         node = node.a
     end
@@ -83,12 +82,12 @@ return function(env)
 
     local bench = env.bench
     if not bench then
-        print("\n[lazy view]  skipped: radapter_bench_plugin not loaded")
+        print("\n[message notify]  skipped: radapter_bench_plugin not loaded")
         return
     end
 
-    print("\n[lazy view: engine lazy notifications]")
-    local lazy_section = "lazy view"
+    print("\n[message notify: engine notifications]")
+    local lazy_section = "message notify"
     local sink = Bench {name = "bench_index_sink"}
     local cases = {
         {depth = 1, width = 1},
@@ -117,36 +116,36 @@ return function(env)
         bench:EchoCached()
         cancel_capture()
 
-        B.bench(lazy_section, "eager convert, no read      " .. label,
+        B.bench(lazy_section, "DeepCached, no read         " .. label,
             function()
                 BENCH_SINK = bench:DeepCached()
             end, {meta = {nodes = nodes}})
 
         local cancel_none = pipe(bench, function()
         end)
-        B.bench(lazy_section, "lazy notify, no read        " .. label,
+        B.bench(lazy_section, "notify, no read             " .. label,
             function()
                 bench:EchoCached()
             end, {meta = {nodes = nodes}})
         cancel_none()
 
         local cancel_read = pipe(bench, function(m)
-            BENCH_SINK = read_lazy(m, d)
+            BENCH_SINK = read_msg(m, d)
         end)
-        B.bench(lazy_section, "lazy notify + read leaf     " .. label,
+        B.bench(lazy_section, "notify + read leaf          " .. label,
             function()
                 bench:EchoCached()
             end, {meta = {nodes = nodes}})
         cancel_read()
 
-        B.bench(lazy_section, "eager convert + read leaf   " .. label,
+        B.bench(lazy_section, "DeepCached + read leaf      " .. label,
             function()
                 BENCH_SINK = read_eager(bench:DeepCached(), d)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "read leaf (view, no notify) " .. label,
+        B.bench(lazy_section, "read leaf (captured msg)    " .. label,
             function()
-                BENCH_SINK = read_lazy(view, d)
+                BENCH_SINK = read_msg(view, d)
             end, {meta = {nodes = nodes}})
 
         B.bench(lazy_section, "tostring (JSON, eager)      " .. label,
@@ -163,19 +162,15 @@ return function(env)
                 BENCH_SINK = n
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "forward view to worker      " .. label,
+        B.bench(lazy_section, "forward captured msg        " .. label,
             function()
                 sink(view)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "forward eager table         " .. label,
+        B.bench(lazy_section, "forward fresh table         " .. label,
             function()
                 sink(eager)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "materialize (cached)        " .. label,
-            function()
-                BENCH_SINK = view:materialize()
-            end, {meta = {nodes = nodes}})
     end
 end

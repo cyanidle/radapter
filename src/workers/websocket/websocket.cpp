@@ -60,7 +60,7 @@ RAD_DESCRIBE(WsCompression) {
 }
 
 struct WsConfig : WorkerConfig {
-    WithDefault<QString> origin = "radapter";
+    WithDefault<string> origin = "radapter";
     WithDefault<string> cert_file = "";
     WithDefault<string> key_file = "";
     optional<WsCompression> compression;
@@ -79,7 +79,7 @@ RAD_DESCRIBE(WsConfig) {
 }
 
 struct WsClientConfig : WsConfig {
-    QString url;
+    string url;
 
     WithDefault<unsigned> reconnect_timeout = 10000u;
 };
@@ -169,9 +169,7 @@ class Server : public Worker {
 public:
     Server(WsServerConfig conf, Instance* inst) :
         Worker(inst,
-               EnsureName(conf, QString("%1:%2")
-                                    .arg(conf.host.value.c_str())
-                                    .arg(conf.port)),
+               EnsureName(conf, fmt::format("{}:{}", conf.host.value, conf.port)),
                "ws_server")
     {
         config = std::move(conf);
@@ -180,7 +178,7 @@ public:
             ssl = CreateSslConfiguration(config.cert_file, config.key_file);
         }
         auto mode = ssl ? QWebSocketServer::SecureMode : QWebSocketServer::NonSecureMode;
-        server = new QWebSocketServer(config.origin, mode, this);
+        server = new QWebSocketServer(QString::fromStdString(config.origin), mode, this);
         if (ssl) {
             server->setSslConfiguration(*ssl);
         }
@@ -195,7 +193,8 @@ public:
         });
     }
 
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
+        auto msg = ToQVariant(raw);
         if (!msg.isValid()) return;
         if (config.per_client && msg.metaType().id() == QMetaType::QVariantMap) {
             auto m = msg.toMap();
@@ -228,25 +227,25 @@ public:
         sock->setObjectName(addr);
         Info("new client {}", addr);
         socks[addr] = sock;
-        emit SendEvent(QVariantMap{{"connected", addr}});
+        emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"connected", addr}}));
         connect(sock, &QWebSocket::disconnected, this, [this, sock, addr]{
             Warn("client disconnected {}", addr);
-            emit SendEvent(QVariantMap{{"disconnected", addr}});
+            emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"disconnected", addr}}));
             sock->deleteLater();
         });
         connect(sock, &QWebSocket::textMessageReceived, this, [this, sock, addr](QString const& msg){
             auto payload = recvFrom(sock, this, config, msg.toUtf8());
             if (config.per_client)
-                emit SendMsg(QVariantMap{{addr, payload}});
+                emit SendMsg(FromQVariant(_Inst->_L, QVariantMap{{addr, payload}}));
             else
-                emit SendMsg(payload);
+                emit SendMsg(FromQVariant(_Inst->_L, payload));
         });
         connect(sock, &QWebSocket::binaryMessageReceived, this, [this, sock, addr](QByteArray const& msg){
             auto payload = recvFrom(sock, this, config, msg);
             if (config.per_client)
-                emit SendMsg(QVariantMap{{addr, payload}});
+                emit SendMsg(FromQVariant(_Inst->_L, QVariantMap{{addr, payload}}));
             else
-                emit SendMsg(payload);
+                emit SendMsg(FromQVariant(_Inst->_L, payload));
         });
         connect(sock, &QWebSocket::destroyed, this, [this, addr]{
             socks.erase(addr);
@@ -268,30 +267,30 @@ public:
         if (config.cert_file.value.size() || config.key_file.value.size()) {
             ssl = CreateSslConfiguration(config.cert_file, config.key_file);
         }
-        sock = new QWebSocket(config.origin, QWebSocketProtocol::VersionLatest, this);
+        sock = new QWebSocket(QString::fromStdString(config.origin), QWebSocketProtocol::VersionLatest, this);
         if (ssl) {
             sock->setSslConfiguration(*ssl);
         }
         connect(sock, &QWebSocket::stateChanged, this, [=](auto state){
             const auto st = QMetaEnum::fromType<decltype(state)>().valueToKey(state);
             Info("state: {}", st);
-            emit SendEvent(QVariantMap{{"state", st}});
+            emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"state", st}}));
             if (state == QAbstractSocket::UnconnectedState) {
                 QTimer::singleShot(config.reconnect_timeout, this, [=]{
-                    sock->open(QUrl(config.url));
+                    sock->open(QUrl(QString::fromStdString(config.url)));
                 });
             }
         });
         connect(sock, &QWebSocket::binaryMessageReceived, this, [=](QByteArray const& msg){
-            emit SendMsg(recvFrom(sock, this, config, msg));
+            emit SendMsg(FromQVariant(_Inst->_L, recvFrom(sock, this, config, msg)));
         });
         connect(sock, &QWebSocket::textMessageReceived, this, [=](QString const& msg){
-            emit SendMsg(recvFrom(sock, this, config, msg.toUtf8()));
+            emit SendMsg(FromQVariant(_Inst->_L, recvFrom(sock, this, config, msg.toUtf8())));
         });
-        sock->open(QUrl(config.url));
+        sock->open(QUrl(QString::fromStdString(config.url)));
     }
-    void OnMsg(QVariant const& msg) override {
-        auto prepped = prepareMsg(config, msg);
+    void OnMsg(Value const& raw) override {
+        auto prepped = prepareMsg(config, ToQVariant(raw));
         if (isBinary(config)) {
             sock->sendBinaryMessage(prepped);
         } else {

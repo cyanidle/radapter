@@ -75,7 +75,8 @@ do
     local frame = wait_id(0x321, 2000)
     assert(frame ~= nil, "the peer worker must receive the frame")
     assert(frame.frame_type == "data" and frame.can_fd == true and frame.bitrate_switch == true
-        and frame.extended_id == true and #frame.payload == 12,
+        and frame.extended_id == true and #frame.payload == 12
+        and frame.payload == bytes(string.rep("\x11", 12)),
         "received frame flags expected, got " .. json_encode(frame))
 
     local before = count_id(0x321)

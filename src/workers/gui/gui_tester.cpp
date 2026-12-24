@@ -18,6 +18,7 @@
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
 #include "instance_impl.hpp"
+#include "radapter/qt_bridge.hpp"
 
 namespace radapter {
 namespace qml_test {
@@ -355,7 +356,7 @@ public:
             curWindow = wins.front();
     }
 
-    void OnMsg(QVariant const&) override {} // no-op
+    void OnMsg(Value const&) override {} // no-op
 
 private:
     QQuickWindow* checkWindow(const char* op = "this operation") {

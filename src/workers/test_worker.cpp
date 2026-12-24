@@ -1,4 +1,5 @@
 #include "radapter/radapter.hpp"
+#include "radapter/json.hpp"
 #include "builtin.hpp"
 #include <QTimer>
 
@@ -25,22 +26,24 @@ public:
         conf = std::move(config);
         auto timer = new QTimer(this);
         timer->callOnTimeout(this, [this]{
-            emit SendMsg(current++);
+            emit SendMsg(Value::From(_Inst->_L, current++));
         });
         timer->start(conf.delay.value);
     }
 
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& msg) override {
         auto sender = CurrentSender();
-        auto* w = sender.value<Worker*>();
-        if (w) {
+        if (auto* w = dynamic_cast<Worker*>(builtin::help::ToQObject(sender))) {
             assert(w == this);
         }
-        Info("Msg => '{}'", msg.toString());
+        Info("Msg => '{}'", msg.IsValid() ? JsonOf(msg) : string("nil"));
     }
 
     void Call(std::optional<LuaFunction> fn) {
-        if (fn) fn->CallNoWait({1, 2, 3}, "TestWorker");
+        if (fn) {
+            auto* L = fn->_L;
+            fn->CallNoWait({Value::From(L, 1), Value::From(L, 2), Value::From(L, 3)}, "TestWorker");
+        }
     }
 };
 

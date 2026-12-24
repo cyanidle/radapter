@@ -52,8 +52,8 @@ RAD_DESCRIBE(CanRxFrameType) {
 }
 
 struct CanFrame {
-    QVariant frame_id;
-    QVariant payload;
+    Value frame_id;
+    Value payload;
     WithDefault<bool> extended_id = false;
     WithDefault<bool> can_fd = false;
     WithDefault<bool> bitrate_switch = false;
@@ -97,8 +97,8 @@ RAD_DESCRIBE(CanFilter) {
 }
 
 struct CanConfig : WorkerConfig {
-    QString plugin;
-    QString device;
+    string plugin;
+    string device;
     WithDefault<std::vector<CanFilter>> filters;
     std::optional<uint64_t> bitrate;
     WithDefault<bool> can_fd = false;

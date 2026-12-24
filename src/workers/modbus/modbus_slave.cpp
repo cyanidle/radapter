@@ -29,9 +29,8 @@ public:
 
     Slave(SlaveConfig conf, Instance* parent) :
         Worker(parent,
-               EnsureName(conf, QString("%1/slave:%2")
-                                    .arg(conf.device->objectName())
-                                    .arg(conf.slave_id)),
+               EnsureName(conf, fmt::format("{}/slave:{}", conf.device->objectName().toStdString(),
+                                            conf.slave_id)),
                "modbus")
     {
         config = std::move(conf);
@@ -61,9 +60,9 @@ public:
         config.device->Start();
 
         if (TagsEnabled()) {
-            QStringList fields;
+            vector<string> fields;
             auto addFields = [&](vector<PreparedRegister> const& regs) {
-                for (auto& r : regs) fields << QString::fromStdString(r.key);
+                for (auto& r : regs) fields.push_back(r.key);
             };
             addFields(sortedHolding);
             addFields(sortedCoils);
@@ -105,13 +104,13 @@ public:
         if (!diff.empty()) {
             QVariant unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(unflat);
+            emit SendMsg(FromQVariant(_Inst->_L, unflat));
         }
     }
 
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
         FlatMap flat;
-        Flatten(flat, msg);
+        Flatten(flat, ToQVariant(raw));
         for (auto& [k, v]: flat) {
             if (!v.isValid()) continue;
             auto it = all.find(k);

@@ -85,10 +85,8 @@ class Cache : public Worker
 public:
     Cache(CacheConfig conf, Instance* inst) :
         Worker(inst,
-               EnsureName(conf, QString("%1:%2/%3")
-                                    .arg(conf.host.value.c_str())
-                                    .arg(conf.port.value)
-                                    .arg(conf.hash_key ? conf.hash_key->c_str() : "-")),
+               EnsureName(conf, fmt::format("{}:{}/{}", conf.host.value, conf.port.value,
+                                            conf.hash_key ? *conf.hash_key : "-")),
                "redis")
     {
         config = std::move(conf);
@@ -166,7 +164,7 @@ public:
                 Unflatten(unflat, flat);
                 QVariant diff;
                 if (MergePatch(state, unflat, &diff)) {
-                    emit SendMsg(diff);
+                    emit SendMsg(FromQVariant(_Inst->_L, diff));
                 }
             })
             .CatchSync([this, ref = QPointer(this)](std::exception& e) {
@@ -175,7 +173,7 @@ public:
             });
 
     }
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
         if (!(config.mode & w)) {
             Error("write disabled");
             return;
@@ -185,7 +183,7 @@ public:
             return;
         }
         FlatMap flat;
-        Flatten(flat, msg);
+        Flatten(flat, ToQVariant(raw));
         RedisCmd cmd("HMSET");
         cmd.Arg(*config.hash_key);
         for (auto& [k, v]: flat) {
@@ -208,28 +206,41 @@ public:
     // 1a: Exec(cmd) -> async thunk with (ok, err)
     // 2: Exec(cmd, {arg1, arg2, ...}, function (ok, err) ... end) -> nil
     // 2a: Exec(cmd, {arg1, arg2, ...}) -> async thunk with (ok, err)
-    QVariant Exec(QVariantList args) {
-        QStringList rawcmd = args.value(0).toString().split(' ');
+    Value Exec(vector<Value> const& args) {
+        if (args.empty()) {
+            Raise("Exec(cmd[, args][, callback]): expected at least 1 argument");
+        }
         RedisCmd cmd;
-        for (auto& part: std::as_const(rawcmd)) {
-            cmd.Temp(part.toStdString());
+        {
+            auto raw = args[0].get<string_view>();
+            size_t pos = 0;
+            while (true) {
+                auto next = raw.find(' ', pos);
+                cmd.Temp(string(raw.substr(pos, next == string_view::npos ? raw.size() - pos : next - pos)));
+                if (next == string_view::npos) break;
+                pos = next + 1;
+            }
         }
         int funcIdx = 1;
         if (args.size() > 2) {
             funcIdx = 2;
-            for (auto& arg: args.value(1).toList()) {
-                cmd.Temp(arg.toString().toStdString());
+            if (args[1].IsList()) {
+                for (auto& arg: args[1].Items()) {
+                    cmd.Temp(string(arg.get<string_view>()));
+                }
             }
         }
         auto future = client->Execute(cmd);
-        if (args.size() == funcIdx) {
+        if (int(args.size()) == funcIdx) {
             //async signature
             return MakeLuaPromise(this, future);
-        } else {
-            LuaFunction cb = args.value(funcIdx).value<LuaFunction>();
-            ResolveLuaCallback(this, future, cb);
-            return {};
         }
+        if (!args[size_t(funcIdx)].IsFunction()) {
+            Raise("Exec: callback (arg #{}) must be a function", funcIdx + 1);
+        }
+        LuaFunction cb{args[size_t(funcIdx)]};
+        ResolveLuaCallback(this, future, cb);
+        return {};
     }
 };
 
@@ -270,10 +281,8 @@ public:
     }
     Stream(StreamConfig conf, Instance* inst) :
         Worker(inst,
-               EnsureName(conf, QString("%1:%2/%3")
-                                    .arg(conf.host.value.c_str())
-                                    .arg(conf.port.value)
-                                    .arg(conf.stream_key.c_str())),
+               EnsureName(conf, fmt::format("{}:{}/{}", conf.host.value, conf.port.value,
+                                            conf.stream_key)),
                "redis")
     {
         config = std::move(conf);
@@ -344,17 +353,17 @@ public:
             }
             QVariant unflat;
             Unflatten(unflat, values);
-            emit SendMsg(unflat);
+            emit SendMsg(FromQVariant(_Inst->_L, unflat));
         }
         saveLastId();
     }
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& raw) override {
         if (!(config.mode & w)) {
             Warn("writing is disabled");
             return;
         }
         FlatMap flat;
-        Flatten(flat, msg);
+        Flatten(flat, ToQVariant(raw));
         RedisCmd cmd("XADD");
         cmd.Arg(config.stream_key);
         cmd.Arg("MAXLEN");

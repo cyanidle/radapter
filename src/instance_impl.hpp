@@ -14,7 +14,6 @@ class RecordFilter;
 
 struct radapter::Instance::Impl {
     Instance* self;
-    lua_State* L;
     lua_State* currentCaller = nullptr; // thread invoking a worker factory (may be a fiber's Lua thread)
     std::unique_ptr<FiberPool> fibers;
     std::unique_ptr<TagRegistry> tagRegistry;

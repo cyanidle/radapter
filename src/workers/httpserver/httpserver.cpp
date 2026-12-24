@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
 #include "radapter/http_handler.hpp"
+#include "radapter/json.hpp"
 #include "builtin.hpp"
 #include <llhttp.h>
 #include <QDir>
@@ -161,7 +162,7 @@ class HttpServer : public Worker {
 public:
     HttpServer(HttpServerConfig conf, Instance* inst) :
         Worker(inst,
-               EnsureName(conf, QString("http:%1").arg(conf.port)),
+               EnsureName(conf, "http:" + std::to_string(conf.port)),
                "http_server")
     {
         config = std::move(conf);
@@ -190,31 +191,35 @@ public:
     /// receives one table ({method, path, url, query, headers, body}) and
     /// returns the response: a string (200 text/plain) or {status, headers,
     /// content_type, body}.
-    QVariant Route(QVariantList args) {
-        auto path = args.value(0).toString();
+    Value Route(vector<Value> const& args) {
+        if (args.size() < 2) {
+            Raise("Route(path, handler): expected 2 arguments");
+        }
+        auto pathStr = args[0].get<string>();
+        auto path = QString::fromStdString(pathStr);
         if (!path.startsWith('/')) {
-            Raise("route path must start with '/', got '{}'", path.toStdString());
+            Raise("route path must start with '/', got '{}'", pathStr);
         }
         LuaRoute route;
         route.path = path;
-        route.handler = args.value(1).value<LuaFunction>();
-        if (!route.handler) {
-            auto object = args.value(1).value<QObject*>();
+        if (args[1].IsFunction()) {
+            route.handler = LuaFunction(args[1]);
+        } else {
+            auto object = builtin::help::ToQObject(args[1]);
             route.native = dynamic_cast<http::Handler*>(object);
             if (!route.native) {
-                Raise("route {} expects a Lua function or an HTTP handler object",
-                      path.toStdString());
+                Raise("route {} expects a Lua function or an HTTP handler object", pathStr);
             }
             route.owner = object;
         }
         routes.push_back(std::move(route));
-        Info("route {}{} registered", path.toStdString(),
+        Info("route {}{} registered", pathStr,
              path.endsWith('/') ? " (prefix)" : "");
         return {};
     }
 
-    void OnMsg(QVariant const& msg) override {
-        if (!msg.isValid()) return;
+    void OnMsg(Value const& msg) override {
+        if (!msg.IsValid()) return;
         Warn("HttpServer takes no messages");
     }
 
@@ -399,26 +404,42 @@ private:
             {"headers", req.headers},
             {"body", QString::fromUtf8(req.body)},
         };
-        auto value = CallLuaSync(_Inst, route.handler, {request});
+        auto value = CallLuaSync(_Inst, route.handler, {FromQVariant(_Inst->_L, request)});
         return toResponse(value);
     }
 
-    static http::Response toResponse(QVariant const& value) {
-        auto type = value.metaType().id();
-        if (type == QMetaType::QString || type == QMetaType::QByteArray) {
-            return http::Response::text(value.toByteArray());
+    static QByteArray toBytes(Value const& v) {
+        if (v.IsBytes()) {
+            auto b = v.get<Bytes>();
+            return QByteArray(reinterpret_cast<char const*>(b.data()), int(b.size()));
+        }
+        if (v.IsString()) {
+            auto s = v.get<string_view>();
+            return QByteArray(s.data(), int(s.size()));
+        }
+        return {};
+    }
+
+    static http::Response toResponse(Value const& value) {
+        if (value.IsString() || value.IsBytes()) {
+            return http::Response::text(toBytes(value));
         }
         http::Response response;
-        auto map = value.toMap();
-        response.status = map.value("status", 200).toInt();
-        auto extra = map.value("headers").toMap();
-        for (auto it = extra.begin(); it != extra.end(); ++it) {
-            response.headers.append({it.key().toUtf8(), it.value().toString().toUtf8()});
+        if (!value.IsTable()) {
+            return response;
         }
-        if (auto contentType = map.value("content_type").toString(); !contentType.isEmpty()) {
-            response.contentType = contentType.toUtf8();
+        if (auto status = value.Get("status"); status.IsNumber()) {
+            response.status = status.get<int>();
         }
-        response.body = map.value("body").toByteArray();
+        if (auto extra = value.Get("headers"); extra.IsMap()) {
+            for (auto const& [key, val] : extra.Fields()) {
+                response.headers.append({QByteArray(key.data(), int(key.size())), toBytes(val)});
+            }
+        }
+        if (auto contentType = value.Get("content_type"); contentType.IsString()) {
+            response.contentType = toBytes(contentType);
+        }
+        response.body = toBytes(value.Get("body"));
         return response;
     }
 

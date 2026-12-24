@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/worker.hpp"
 #include "radapter/config.hpp"
+#include "radapter/json.hpp"
 #include <qtimer.h>
 
 using namespace radapter;
@@ -24,19 +25,25 @@ public:
     {
         auto timer = new QTimer(this);
         timer->callOnTimeout(this, [this]{
-            emit SendMsg(QVariantMap{{"from_plugin", "Hello!"}});
+            auto* L = _Inst->_L;
+            auto msg = Value::Map(L);
+            msg.Set("from_plugin", Value::From(L, string_view("Hello!")));
+            emit SendMsg(msg);
         });
         timer->start(config.delay.value);
     }
-    void OnMsg(QVariant const& msg) override {
-        Info("Msg: {}", msg.toString());
-        emit SendEventField("msg", "received");
+    void OnMsg(Value const& msg) override {
+        Info("Msg: {}", msg.IsValid() ? JsonOf(msg) : string("nil"));
+        emit SendEventField("msg", Value::From(_Inst->_L, string_view("received")));
     }
 };
 
 RADAPTER_PLUGIN(Test, "radapter.plugins.Test") {
     radapter->Info("global!", "Log on plugin load!");
-    radapter->RegisterGlobal("test_plugin_args", args);
+    auto* L = radapter->_L;
+    auto list = Value::List(L);
+    for (auto& arg : args) list.Append(arg);
+    radapter->RegisterGlobal("test_plugin_args", list);
     radapter->RegisterWorker<TestPlugin>("TestPlugin");
 }
 

@@ -170,17 +170,18 @@ void PrintStack(lua_State* L, string msg = "");
 QVariant toQVar(lua_State* L, int idx = -1);
 QVariant toStrOrBinary(lua_State* L, int idx = -1);
 string_view toSV(lua_State* L, int idx = -1) noexcept;
-QVariantList toArgs(lua_State* L, int from);
+vector<Value> toArgs(lua_State* L, int from);
+/// Lua object userdata (a worker or a wrapped QObject)
+QObject* ToQObject(Value const& v);
+Value FromQObject(lua_State* L, QObject* o);
 bool isExitMarker(lua_State* L, int idx);
 void pushExitMarker(lua_State* L);
 void pushBytes(lua_State* L, Bytes const& bytes);
 Bytes* testBytes(lua_State* L, int idx);
-/// Human readable binary leaves for logs and JSON-ish output.
-QVariant reprBinaries(QVariant v);
 /// The `sep` argument of get()/set() (default ':'), validated.
 string_view Sep(lua_State* L, int idx, int argNum, const char* fname);
 /// One `get()`/`set()` path segment as a Lua key: `[N]` is an integer, anything
-/// else a string. Plain tables and lazy views must agree on this.
+/// else a string.
 void PushPathPart(lua_State* L, string_view part);
 }
 

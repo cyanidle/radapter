@@ -72,6 +72,8 @@ struct RADAPTER_API Bytes {
 class RADAPTER_API Value {
 public:
     Value() noexcept;
+    /// nil in L; Dump/Schema write into such an empty value
+    explicit Value(lua_State* L);
     Value(lua_State* L, int idx);
     Value(lua_State* L, ConsumeTopTag);
     Value(lua_State* L, RegistryRefTag, int ref);
@@ -116,6 +118,8 @@ public:
     bool IsList() const;
     /// a table without `t[1]`
     bool IsMap() const;
+    /// a table with no entries at all
+    bool IsEmptyTable() const;
     bool IsFunction() const;
 
     /// Container access (raises when this is not a table)
@@ -193,6 +197,10 @@ public:
         }
     }
 
+    /// new empty tables
+    static Value Map(lua_State* L);
+    static Value List(lua_State* L);
+
     template<typename T>
     static Value From(lua_State* L, T const& v);
 
@@ -213,7 +221,11 @@ void PushValue(lua_State* L, T const& v) {
     } else if constexpr (std::is_same_v<U, string> || std::is_same_v<U, string_view>) {
         lua_pushlstring(L, v.data(), v.size());
     } else if constexpr (std::is_same_v<U, char const*> || std::is_same_v<U, char*>) {
-        v ? lua_pushstring(L, v) : lua_pushnil(L);
+        if (v) {
+            lua_pushstring(L, v);
+        } else {
+            lua_pushnil(L);
+        }
     } else if constexpr (std::is_same_v<U, std::nullptr_t>) {
         lua_pushnil(L);
     } else if constexpr (std::is_same_v<U, Bytes>) {

@@ -28,7 +28,7 @@ struct QmlPageConfig : WorkerConfig {
     /// The `view` entry above stays the flat one (its keys land on the page
     /// itself); when this is set the page is a shell and the entry named by
     /// `view` is bridged as a model too, under that name.
-    WithDefault<std::map<QString, QString>> views;
+    WithDefault<std::map<string, string>> views;
     /// A stylesheet for the generated DOM (`/theme.css`), linked after the
     /// runtime so it overrides the base rules: the page is styled separately
     /// from the QML, which carries the structure and the model bindings only.
@@ -183,7 +183,7 @@ class QmlPage final : public Worker {
 public:
     QmlPage(QmlPageConfig conf, Instance* inst) :
         Worker(inst,
-               EnsureName(conf, QString("page:%1").arg(QString::fromStdString(conf.url))),
+               EnsureName(conf, fmt::format("page:{}", conf.url)),
                "qml_page")
     {
         config = std::move(conf);
@@ -202,20 +202,20 @@ public:
 
     /// A native handler HttpServer mounts on a route:
     ///   http:Route("/", page:CreateHttpHandler())
-    QVariant CreateHttpHandler(QVariantList) {
+    Value CreateHttpHandler(vector<Value> const&) {
         auto title = QString::fromStdString(config.title);
         auto view = QString::fromStdString(config.view);
         QMap<QString, QString> viewMap;
         for (auto& entry: config.views.value) {
-            viewMap.insert(entry.first, entry.second);
+            viewMap.insert(QString::fromStdString(entry.first), QString::fromStdString(entry.second));
         }
         PageHandler* handler =
             new PageHandler(component, appJs, title, theme, config.hub, view, viewMap, this);
-        return QVariant::fromValue<QObject*>(handler);
+        return builtin::help::FromQObject(_Inst->_L, handler);
     }
 
-    void OnMsg(QVariant const& msg) override {
-        if (!msg.isValid()) return;
+    void OnMsg(Value const& msg) override {
+        if (!msg.IsValid()) return;
         Warn("QmlPage takes no messages");
     }
 };

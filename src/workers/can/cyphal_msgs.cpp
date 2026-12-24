@@ -252,6 +252,13 @@ struct TypeIsUnion
     using type = Enum;
 };
 
+static std::string_view qTypeName(QVariant const& v)
+{
+    auto n = v.metaType().name();
+    return n ? std::string_view(n) : std::string_view("<unknown>");
+}
+
+
 struct FieldIsBitArray {}; // Access via @ref nunavutSetBit(), @ref nunavutGetBit().
 struct FieldIsBitmask {}; // Access via @ref nunavutSetBit(), @ref nunavutGetBit().
 struct FieldIsUniqueID {};
@@ -369,6 +376,24 @@ void to_variant(T const& in, QVariant& out, [[maybe_unused]] TraceFrame const& f
 }
 
 
+static bool isListValue(QVariant const& v)
+{
+    auto t = v.metaType().id();
+    if (t == QMetaType::QVariantList || t == QMetaType::QStringList) {
+        return true;
+    }
+    return t == QMetaType::QVariantMap && v.toMap().isEmpty();
+}
+
+static QVariantList toListValue(QVariant const& v)
+{
+    auto t = v.metaType().id();
+    if (t == QMetaType::QVariantList || t == QMetaType::QStringList) {
+        return v.toList();
+    }
+    return {};
+}
+
 template<typename T, typename Member>
 void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unused]] TraceFrame const& frame)
 {
@@ -379,10 +404,10 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
     const QVariant& val = it.value();
     if constexpr (describe::has_v<FieldIsBitArray, Member>) {
         size_t max_sz = std::size(field.bitpacked);
-        if (val.metaType().id() != QMetaType::QVariantList) {
-            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+        if (!isListValue(val)) {
+            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         }
-        const auto list = val.toList();
+        const auto list = toListValue(val);
         if (size_t(list.size()) > max_sz)
             Raise("{}: {}: List exceeds max size of {}, got: {}", describe::Get<T>::name, frame, max_sz, list.size());
         uint32_t idx = 0;
@@ -397,7 +422,7 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
         field.count = size_t(list.size());
     } else if constexpr (describe::has_v<FieldIsUniqueID, Member>) {
         if (!val.canConvert<QUuid>()) {
-            Raise("{}: {}: Expected a uuid, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+            Raise("{}: {}: Expected a uuid, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         }
         ::memset(field, 0, sizeof(field));
         const QByteArray bytes = val.value<QUuid>().toRfc4122();
@@ -406,10 +431,10 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
             *out++ = uint8_t(b);
         }
     } else if constexpr (describe::has_v<FieldIsBitmask, Member>) {
-        if (val.metaType().id() != QMetaType::QVariantList) {
-            Raise("{}: {}: Expected a list of bits, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+        if (!isListValue(val)) {
+            Raise("{}: {}: Expected a list of bits, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         }
-        const auto list = val.toList();
+        const auto list = toListValue(val);
         size_t max_bit = sizeof(field) * 8;
         size_t idx = 0;
         ::memset(field, 0, sizeof(field));
@@ -418,13 +443,13 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
             bool ok;
             auto u = v.toUInt(&ok);
             if (!ok || u > max_bit)
-                Raise("{}: {}: could not cast item#{} (type: {}) to bit index (max index: {})", describe::Get<T>::name, frame, i, TypeNameOf(v), max_bit);
+                Raise("{}: {}: could not cast item#{} (type: {}) to bit index (max index: {})", describe::Get<T>::name, frame, i, qTypeName(v), max_bit);
             nunavutSetBit(field, sizeof(field), u, true);
         }
     } else if constexpr (describe::has_v<FieldIsDynString, Member>) {
         auto max_sz = std::size(field.elements) - 1;
         if (val.metaType().id() != QMetaType::QString) {
-            Raise("{}: {}: Expected a string, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+            Raise("{}: {}: Expected a string, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         }
         const auto str = val.toString().toStdString();
         if (size_t(str.size()) > max_sz)
@@ -434,10 +459,10 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
         field.count = str.size();
     } else if constexpr (describe::has_v<FieldIsDynArray, Member>) {
         auto max_sz = std::size(field.elements);
-        if (val.metaType().id() != QMetaType::QVariantList && val.metaType().id() != QMetaType::QStringList) {
-            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+        if (!isListValue(val)) {
+            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         }
-        const auto list = val.toList();
+        const auto list = toListValue(val);
         if (size_t(list.size()) > max_sz)
             Raise("{}: {}: List exceeds max size of {}, got: {}", describe::Get<T>::name, frame, max_sz, list.size());
         uint32_t idx = 0;
@@ -450,17 +475,17 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
         using E = typename describe::extract_t<FieldIsEnumBase, Member>::type;
         const auto str = val.toString();
         if (str.isEmpty())
-            Raise("{}: {}: expected string, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+            Raise("{}: {}: expected string, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         const auto l1 = str.toLatin1();
         E res;
         if (!describe::name_to_enum({l1.constData(), size_t(l1.size())}, res))
             Raise("{}: {}: invalid enum value: {}. Valid: [{}]", describe::Get<T>::name, frame, str, fmt::join(describe::enum_names<E>(), ", "));
         field = res;
     } else if constexpr (std::rank_v<typename Member::type>) {
-        if (val.metaType().id() != QMetaType::QVariantList && val.metaType().id() != QMetaType::QStringList) {
-            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, TypeNameOf(val));
+        if (!isListValue(val)) {
+            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, qTypeName(val));
         }
-        const auto list = val.toList();
+        const auto list = toListValue(val);
         if (size_t(list.size()) != std::size(field))
             Raise("{}: {}: Expected a list of size {}, got: {}", describe::Get<T>::name, frame, std::size(field), list.size());
         uint32_t idx = 0;

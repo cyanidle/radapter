@@ -5,14 +5,13 @@ pipeline:
 
 1. **message trees of different depths and widths** — how much the shape of a
    message costs as it moves through Lua and across the C++ boundary;
-2. **C++ <-> Lua conversion** — what a full `QVariant` <-> Lua table conversion
-   costs, and what the engine's lazy message view saves instead;
+2. **C++ <-> Lua message passing** — the cost of the `Value` boundary (messages
+   are Lua tables passed by reference), worker echo and forwarding;
 3. **path indexing** — `get()` / `filter()` / `wrap()` / `unwrap()` versus
-   direct table indexing, and the lazy view: field reads, `pairs`, `#`,
-   `tostring` (JSON), forwarding and `materialize()`.
+   direct table indexing, and the notification path: field reads, `pairs`, `#`,
+   `tostring` (JSON) and forwarding.
 
-Numbers from a reference run are in [`RESULTS.md`](RESULTS.md); the design of
-the lazy view is in [`LAZY_INDEXING.md`](LAZY_INDEXING.md).
+Numbers from a reference run are in [`RESULTS.md`](RESULTS.md).
 
 ## Running
 
@@ -33,18 +32,18 @@ build/bin/radapter bench/run_all.lua > bench/results-build.txt
 
 `radapter_bench_plugin` is built next to the executable by the normal build
 (`libradapter_bench_plugin.so`); `run_all.lua` loads it by short name. Without
-it the Lua-only sections still run and the conversion/lazy sections report that
-they were skipped.
+it the Lua-only sections still run and the C++ sections report that they were
+skipped.
 
 ## What is measured
 
 | file | section | measures |
 |---|---|---|
 | `bench_pipeline.lua` | `pipeline (Lua)` | dispatch through `pipe()` and plain Lua handlers: 1/3/5 hops, depth 1..8; `wrap`/`unwrap`/`filter` |
-| `bench_conversion.lua` | `conversion (C++<->Lua)` | full-message conversion each way and roundtrip, worker echo, forwarding a received view versus a materialized table |
+| `bench_conversion.lua` | `conversion (C++<->Lua)` | message passing and roundtrip, worker echo, forwarding |
 | | `pipeline (C++ hops)` | end-to-end message flow across 1..3 worker boundaries |
 | `bench_indexing.lua` | `indexing (Lua)` | direct index vs `get()` vs `filter()` vs `wrap`/`unwrap` |
-| | `lazy view` | real worker notifications of the same message: eager conversion vs lazy view, reading one leaf, `pairs`, `tostring`, forwarding and `materialize` |
+| | `message notify` | real worker notifications of the same message: reading one leaf, `pairs`, `tostring`, forwarding |
 
 Messages are built by `bench_lib.tree(depth, width)` / the plugin's
 `buildDeep()`: `depth` nested maps keyed `a`, each level carrying `width - 1`
@@ -60,7 +59,7 @@ integer siblings, and a leaf list of `width` integers. `nodes` in the output is
   sample but runs during it (allocation costs are part of the result).
 - Timed bodies rotate over a pool of 8 messages and store their result in the
   global `BENCH_SINK`, so LuaJIT cannot hoist or discard the work.
-- The `lazy view` section captures the view from a **real** notification
+- The `message notify` section captures the message from a **real** notification
   (`pipe(bench, function(m) view = m end); bench:EchoCached()`), so it measures
   the engine's own message path, not a benchmark-only shortcut.
 - Microbenchmarks are single-threaded, single-process, no I/O.
@@ -93,23 +92,21 @@ number. `M.print_table()` prints everything recorded.
 
 `bench/bench_plugin.cpp` registers a `Bench` worker (load with
 `load_plugin("radapter_bench_plugin")`). Everything it emits reaches Lua
-listeners through the engine's normal notification path, i.e. as a lazy view:
+listeners through the engine's normal notification path:
 
 | method | meaning |
 |---|---|
-| `bench:Sink(msg)` | converts the Lua message to `QVariant` and drops it (Lua -> QVariant) |
-| `bench:Roundtrip(msg)` | converts to `QVariant` and back (both directions) |
-| `bench:Echo(msg)` | emits the message to its Lua listeners (notification + view) |
-| `bench:Deep(depth, width)` | builds and returns a fresh message tree (build + QVariant -> Lua) |
-| `bench:Prepare(depth, width)` | retains a message tree in C++ for the `*Cached` methods |
-| `bench:DeepCached()` | returns the retained tree (full QVariant -> Lua conversion) |
-| `bench:EchoCached()` | notifies listeners with the retained tree (notification + lazy view) |
+| `bench:Sink(msg)` | takes the Lua message table and drops it |
+| `bench:Roundtrip(msg)` | returns its first argument |
+| `bench:Echo(msg)` | emits the message to its Lua listeners |
+| `bench:Deep(depth, width)` | builds and returns a fresh message table |
+| `bench:Prepare(depth, width)` | retains a message table in C++ for the `*Cached` methods |
+| `bench:DeepCached()` | returns the retained table |
+| `bench:EchoCached()` | notifies listeners with the retained table |
 | `bench:Noop()` | call-floor measurement |
 
-A message that arrives through a listener is a `LazyNode` userdata over the
-retained `QVariant`; see [`LAZY_INDEXING.md`](LAZY_INDEXING.md) for the exact
-semantics (`__index`, `__len`, `pairs`/`ipairs`, `tostring` as JSON,
-copy-on-write `__newindex`, `materialize()`).
+Messages are Lua tables passed by reference (`radapter::Value`), so an arriving
+message is the same table the sender built.
 
 ## Files
 
@@ -118,4 +115,3 @@ copy-on-write `__newindex`, `materialize()`).
 - `run_all.lua` — entry point
 - `bench_plugin.cpp` — C++ boundary worker for the benchmarks
 - `RESULTS.md` — reference numbers and derived costs
-- `LAZY_INDEXING.md` — the lazy message view: design, semantics, measured gains

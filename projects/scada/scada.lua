@@ -279,7 +279,7 @@ local function mode_run_stdin()
             if built then
                 log.warn("runner: replacing the running config")
             end
-            local config = msg.config:materialize()
+            local config = msg.config
             built = build(config)
             local n = 0
             for _ in pairs(built) do n = n + 1 end
@@ -450,7 +450,7 @@ local function configurator_gui(autostart_runner)
     pipe(view, function(msg)
         if msg.save_file then
             local path = msg.save_file
-            if msg.config then current_config = msg.config:materialize() end
+            if msg.config then current_config = msg.config end
             local ok, err = pcall(save_to, { path = path, config = current_config })
             if ok then
                 view { save_ok = path }
@@ -472,7 +472,7 @@ local function configurator_gui(autostart_runner)
                 log.error("Failed to open {}: {}", path, cfg)
             end
         elseif msg.config then
-            current_config = msg.config:materialize()
+            current_config = msg.config
         end
     end)
 

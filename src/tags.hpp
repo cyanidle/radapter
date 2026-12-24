@@ -14,11 +14,11 @@ public:
     }
 
     struct Tag {
-        QVariant value;
+        Value value;
         qint64 ts = 0;
         Quality quality = Quality::CommFail;
         QPointer<Worker> source;
-        QString field;
+        string field;
         std::vector<LuaFunction> subscribers;
     };
 
@@ -27,17 +27,17 @@ public:
 
     explicit TagRegistry(Instance* inst);
 
-    void Subscribe(QString const& tagName, LuaFunction fn);
-    Tag const* GetTag(QString const& tagName) const;
-    QStringList TagNames() const { return _tags.keys(); }
-    void Advertise(Worker* w, QStringList const& fields);
+    void Subscribe(string const& tagName, LuaFunction fn);
+    Tag const* GetTag(string const& tagName) const;
+    QStringList TagNames() const;
+    void Advertise(Worker* w, vector<string> const& fields);
 
     // get-or-create the per-tag listener list behind tags.changed["name"]
-    LuaValue& PerTagListeners(QString const& tagName);
+    LuaValue& PerTagListeners(string const& tagName);
 
     // called from worker_notify before Lua listeners fire
-    void onWorkerMsg(Worker* w, QVariant const& msg);
-    void onWorkerEvent(Worker* w, QVariant const& msg);
+    void onWorkerMsg(Worker* w, Value const& msg);
+    void onWorkerEvent(Worker* w, Value const& msg);
 
 signals:
     void tagChanged(QString const& name, QVariant const& value, QString const& quality);
@@ -47,12 +47,12 @@ public slots:
 
 private:
     void setWorkerQuality(Worker* w, Quality q);
-    void updateTag(QString const& tagName, QVariant const& value, Worker* source);
-    void notifyTag(QString const& tagName, Tag const& tag);
+    void updateTag(string const& tagName, Value const& value, Worker* source);
+    void notifyTag(string const& tagName, Tag const& tag);
 
     Instance* _inst;
-    QMap<QString, Tag> _tags;
-    QMap<QString, LuaValue> _perTag; // per-tag changed-listener lists
+    std::map<string, Tag> _tags;
+    std::map<string, LuaValue> _perTag; // per-tag changed-listener lists
 };
 
 } // namespace radapter

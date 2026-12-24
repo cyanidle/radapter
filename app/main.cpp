@@ -8,6 +8,7 @@
 #include <efsw/efsw.hpp>
 #include <qctrlsignalhandler.h>
 #include "radapter/radapter.hpp"
+#include "radapter/json.hpp"
 #include "argparse/argparse.hpp"
 
 #ifdef RADAPTER_GUI
@@ -76,7 +77,7 @@ signals:
 
 struct AppConfig {
     argparse::ArgumentParser& cli;
-    QStringList& lua_args;
+    Strings& lua_args;
     Strings& exprs;
     QCtrlSignalHandler* sigs;
     Listener* listener;
@@ -160,15 +161,12 @@ public:
         }
 
         if (config->cli.is_used("schema")) {
-            QStringList only;
-            for (auto& n: config->cli.get<std::vector<std::string>>("schema")) {
-                only << QString::fromStdString(n);
-            }
-            std::cerr << QJsonDocument::fromVariant(inst->GetSchemas(only)).toJson().toStdString() << std::endl;
+            auto only = config->cli.get<std::vector<std::string>>("schema");
+            std::cerr << JsonOf(inst->GetSchemas(only), true) << std::endl;
             std::exit(0);
         }
 
-        inst->RegisterGlobal("args", config->lua_args);
+        inst->RegisterGlobal("args", radapter::Value::From(inst->_L, config->lua_args));
         // key=value CLI tokens become args.<key> before any user code runs; the
         // array part keeps the positional tokens. A bare `do` block leaves no
         // helper global behind: scripts read `args` and get_arg(), nothing else.
@@ -323,7 +321,7 @@ int main (int argc, char **argv) try {
 
     std::vector<std::string> exprs;
     std::vector<std::string> watch_dirs;
-    QStringList lua_args;
+    Strings lua_args;
     auto ver = fmt::format(
         "{}.{}{} ({}+{})",
         radapter::VerMajor,
@@ -338,7 +336,7 @@ int main (int argc, char **argv) try {
     cli.add_argument("args")
         .nargs(argparse::nargs_pattern::any)
         .action([&](std::string_view str){
-            lua_args.push_back(QString::fromUtf8(str.data(), int(str.size())));
+            lua_args.emplace_back(str);
         })
         .help("Args array to be passed to script");
     cli.add_argument("-e", "--eval")

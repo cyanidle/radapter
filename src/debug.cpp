@@ -46,7 +46,7 @@ void radapter::Instance::Impl::newThreadCreated(lua_State* T)
     if (!debuggerActive)
         return;
     self->LoadEmbeddedFile(debuggerActive == 1 ? "mobdebug" : "mobdebug.vscode", LoadEmbedNoPop);
-    lua_xmove(L, T, 1);
+    lua_xmove(self->_L, T, 1);
     lua_getfield(T, -1, "on");
     lua_pcall(T, 0, 0, 0);
     lua_pop(T, 1);

@@ -224,12 +224,12 @@ void radapter::BinaryWorker::ReceiveBinary(QByteArray& buffer)
 {
 	QVariantList msgs = d->framesParser(this, buffer, d->protoParser);
 	for (auto& m : std::as_const(msgs)) {
-		emit SendMsg(m);
+		emit SendMsg(FromQVariant(_Inst->_L, m));
 	}
 }
 
-void radapter::BinaryWorker::OnMsg(QVariant const& msg)
+void radapter::BinaryWorker::OnMsg(Value const& msg)
 {
-    auto frame = d->framesDumper(msg, d->protoDumper, d->config);
+    auto frame = d->framesDumper(ToQVariant(msg), d->protoDumper, d->config);
     SendBinary({frame.constData(), size_t(frame.size())});
 }

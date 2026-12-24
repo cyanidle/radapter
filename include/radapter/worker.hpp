@@ -18,12 +18,12 @@ class Instance;
 class Worker;
 
 
-using ExtraMethod = QVariant(*)(Worker*, QVariantList const&);
-using ExtraMethods = QMap<QString, ExtraMethod>;
+using ExtraMethod = Value(*)(Worker*, vector<Value> const&);
+using ExtraMethods = std::map<string, ExtraMethod>;
 
 struct RADAPTER_API WorkerConfig {
-    optional<QString> name;
-    optional<QString> category;
+    optional<string> name;
+    optional<string> category;
 
     bool generated_name = false;
 };
@@ -34,9 +34,9 @@ RAD_DESCRIBE(WorkerConfig) {
 }
 
 template<typename C>
-C& EnsureName(C& conf, QString def) {
-    if (!conf.name || conf.name->isEmpty()) {
-        conf.name = std::move(def);
+C& EnsureName(C& conf, string_view def) {
+    if (!conf.name || conf.name->empty()) {
+        conf.name = string(def);
         conf.generated_name = true;
     }
     return conf;
@@ -47,6 +47,7 @@ class RADAPTER_API Worker : public QObject {
 public:
     Instance* _Inst;
     WorkerImpl* _Impl;
+    string _Name;
     string _Category;
     string _LogCat;
     string _Origin; // "file:line" of the creating Lua call, or "<CPP>"
@@ -55,12 +56,12 @@ public:
     Worker(Instance* parent, const char* category);
     Worker(Instance* parent, WorkerConfig const& conf, const char* category);
 
-    QString Name() const {
-        return objectName();
+    string Name() const {
+        return _Name;
     }
 
     bool TagsEnabled() const;
-    void AdvertiseFields(QStringList const& fields);
+    void AdvertiseFields(vector<string> const& fields);
 
     void Log(LogLevel lvl, fmt::string_view fmt, fmt::format_args args);
 
@@ -83,7 +84,7 @@ public:
 
     lua_State* LuaState() const;
 
-    virtual void OnMsg(QVariant const& msg) = 0;
+    virtual void OnMsg(Value const& msg) = 0;
     virtual void Destroy();
 
     // Asynchronously shut this worker down: triggers Destroy() and completes when
@@ -92,18 +93,18 @@ public:
 
     virtual ~Worker();
 protected:
-    QVariant CurrentSender();
+    Value CurrentSender();
 signals:
     void ShutdownDone();
-    void SendMsg(QVariant const& msg);
-    void SendMsgField(QString key, QVariant const& msg);
-    void SendEvent(QVariant const& msg);
-    void SendEventField(QString key, QVariant const& data);
+    void SendMsg(Value const& msg);
+    void SendMsgField(string key, Value const& msg);
+    void SendEvent(Value const& msg);
+    void SendEventField(string key, Value const& data);
 };
 
 struct RADAPTER_API WorkerPlugin {
     virtual ~WorkerPlugin() = default;
-    virtual void Initialize(Instance* target, QVariantList args) = 0;
+    virtual void Initialize(Instance* target, vector<Value> args) = 0;
 };
 
 }
@@ -118,8 +119,8 @@ Q_DECLARE_INTERFACE(radapter::WorkerPlugin, RadapterWorkerPlugin_iid)
         Q_PLUGIN_METADATA(IID iid) \
         Q_INTERFACES(radapter::WorkerPlugin)  \
     public:  \
-        void Initialize(radapter::Instance* radapter, [[maybe_unused]] QVariantList args) override;\
+        void Initialize(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> args) override;\
     }; \
-void plugin##_RadPluginImpl::Initialize(radapter::Instance* radapter, QVariantList args)
+void plugin##_RadPluginImpl::Initialize(radapter::Instance* radapter, std::vector<radapter::Value> args)
 
 #endif //RADAPTER_WORKER_H

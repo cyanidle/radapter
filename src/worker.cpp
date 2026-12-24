@@ -4,26 +4,29 @@
 #include "instance_impl.hpp"
 #include "glua/glua.hpp"
 #include "worker_impl.hpp"
-#include "lazy.hpp"
 #include "tags.hpp"
 
 namespace radapter
 {
 
-static QString sanitizeName(QString const& s) {
-    QString out;
-    for (auto c : s) {
-        if (c.isLetterOrNumber() || c == '_' || c == '.') out += c;
-        else if (!out.isEmpty() && out.back() != '_') out += '_';
-    }
-    while (out.endsWith('_')) out.chop(1);
-    return out.isEmpty() ? QStringLiteral("worker") : out;
+static bool isNameChar(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.';
 }
 
-static bool isValidWorkerName(QString const& name) {
-    if (name.isEmpty()) return false;
+static string sanitizeName(string const& s) {
+    string out;
+    for (auto c : s) {
+        if (isNameChar(c)) out += c;
+        else if (!out.empty() && out.back() != '_') out += '_';
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out.empty() ? string("worker") : out;
+}
+
+static bool isValidWorkerName(string const& name) {
+    if (name.empty()) return false;
     for (auto c : name) {
-        if (!c.isLetterOrNumber() && c != '.' && c != '_') return false;
+        if (!isNameChar(c)) return false;
     }
     return true;
 }
@@ -46,24 +49,28 @@ Worker::Worker(Instance *parent, const char *category) :
 
 Worker::Worker(Instance *parent, WorkerConfig const& conf, const char *category) :
     QObject(parent),
-    _Category(conf.category && !conf.category->isEmpty() ? conf.category->toStdString() : category)
+    _Category(conf.category && !conf.category->empty() ? *conf.category : category)
 {
     _Inst = parent;
-    connect(this, &Worker::SendEventField, [this](const QString& key, const QVariant& data){
-        emit SendEvent(QVariantMap{{key, data}});
+    auto* L = parent->_L;
+    connect(this, &Worker::SendEventField, [this, L](string key, Value const& data){
+        auto msg = Value::Map(L);
+        msg.Set(key, data);
+        emit SendEvent(msg);
     });
-    connect(this, &Worker::SendMsgField, [this](const QString& key, const QVariant& data){
-        emit SendMsg(QVariantMap{{key, data}});
+    connect(this, &Worker::SendMsgField, [this, L](string key, Value const& data){
+        auto msg = Value::Map(L);
+        msg.Set(key, data);
+        emit SendMsg(msg);
     });
-    // TODO: handle SendMsg/Event before LuaPush
 
-    auto taken = [parent](QString const& n) {
-        return parent->findChild<Worker*>(n, Qt::FindDirectChildrenOnly) != nullptr;
+    auto taken = [parent](string const& n) {
+        return parent->findChild<Worker*>(QString::fromStdString(n), Qt::FindDirectChildrenOnly) != nullptr;
     };
-    QString name = conf.name.value_or(QString{});
+    string name = conf.name.value_or(string{});
     bool autoNamed = conf.generated_name;
-    if (name.isEmpty()) {
-        name = QString::fromStdString(_Category);
+    if (name.empty()) {
+        name = _Category;
         autoNamed = true;
     }
     if (autoNamed) {
@@ -75,27 +82,27 @@ Worker::Worker(Instance *parent, WorkerConfig const& conf, const char *category)
         if (!autoNamed) {
             Raise("Worker name '{}' is already taken", name);
         }
-        QString candidate;
+        string candidate;
         int n = 2;
         do {
-            candidate = name + "." + QString::number(n++);
+            candidate = name + "." + std::to_string(n++);
         } while (taken(candidate));
         name = candidate;
     }
-    setObjectName(name);
-    auto stdName = name.toStdString();
-    _LogCat = stdName == _Category ? _Category : _Category + "/" + stdName;
+    _Name = name;
+    setObjectName(QString::fromStdString(name));
+    _LogCat = _Name == _Category ? _Category : _Category + "/" + _Name;
     auto& catLen = parent->_GetPrivate()->logCatLen;
     if (_LogCat.size() > catLen) catLen = unsigned(_LogCat.size());
     auto* caller = parent->_GetPrivate()->currentCaller;
-    _Origin = luaOrigin(caller ? caller : parent->LuaState());
+    _Origin = luaOrigin(caller ? caller : parent->_L);
 }
 
 bool Worker::TagsEnabled() const {
     return _Inst->_GetPrivate()->tagRegistry != nullptr;
 }
 
-void Worker::AdvertiseFields(QStringList const& fields) {
+void Worker::AdvertiseFields(vector<string> const& fields) {
     if (auto* reg = _Inst->_GetPrivate()->tagRegistry.get()) {
         reg->Advertise(this, fields);
     }
@@ -108,12 +115,12 @@ void Worker::Log(LogLevel lvl, fmt::string_view fmt, fmt::format_args args)
 
 lua_State *Worker::LuaState() const
 {
-    return _Inst->LuaState();
+    return _Inst->_L;
 }
 
-QVariant Worker::CurrentSender()
+Value Worker::CurrentSender()
 {
-    return _Impl ? _Impl->currentSender : QVariant{};
+    return _Impl ? _Impl->currentSender : Value{};
 }
 
 void Worker::Destroy() {
@@ -177,8 +184,8 @@ static int worker_shutdown(lua_State* L) {
     if (!w) {
         Raise("worker not usable");
     }
-    auto fut = w->shutdown().ThenSync([]() -> QVariant { return QVariant{}; });
-    glua::Push(L, MakeLuaPromise(w, fut));
+    auto fut = w->shutdown().ThenSync([]() -> Value { return {}; });
+    PushValue(L, MakeLuaPromise(w, fut));
     return 1;
 }
 
@@ -193,8 +200,8 @@ static int worker_call(lua_State* L) {
     defer revert([&]{
         ud->currentSender = was;
     });
-    ud->currentSender = builtin::help::toQVar(L, 3);
-    w->OnMsg(builtin::help::toQVar(L, 2));
+    ud->currentSender = Value(L, 3);
+    w->OnMsg(Value(L, 2));
     return 1;
 }
 
@@ -206,7 +213,7 @@ static int call_extra(lua_State* L) {
         Raise("worker not usable");
     }
     auto* method = reinterpret_cast<ExtraMethod>(lua_touserdata(L, lua_upvalueindex(2)));
-    glua::Push(L, method(w, builtin::help::toArgs(L, 2)));
+    PushValue(L, method(w, builtin::help::toArgs(L, 2)));
     return 1;
 }
 
@@ -239,7 +246,7 @@ static int worker_index(lua_State* L) {
     if (key == events) {
         glua::Push(L, radWorkerEvents{LuaUserData(L, 1)});
     } else if (key == name) {
-        auto n = checkWorker(L)->objectName().toStdString();
+        auto n = checkWorker(L)->Name();
         lua_pushlstring(L, n.data(), n.size());
     } else if (key == origin) {
         auto& o = checkWorker(L)->_Origin;
@@ -250,16 +257,8 @@ static int worker_index(lua_State* L) {
     return 1;
 }
 
-static QVariant lazyMessage(QVariant const& msg) {
-    auto type = msg.metaType().id();
-    if (type == QMetaType::QVariantMap || type == QMetaType::QVariantList) {
-        return QVariant::fromValue(LazyNode{msg});
-    }
-    return msg;
-}
-
-static void worker_notify(WorkerImpl* impl, QVariant const& msg, int workerSelfRef, bool is_event) {
-    if (!msg.isValid()) return;
+static void worker_notify(WorkerImpl* impl, Value const& msg, int workerSelfRef, bool is_event) {
+    if (!msg.IsValid()) return;
     auto* w = impl->self.data();
     if (!w) {
         if (!std::exchange(impl->dropLogged, true)) {
@@ -274,8 +273,8 @@ static void worker_notify(WorkerImpl* impl, QVariant const& msg, int workerSelfR
     auto listeners = is_event ? impl->evListeners : impl->listeners;
     LuaValue workerObj(listeners._L, RegistryRef, workerSelfRef);
     try {
-        LuaFunction::Global(w->_Inst->LuaState(), "call_all")
-            .CallOnFiber({QVariant::fromValue(listeners), lazyMessage(msg), QVariant::fromValue(workerObj)},
+        LuaFunction::Global(w->_Inst->_L, "call_all")
+            .CallOnFiber({listeners, msg, workerObj},
                 [w = QPointer(w)](std::string_view err) {
                     if (w)
                         w->Error("Could not notify listeners: {}", err);
@@ -294,8 +293,8 @@ static int worker_tostring(lua_State* L) {
     auto* w = impl ? impl->self.data() : nullptr;
     if (!w) {
         lua_pushfstring(L, "%s(destroyed)", cls);
-    } else if (auto name = w->objectName(); !name.isEmpty()) {
-        lua_pushfstring(L, "%s(%p, \"%s\")", cls, (void*)w, name.toUtf8().constData());
+    } else if (auto name = w->Name(); !name.empty()) {
+        lua_pushfstring(L, "%s(%p, \"%s\")", cls, (void*)w, name.c_str());
     } else {
         lua_pushfstring(L, "%s(%p)", cls, (void*)w);
     }
@@ -309,7 +308,7 @@ static void push_worker(lua_State* L, Instance* inst, const char* clsname, Worke
 
     auto* ud = lua_udata(L, sizeof(WorkerImpl));
     // L may be a (collectable) coroutine: keep the main state for later use
-    auto* mainL = inst->LuaState();
+    auto* mainL = inst->_L;
     auto* impl = new (ud) WorkerImpl{mainL};
 
     impl->self = w;
@@ -327,10 +326,10 @@ static void push_worker(lua_State* L, Instance* inst, const char* clsname, Worke
     lua_createtable(L, 0, 0); //evSubs
     impl->evListeners = LuaValue(L, ConsumeTop);
 
-    impl->conns[0] = QObject::connect(w, &Worker::SendEvent, w, [=](QVariant const& msg){
+    impl->conns[0] = QObject::connect(w, &Worker::SendEvent, w, [=](Value const& msg){
         worker_notify(impl, msg, workerSelfRef, true);
     });
-    impl->conns[1] = QObject::connect(w, &Worker::SendMsg, w, [=](QVariant const& msg){
+    impl->conns[1] = QObject::connect(w, &Worker::SendMsg, w, [=](Value const& msg){
         worker_notify(impl, msg, workerSelfRef, false);
     });
 
@@ -361,10 +360,8 @@ static void push_worker(lua_State* L, Instance* inst, const char* clsname, Worke
         lua_setfield(L, -3, "__call");
         lua_setfield(L, -2, "call");
 
-        for (auto it = methods.begin(); it != methods.end(); ++it) {
-            auto name = it.key().toStdString();
-            auto method = it.value();
-            glua::Push(L, it.key().toStdString());
+        for (auto const& [name, method] : methods) {
+            lua_pushlstring(L, name.data(), name.size());
             static_assert(sizeof(void*) >= sizeof(method));
             lua_pushvalue(L, clsIdx);
             lua_pushlightuserdata(L, reinterpret_cast<void*>(method));
@@ -400,7 +397,7 @@ static int workerFactory(lua_State* L) {
 
 void Instance::RegisterWorker(const char* name, Factory factory, ExtraMethods const& extra)
 {
-    auto L = d->L;
+    auto L = _L;
     glua::Push(L, FactoryContext{name, factory, extra});
     lua_pushcclosure(L, builtin::protect<workerFactory>, 1);
     lua_setglobal(L, name);

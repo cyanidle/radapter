@@ -1,0 +1,63 @@
+#ifndef RADAPTER_QT_BRIDGE_HPP
+#define RADAPTER_QT_BRIDGE_HPP
+
+#include "radapter/radapter.hpp"
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+
+namespace radapter {
+
+inline void Parse(QString& out, Value const& conf, TraceFrame const& frame = {}) {
+    if (!conf.IsString()) {
+        Raise("{}: Could not convert to 'string' from '{}'", frame, TypeNameOf(conf));
+    }
+    auto s = conf.get<string_view>();
+    out = QString::fromUtf8(s.data(), int(s.size()));
+}
+
+inline void Parse(QVariant& out, Value const& conf, TraceFrame const&) {
+    out = ToQVariant(conf);
+}
+
+inline void Parse(QVariantList& out, Value const& conf, TraceFrame const&) {
+    out = ToQVariant(conf).toList();
+}
+
+inline void Parse(QVariantMap& out, Value const& conf, TraceFrame const&) {
+    out = ToQVariant(conf).toMap();
+}
+
+inline void Dump(const QString& in, Value& out) {
+    auto u8 = in.toUtf8();
+    out = Value::From(out.Lua(), string_view(u8.data(), size_t(u8.size())));
+}
+
+inline void Dump(const QStringList& in, Value& out) {
+    auto L = out.Lua();
+    out = Value::List(L);
+    for (auto const& s: in) {
+        auto u8 = s.toUtf8();
+        out.Append(Value::From(L, string_view(u8.data(), size_t(u8.size()))));
+    }
+}
+
+inline void Dump(const QVariant& in, Value& out) {
+    out = FromQVariant(out.Lua(), in);
+}
+
+inline void Dump(const QVariantList& in, Value& out) {
+    out = FromQVariant(out.Lua(), in);
+}
+
+inline void Dump(const QVariantMap& in, Value& out) {
+    out = FromQVariant(out.Lua(), in);
+}
+
+inline void PopulateSchema(QString&, Value& schema) {
+    schema = Value::From(schema.Lua(), string_view("string"));
+}
+
+}
+
+#endif //RADAPTER_QT_BRIDGE_HPP

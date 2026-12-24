@@ -48,7 +48,7 @@ class StdioWorker final : public BinaryWorker
 #else
             if (timer) timer->stop();
 #endif
-            emit SendEventField("closed", true);
+            emit SendEventField("closed", Value::From(_Inst->_L, true));
         } else if (n < 0) {
             Warn("stdin read error: {}", strerror(errno));
 #ifdef Q_OS_UNIX
@@ -59,7 +59,7 @@ class StdioWorker final : public BinaryWorker
 
 public:
     StdioWorker(BinaryConfig conf, Instance* inst) :
-        BinaryWorker(EnsureName(conf, QStringLiteral("radapter.stdio")), inst, "stdio")
+        BinaryWorker(EnsureName(conf, string_view("radapter.stdio")), inst, "stdio")
     {
 #ifdef Q_OS_WIN
         _setmode(_fileno(stdin), _O_BINARY);

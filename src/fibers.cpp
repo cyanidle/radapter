@@ -303,7 +303,7 @@ const char AwaitBoxMt[] = "radapter.awaitbox";
 
 struct AwaitRes
 {
-    QVariant res, err;
+    Value res, err;
 };
 
 struct AwaitBox
@@ -314,7 +314,7 @@ struct AwaitBox
 static int awaitSettleTrampoline(lua_State* L)
 {
     auto& prom = static_cast<AwaitBox*>(lua_touserdata(L, lua_upvalueindex(1)))->prom;
-    prom(AwaitRes{builtin::help::toQVar(L, 1), builtin::help::toQVar(L, 2)});
+    prom(AwaitRes{Value(L, 1), Value(L, 2)});
     return 0;
 }
 
@@ -347,47 +347,9 @@ int builtin::api::AwaitNative(lua_State* L)
     }
     if (shutdown)
         return luaL_error(L, "Forced shutdown");
-    glua::Push(L, out.res);
-    glua::Push(L, out.err);
+    PushValue(L, out.res);
+    PushValue(L, out.err);
     return 2;
-}
-
-static QVariant makeLuaPromise(lua_State* L, QPointer<Worker> worker, std::string cbCtx, Future<QVariant>& future)
-{
-    fut::MultiFuture<QVariant> multi{std::move(future)};
-    lua_getfield(L, LUA_REGISTRYINDEX, "radapter_promise_mt");
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        Raise("promise metatable is not registered (async.lua missing?)");
-    }
-    lua_createtable(L, 0, 1);
-    QVariant subscribe = MakeFunction(
-        [multi = std::move(multi), worker = std::move(worker), cbCtx = std::move(cbCtx)](
-            Instance*, QVariantList const& args) mutable -> QVariant {
-            auto cb = args.value(0).value<LuaFunction>();
-            if (!cb) {
-                Raise("promise: expected a callback function");
-            }
-            auto fut = multi.GetFuture();
-            ResolveLuaCallback(worker.data(), fut, cb, cbCtx);
-            return {};
-        });
-    glua::Push(L, subscribe);
-    lua_setfield(L, -2, "_subscribe");
-    lua_pushvalue(L, -2);
-    lua_setmetatable(L, -2);
-    lua_remove(L, -2);
-    return QVariant::fromValue(LuaValue(L, ConsumeTop));
-}
-
-QVariant radapter::MakeLuaPromise(Worker* worker, Future<QVariant>& future)
-{
-    return makeLuaPromise(worker->LuaState(), QPointer(worker), {}, future);
-}
-
-QVariant radapter::MakeLuaPromise(Instance* instance, Future<QVariant>& future)
-{
-    return makeLuaPromise(instance->LuaState(), QPointer<Worker>{}, "spawn callback", future);
 }
 
 char const *radapter::ForcedShutdown::what() const noexcept {

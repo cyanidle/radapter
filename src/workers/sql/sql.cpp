@@ -13,10 +13,10 @@
 namespace radapter::sql {
 
 struct SqlConfig : WorkerConfig {
-    QString type;
-    QString db;
-    optional<QString> user;
-    optional<QString> pass;
+    string type;
+    string db;
+    optional<string> user;
+    optional<string> pass;
     optional<uint16_t> port;
 };
 
@@ -46,7 +46,7 @@ public:
         thread->wait();
     }
     SqlWorker(SqlConfig conf, Instance* inst) :
-        Worker(inst, EnsureName(conf, QString("%1:%2").arg(conf.type, conf.db)), "sql")
+        Worker(inst, EnsureName(conf, fmt::format("{}:{}", conf.type, conf.db)), "sql")
     {
         config = std::move(conf);
         thread = new QThread(this);
@@ -54,16 +54,16 @@ public:
         QSemaphore sema;
         connect(thread, &QThread::started, [&]{
             try {
-                db = QSqlDatabase::addDatabase(config.type);
-                db.setDatabaseName(config.db);
+                db = QSqlDatabase::addDatabase(QString::fromStdString(config.type));
+                db.setDatabaseName(QString::fromStdString(config.db));
                 if (config.port) {
                     db.setPort(*config.port);
                 }
                 if (config.user) {
-                    db.setUserName(*config.user);
+                    db.setUserName(QString::fromStdString(*config.user));
                 }
                 if (config.pass) {
-                    db.setPassword(*config.pass);
+                    db.setPassword(QString::fromStdString(*config.pass));
                 }
                 if (!db.open()) {
                     auto err = db.lastError();
@@ -121,18 +121,25 @@ public:
     // 1a: Exec(cmd) -> async thunk with (ok, err)
     // 2: Exec(cmd, params, function (ok, err) ... end) -> nil
     // 2a: Exec(cmd, params) -> async thunk with (ok, err)
-    QVariant Exec(QVariantList const& args) {
+    Value Exec(vector<Value> const& args) {
         auto argc = args.size();
         if (argc == 0) {
             Raise("Expected at least 2 arguments");
         }
-        QString raw = args.value(0).toString();
-        QVariant secondArg = args.value(1);
+        QString raw = QString::fromStdString(args[0].get<string>());
         QVariantList binds;
         LuaFunction cb;
-        if (!(cb = secondArg.value<LuaFunction>())) {
-            binds = secondArg.toList();
-            cb = args.value(2).value<LuaFunction>();
+        if (argc >= 2 && args[1].IsFunction()) {
+            cb = LuaFunction(args[1]);
+        } else {
+            if (argc >= 2 && args[1].IsList()) {
+                for (auto& item: args[1].Items()) {
+                    binds.push_back(ToQVariant(item));
+                }
+            }
+            if (argc >= 3 && args[2].IsFunction()) {
+                cb = LuaFunction(args[2]);
+            }
         }
         SharedPromise<QVariant> promise;
         Future<QVariant> future = promise.GetFuture();
@@ -148,7 +155,7 @@ public:
         }
     }
 
-    void OnMsg(QVariant const&) override {
+    void OnMsg(Value const&) override {
         // TODO: add way to describe schema and append msgs to archive
     }
 };

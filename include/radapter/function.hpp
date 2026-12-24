@@ -21,6 +21,7 @@ namespace radapter
 
 struct RADAPTER_API LuaFunction : LuaValue {
     using LuaValue::LuaValue;
+    explicit LuaFunction(Value const& v) : LuaValue(v) {}
 
     /// The global `name` as a callable, for the Lua-side helpers (`call_all`, ...)
     static LuaFunction Global(lua_State* L, char const* name);
@@ -28,20 +29,18 @@ struct RADAPTER_API LuaFunction : LuaValue {
     /// Calls on a fiber of the instance, reporting a lua error as its traceback through
     /// `onError`, which runs on that fiber - so it may raise before a synchronous entry
     /// returns. Nothing runs while the fiber is being torn down.
-    void CallOnFiber(QVariantList args, fut::MoveFunc<void(std::string_view err)> onError) const;
+    void CallOnFiber(vector<Value> args, fut::MoveFunc<void(std::string_view)> onError) const;
 
-    void CallNoWait(const QVariantList &args, std::string ctx) const;
-    fut::Future<QVariant> Call(QVariantList args) const;
+    void CallNoWait(vector<Value> args, std::string ctx) const;
+    fut::Future<Value> Call(vector<Value> args) const;
 };
 
-using ExtraFunction = fut::MoveFunc<QVariant(Instance*, QVariantList const&)>;
+using ExtraFunction = fut::MoveFunc<Value(Instance*, vector<Value> const&)>;
 using ExtraFunctionPtr = std::shared_ptr<ExtraFunction>;
 
 }
 
 Q_DECLARE_METATYPE(radapter::LuaFunction)
 Q_DECLARE_TYPEINFO(radapter::LuaFunction, Q_RELOCATABLE_TYPE);
-Q_DECLARE_METATYPE(radapter::ExtraFunctionPtr)
-Q_DECLARE_TYPEINFO(radapter::ExtraFunctionPtr, Q_RELOCATABLE_TYPE);
 
 #endif //RADAPTER_LUA_FUNC_HPP

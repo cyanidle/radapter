@@ -1,5 +1,6 @@
 ﻿#include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
+#include "radapter/qt_bridge.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include <QMetaObject>
 #include <QCoreApplication>
@@ -266,7 +267,7 @@ public:
                         QMetaObject::invokeMethod(this, [this, topic, var = std::move(var), h]{
                             if (h)
                                 h->CallNoWait({var}, "ros");
-                            emit SendMsgField(topic, var);
+                            emit SendMsgField(topic.toStdString(), FromQVariant(_Inst->_L, var));
                         }, Qt::QueuedConnection);
                     } catch (std::exception& e) {
                         std::string msg = e.what();
@@ -294,14 +295,14 @@ public:
             std::bind(&NodeWorker::pollFutures, this)
         );
         if (TagsEnabled()) {
-            QStringList fields;
+            vector<string> fields;
             for (auto& [topic, sub]: m_config.subs.value)
-                fields << QString::fromStdString(topic);
+                fields.push_back(topic);
             AdvertiseFields(fields);
         }
     }
-    void OnMsg(QVariant const& msg) override {
-        auto map = msg.toMap();
+    void OnMsg(Value const& raw) override {
+        auto map = ToQVariant(raw).toMap();
         for (auto it = map.constKeyValueBegin(); it != map.constKeyValueEnd(); ++it) {
             const auto& [k, v] = *it;
             auto p = m_pubs.find(k);
@@ -345,7 +346,7 @@ public:
             it = m_pending.erase(it);
         }
     }
-    QVariant Request(QString clientName, QVariant data, std::optional<LuaFunction> cb)
+    Value Request(QString clientName, QVariant data, std::optional<LuaFunction> cb)
     {
         fut::Promise<QVariant> prom;
         fut::Future<QVariant> future = prom.GetFuture();
@@ -385,7 +386,10 @@ RADAPTER_PLUGIN(Ros2, "radapter.plugins.Test") {
     radapter->RegisterSchema<Config>("ROS2");
 
     ros2::PluginSettings settings;
-    Parse(settings, args.value(0).value<QVariantMap>());
+    {
+        auto conf = args.empty() || args[0].IsNil() ? Value::Map(radapter->_L) : args[0];
+        Parse(settings, conf);
+    }
 
     rclcpp::InitOptions init_options;
     init_options.shutdown_on_signal = false;

@@ -1,6 +1,5 @@
--- Regression: projects/scada's binary-STDIO runner receives its config as a lazy
--- message view, and the config tree is consumed by table-only code (build(),
--- resolver()). The runner must materialize it and build the received config.
+-- Regression: projects/scada's binary-STDIO runner receives its config as a
+-- message table, and the config tree is consumed by build()/resolver().
 
 local os = require "os"
 

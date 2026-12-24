@@ -29,13 +29,13 @@ RAD_DESCRIBE(HttpResponseFormat) {
 }
 
 struct HttpConfig : WorkerConfig {
-    WithDefault<QString> base_url = "";
-    WithDefault<QString> user_agent = "radapter";
+    WithDefault<string> base_url = "";
+    WithDefault<string> user_agent = "radapter";
     WithDefault<bool> follow_redirects = true;
     WithDefault<unsigned> timeout_ms = 30000u;
     WithDefault<HttpResponseFormat> response_format = text;
-    WithDefault<QString> cert_file = "";
-    WithDefault<QString> key_file = "";
+    WithDefault<string> cert_file = "";
+    WithDefault<string> key_file = "";
 };
 
 RAD_DESCRIBE(HttpConfig) {
@@ -123,21 +123,23 @@ class Http : public Worker {
     optional<QSslConfiguration> ssl;
 public:
     Http(HttpConfig conf, Instance* inst) :
-        Worker(inst, EnsureName(conf, conf.base_url.value.isEmpty() ? "http" : conf.base_url), "http")
+        Worker(inst, EnsureName(conf, conf.base_url.value.empty()
+                                     ? string_view("http") : string_view(conf.base_url.value)), "http")
     {
         config = std::move(conf);
         manager = new QNetworkAccessManager(this);
         if (config.cert_file.value.size() || config.key_file.value.size()) {
-            ssl = CreateSslConfiguration(config.cert_file, config.key_file);
+            ssl = CreateSslConfiguration(QString::fromStdString(config.cert_file.value),
+                                         QString::fromStdString(config.key_file.value));
         }
     }
 
     // Resolve a request URL against the configured base_url.
     QUrl resolveUrl(QString const& url) const {
-        if (config.base_url.value.isEmpty()) {
+        if (config.base_url.value.empty()) {
             return QUrl(url);
         }
-        return QUrl(config.base_url.value).resolved(QUrl(url));
+        return QUrl(QString::fromStdString(config.base_url.value)).resolved(QUrl(url));
     }
 
     // method: verb; url: target (resolved against base_url); body: optional payload;
@@ -155,7 +157,7 @@ public:
         }
 
         QNetworkRequest req(target);
-        req.setHeader(QNetworkRequest::UserAgentHeader, config.user_agent.value);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromStdString(config.user_agent.value));
         if (ssl) {
             req.setSslConfiguration(*ssl);
         }
@@ -176,7 +178,7 @@ public:
 
         auto format = config.response_format.value;
         if (auto f = opts.value("format"); f.isValid()) {
-            Parse(format, f);
+            Parse(format, FromQVariant(_Inst->_L, f));
         }
 
         // HEAD has no body by definition: QNAM only knows that when the request
@@ -226,9 +228,9 @@ public:
     }
 
     // url is posted to base_url (or used as-is) as the request body via the configured method.
-    void OnMsg(QVariant const& msg) override {
-        if (!msg.isValid()) return;
-        request("POST", {}, msg, {})
+    void OnMsg(Value const& msg) override {
+        if (!msg.IsValid()) return;
+        request("POST", {}, ToQVariant(msg), {})
             .CatchSync([this, ref = QPointer(this)](std::exception& e){
                 if (!ref) return;
                 Error("request failed: {}", e.what());
@@ -237,22 +239,28 @@ public:
 
     // Parse the (body?, opts?, callback?) tail shared by all verb methods.
     // For verbs without a body, pass hasBody=false.
-    QVariant invoke(QString const& method, QVariantList const& args, bool hasBody) {
-        QString url = args.value(0).toString();
+    Value invoke(string_view method, vector<Value> const& args, bool hasBody) {
+        if (args.empty()) {
+            Raise("Http {}: url expected", method);
+        }
+        QString url = QString::fromStdString(args[0].get<string>());
         QVariant body;
         QVariantMap opts;
         LuaFunction cb;
-        int idx = 1;
-        if (hasBody && idx < args.size() && !args.at(idx).canConvert<LuaFunction>()) {
-            body = args.at(idx++);
+        size_t idx = 1;
+        if (hasBody && idx < args.size() && !args[idx].IsFunction()) {
+            body = ToQVariant(args[idx++]);
         }
-        if (idx < args.size() && args.at(idx).metaType().id() == QMetaType::QVariantMap) {
-            opts = args.at(idx++).toMap();
+        if (idx < args.size() && args[idx].IsMap()) {
+            opts = ToQVariant(args[idx++]).toMap();
         }
         if (idx < args.size()) {
-            cb = args.at(idx).value<LuaFunction>();
+            if (!args[idx].IsFunction()) {
+                Raise("Http {}: callback must be a function", method);
+            }
+            cb = LuaFunction(args[idx]);
         }
-        auto fut = request(method, url, body, opts);
+        auto fut = request(QString::fromStdString(string(method)), url, body, opts);
         if (cb) {
             ResolveLuaCallback(this, fut, cb);
             return {};
@@ -260,13 +268,13 @@ public:
         return MakeLuaPromise(this, fut);
     }
 
-    QVariant Get(QVariantList args)     { return invoke("GET", args, false); }
-    QVariant Post(QVariantList args)    { return invoke("POST", args, true); }
-    QVariant Put(QVariantList args)     { return invoke("PUT", args, true); }
-    QVariant Patch(QVariantList args)   { return invoke("PATCH", args, true); }
-    QVariant Delete(QVariantList args)  { return invoke("DELETE", args, false); }
-    QVariant Head(QVariantList args)    { return invoke("HEAD", args, false); }
-    QVariant Options(QVariantList args) { return invoke("OPTIONS", args, false); }
+    Value Get(vector<Value> const& args)     { return invoke("GET", args, false); }
+    Value Post(vector<Value> const& args)    { return invoke("POST", args, true); }
+    Value Put(vector<Value> const& args)     { return invoke("PUT", args, true); }
+    Value Patch(vector<Value> const& args)   { return invoke("PATCH", args, true); }
+    Value Delete(vector<Value> const& args)  { return invoke("DELETE", args, false); }
+    Value Head(vector<Value> const& args)    { return invoke("HEAD", args, false); }
+    Value Options(vector<Value> const& args) { return invoke("OPTIONS", args, false); }
 };
 
 }

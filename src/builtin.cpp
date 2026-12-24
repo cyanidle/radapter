@@ -1,17 +1,14 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
+#include "radapter/json.hpp"
 #include "worker_impl.hpp"
 #include "instance_impl.hpp"
 #include "utils.hpp"
 #include <fmt/args.h>
 #include <QTimer>
-#include <QJsonValue>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QTemporaryFile>
 #include "QPointer"
 #include "builtin.hpp"
-#include "lazy.hpp"
 #include "glua/glua.hpp"
 #include <QMetaObject>
 #include <QPluginLoader>
@@ -63,33 +60,6 @@ static Bytes const& checkBytes(lua_State* L, int idx) {
         return *b;
     }
     Raise("arg #{} is not bytes, but a {}", idx, luaL_typename(L, idx));
-}
-
-static string bytesRepr(QByteArray const& b) {
-    return BytesRepr(b.constData(), size_t(b.size()));
-}
-
-QVariant builtin::help::reprBinaries(QVariant v) {
-    switch (v.metaType().id()) {
-    case QMetaType::QByteArray:
-        return QString::fromStdString(bytesRepr(v.toByteArray()));
-    case QMetaType::QVariantMap: {
-        auto m = v.toMap();
-        for (auto it = m.begin(); it != m.end(); ++it) {
-            *it = reprBinaries(std::move(*it));
-        }
-        return m;
-    }
-    case QMetaType::QVariantList: {
-        auto l = v.toList();
-        for (auto& item: l) {
-            item = reprBinaries(std::move(item));
-        }
-        return l;
-    }
-    default:
-        return v;
-    }
 }
 
 void builtin::help::pushBytes(lua_State* L, Bytes const& bytes) {
@@ -193,11 +163,7 @@ int builtin::api::Format(lua_State* L) {
                 break;
             }
             case LUA_TTABLE: {
-                lua_pushvalue(L, i);
-                auto var = builtin::help::toQVar(L);
-                auto j = QJsonDocument::fromVariant(help::reprBinaries(std::move(var)));
-                lua_pop(L, 1);
-                args.push_back(j.toJson().toStdString());
+                args.push_back(JsonOf(Value(L, i)));
                 break;
             }
             case LUA_TFUNCTION: {
@@ -248,9 +214,6 @@ void builtin::help::PushPathPart(lua_State* L, string_view part) {
 
 // get(table, "deep:nested:key", sep = ':') -> nil/value
 int builtin::api::Get(lua_State* L) {
-    if (lazy::IsLazy(L, 1)) {
-        return lazy::GetPath(L);
-    }
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_checktype(L, 2, LUA_TSTRING);
     auto sep = builtin::help::Sep(L, 3, 3, "get");
@@ -282,9 +245,6 @@ int builtin::api::Get(lua_State* L) {
 
 // get(table, "deep:nested:key", val, sep = ':') -> table
 int builtin::api::Set(lua_State* L) {
-    if (lazy::IsLazy(L, 1)) {
-        lazy::MaterializeInPlace(L, 1);
-    }
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_checktype(L, 2, LUA_TSTRING);
     luaL_checkany(L, 3);
@@ -389,30 +349,21 @@ string_view builtin::help::toSV(lua_State* L, int idx) noexcept {
 int builtin::api::json_decode(lua_State* L) {
     size_t len;
     auto* str = luaL_checklstring(L, 1, &len);
-    auto bytes = QByteArray::fromRawData(str, int(len));
-    QJsonParseError err;
-    auto val = QJsonDocument::fromJson(bytes, &err);
-    if (err.error) {
-        Raise("Error parsing json: {}", err.errorString());
-    }
-    glua::Push(L, val.toVariant());
+    PushValue(L, ParseJson(L, string_view(str, len)));
     return 1;
 }
 
 int builtin::api::json_encode(lua_State* L) {
-    auto variant = help::toQVar(L, 1);
-    auto format = QJsonDocument::Compact;
+    bool pretty = false;
     if (lua_istable(L, 2)) {
         lua_getfield(L, 2, "pretty");
-        if (lua_toboolean(L, -1)) {
-            format = QJsonDocument::Indented;
-        }
+        pretty = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
     } else if (!lua_isnoneornil(L, 2)) {
         Raise("json_encode: opts (arg #2) must be a table");
     }
-    auto enc = QJsonDocument::fromVariant(variant).toJson(format);
-    lua_pushlstring(L, enc.data(), size_t(enc.size()));
+    auto enc = JsonOf(Value(L, 1), pretty);
+    lua_pushlstring(L, enc.data(), enc.size());
     return 1;
 }
 
@@ -474,15 +425,36 @@ inline void iterateTable(lua_State* L, Fn&& f) {
     }
 }
 
-QVariantList builtin::help::toArgs(lua_State* L, int start = 1) {
-    QVariantList args;
+vector<Value> builtin::help::toArgs(lua_State* L, int start = 1) {
+    vector<Value> args;
     auto top = lua_gettop(L);
+    args.reserve(size_t(std::max(0, top - start + 1)));
     for (auto i = start; i <= top; ++i) {
-        lua_pushvalue(L, i);
-        args.push_back(toQVar(L));
-        lua_pop(L, 1);
+        args.emplace_back(L, i);
     }
     return args;
+}
+
+QVariant radapter::ToQVariant(Value const& v) {
+    if (!v.IsValid()) {
+        return {};
+    }
+    auto* L = v.Lua();
+    if (!lua_checkstack(L, 1)) {
+        Raise("ToQVariant: no Lua stack space");
+    }
+    v.Push(L);
+    auto res = builtin::help::toQVar(L, -1);
+    lua_pop(L, 1);
+    return res;
+}
+
+Value radapter::FromQVariant(lua_State* L, QVariant const& v) {
+    if (!lua_checkstack(L, 2)) {
+        Raise("FromQVariant: no Lua stack space");
+    }
+    glua::Push(L, v);
+    return Value(L, ConsumeTop);
 }
 
 static void pushQStr(lua_State* L, QString const& str) {
@@ -519,6 +491,41 @@ static void pushQObj(lua_State* L, QObject* q) {
     lua_pop(L, 1);
 }
 
+Value builtin::help::FromQObject(lua_State* L, QObject* o) {
+    if (!o) {
+        return Value::From(L, nullptr);
+    }
+    pushQObj(L, o);
+    return Value(L, ConsumeTop);
+}
+
+QObject* builtin::help::ToQObject(Value const& v) {
+    if (!v.IsValid() || v.IsNil()) {
+        return nullptr;
+    }
+    auto* L = v.Lua();
+    if (!lua_checkstack(L, 3)) {
+        Raise("ToQObject: no Lua stack space");
+    }
+    v.Push(L);
+    auto idx = lua_gettop(L);
+    QObject* res = nullptr;
+    auto isWorker = lua_getmetatable(L, idx);
+    if (isWorker) {
+        lua_getfield(L, -1, "__marker");
+        isWorker = lua_type(L, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(L, -1) == &workers::Marker;
+        lua_pop(L, 2);
+    }
+    if (isWorker) {
+        auto* impl = static_cast<WorkerImpl*>(lua_touserdata(L, idx));
+        res = impl->self.data();
+    } else if (auto qptr = glua::TestUData<QObjPtr>(L, idx)) {
+        res = qptr->data();
+    }
+    lua_pop(L, 1);
+    return res;
+}
+
 
 struct ExtraHelper {
     ExtraFunctionPtr func;
@@ -526,16 +533,15 @@ struct ExtraHelper {
 DESCRIBE("radapter::ExtraHelper", ExtraHelper, void) {}
 
 static int wrapFunc(lua_State* L) {
-    auto top = lua_gettop(L);
-    auto args = QVariantList();
-    args.reserve(top);
-    for (auto i = 1; i <= top; ++i) {
-        lua_pushvalue(L, i);
-        args.push_back(builtin::help::toQVar(L));
-        lua_pop(L, 1);
-    }
-    glua::Push(L, (*glua::CheckUData<ExtraHelper>(L, lua_upvalueindex(1)).func)(Instance::FromLua(L), std::move(args)));
+    auto args = builtin::help::toArgs(L, 1);
+    auto res = (*glua::CheckUData<ExtraHelper>(L, lua_upvalueindex(1)).func)(Instance::FromLua(L), args);
+    PushValue(L, res);
     return 1;
+}
+
+void radapter::PushFunction(lua_State* L, ExtraFunction func) {
+    glua::Push(L, ExtraHelper{std::make_shared<ExtraFunction>(std::move(func))});
+    lua_pushcclosure(L, builtin::protect<wrapFunc>, 1);
 }
 
 void glua::Push(lua_State* L, QVariant const& val) {
@@ -625,13 +631,8 @@ void glua::Push(lua_State* L, QVariant const& val) {
         break;
     }
     default:
-        if (val.metaType().id() == qMetaTypeId<LazyNode>()) {
-            lazy::Push(L, val.value<LazyNode>().value);
-        } else if (auto f = val.value<LuaFunction>()) {
+        if (auto f = val.value<LuaFunction>()) {
             f.Push(L);
-        } else if (auto cf = val.value<ExtraFunctionPtr>()) {
-            glua::Push(L, ExtraHelper{std::move(cf)});
-            lua_pushcclosure(L, builtin::protect<wrapFunc>, 1);
         } else if (auto v = val.value<LuaValue>()) {
             v.Push(L);
         } else if (auto q = val.value<QObject*>()) {
@@ -761,10 +762,6 @@ QVariant builtin::help::toQVar(lua_State* L, int idx) {
         return QVariant::fromValue(LuaFunction(L, idx));
     }
     case LUA_TUSERDATA: {
-        QVariant retained;
-        if (lazy::ToQVariant(L, idx, retained)) {
-            return retained;
-        }
         if (auto b = testBytes(L, idx)) {
             return QByteArray(reinterpret_cast<char const*>(b->data()), qsizetype(b->size()));
         }

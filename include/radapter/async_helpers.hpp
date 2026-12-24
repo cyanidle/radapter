@@ -2,6 +2,7 @@
 #define RADAPTER_ASYNC_HELPERS_HPP
 
 #include <future/future.hpp>
+#include <future/multi_future.hpp>
 #include <optional>
 #include <QPointer>
 
@@ -14,6 +15,23 @@ namespace radapter
 
 using namespace fut;
 
+namespace detail {
+
+template<typename T>
+Value ToLuaValue(lua_State* L, T const& v) {
+    if constexpr (std::is_same_v<std::decay_t<T>, QVariant>) {
+        return FromQVariant(L, v);
+    } else if constexpr (std::is_same_v<std::decay_t<T>, Value>) {
+        return v;
+    } else {
+        Value out{L};
+        Dump(v, out);
+        return out;
+    }
+}
+
+}
+
 template<typename T>
 void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::string ctx = {}) {
     // QPointer: the future may resolve as/after the worker is destroyed (e.g.
@@ -23,11 +41,15 @@ void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::
             if (!res && worker) worker->Error("Unhandled error (invalid callback): {}");
             return;
         }
-        QVariantList args;
+        auto* L = cb._L;
+        vector<Value> args;
         try {
-            args = {res.get(), QVariant{}};
+            args.push_back(detail::ToLuaValue(L, res.get()));
+            args.push_back(Value(L));
         } catch (std::exception& e) {
-            args = {QVariant{}, e.what()};
+            args.clear();
+            args.push_back(Value(L));
+            args.push_back(Value::From(L, string_view(e.what())));
         }
         if (ctx.empty()) {
             ctx = "worker callback: " + (worker ? worker->_Origin : "<dead>");
@@ -36,17 +58,54 @@ void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::
     });
 }
 
-QVariant RADAPTER_API MakeLuaPromise(Worker* worker, Future<QVariant>& future);
+namespace detail {
+
+template<typename T>
+Value MakeLuaPromiseOn(lua_State* L, QPointer<Worker> worker, std::string cbCtx, Future<T>& future) {
+    MultiFuture<T> multi{std::move(future)};
+    lua_getfield(L, LUA_REGISTRYINDEX, "radapter_promise_mt");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        Raise("promise metatable is not registered (async.lua missing?)");
+    }
+    lua_createtable(L, 0, 1);
+    PushFunction(L, ExtraFunction(
+        [multi = std::move(multi), worker = std::move(worker), cbCtx = std::move(cbCtx)](
+            Instance*, vector<Value> const& args) mutable -> Value {
+            if (args.empty() || !args[0].IsFunction()) {
+                Raise("promise: expected a callback function");
+            }
+            auto cb = LuaFunction(args[0]);
+            auto fut = multi.GetFuture();
+            ResolveLuaCallback(worker.data(), fut, cb, cbCtx);
+            return {};
+        }));
+    lua_setfield(L, -2, "_subscribe");
+    lua_pushvalue(L, -2);
+    lua_setmetatable(L, -2);
+    lua_remove(L, -2);
+    return Value(L, ConsumeTop);
+}
+
+}
+
+template<typename T>
+Value MakeLuaPromise(Worker* worker, Future<T>& future) {
+    return detail::MakeLuaPromiseOn(worker->LuaState(), QPointer<Worker>(worker), {}, future);
+}
 
 /// Same as above, for futures that belong to no worker (e.g. spawn).
-QVariant RADAPTER_API MakeLuaPromise(Instance* instance, Future<QVariant>& future);
+template<typename T>
+Value MakeLuaPromise(Instance* instance, Future<T>& future) {
+    return detail::MakeLuaPromiseOn(instance->LuaState(), QPointer<Worker>{}, "spawn callback", future);
+}
 
 void RunOnLoop(QObject* ctx, fut::MoveFunc<void()> body);
 
 /// Call `fn` on a fresh fiber and WAIT for it, returning its result. Must run on
 /// the instance's loop thread outside a fiber (an HTTP/worker event handler): a
 /// handler that awaits never completes here, so the call raises instead.
-QVariant CallLuaSync(Instance* inst, LuaFunction const& fn, QVariantList const& args);
+Value RADAPTER_API CallLuaSync(Instance* inst, LuaFunction const& fn, vector<Value> const& args);
 
 }
 

@@ -10,9 +10,9 @@
 namespace radapter {
 
 struct ProcessConfig : WorkerConfig {
-    QString program;
-    WithDefault<vector<QString>> arguments {};
-    optional<QString> working_dir;
+    string program;
+    WithDefault<vector<string>> arguments {};
+    optional<string> working_dir;
     WithDefault<bool> autostart = true;
     WithDefault<bool> merge_stderr = false;
     std::optional<BinaryConfig> binary;
@@ -43,12 +43,12 @@ public:
         BinaryWorker(conf.binary.value_or(BinaryConfig{}), inst, "process")
     {
         config = std::move(conf);
-        if (config.program.isEmpty()) {
+        if (config.program.empty()) {
             Raise("Process: 'program' must not be empty");
         }
         proc = new QProcess(this);
         if (config.working_dir) {
-            proc->setWorkingDirectory(*config.working_dir);
+            proc->setWorkingDirectory(QString::fromStdString(*config.working_dir));
         }
         if (config.merge_stderr.value) {
             proc->setProcessChannelMode(QProcess::MergedChannels);
@@ -61,16 +61,16 @@ public:
             });
         } else {
             connect(proc, &QProcess::readyReadStandardOutput, this, [this]{
-                emit SendMsgField("stdout", QString::fromUtf8(proc->readAllStandardOutput()));
+                emit SendMsgField("stdout", FromQVariant(_Inst->_L, QString::fromUtf8(proc->readAllStandardOutput())));
             });
         }
 
         connect(proc, &QProcess::readyReadStandardError, this, [this]{
-            emit SendEventField("stderr", QString::fromUtf8(proc->readAllStandardError()));
+            emit SendEventField("stderr", FromQVariant(_Inst->_L, QString::fromUtf8(proc->readAllStandardError())));
         });
         connect(proc, &QProcess::started, this, [this]{
             Info("started (pid {})", proc->processId());
-            emit SendEventField("started", qlonglong(proc->processId()));
+            emit SendEventField("started", Value::From(_Inst->_L, qint64(proc->processId())));
         });
         connect(proc, &QProcess::finished, this,
                 [this](int code, QProcess::ExitStatus status){
@@ -82,12 +82,12 @@ public:
                 ev["exit_code"] = code;
                 Info("finished (exit code {})", code);
             }
-            emit SendEvent(ev);
+            emit SendEvent(FromQVariant(_Inst->_L, ev));
         });
         connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err){
             auto name = QMetaEnum::fromType<QProcess::ProcessError>().valueToKey(err);
             Warn("process error: {}", name);
-            emit SendEventField("error", QString::fromLatin1(name));
+            emit SendEventField("error", FromQVariant(_Inst->_L, QString::fromLatin1(name)));
         });
 
         if (config.autostart.value) {
@@ -101,24 +101,25 @@ public:
             return;
         }
         QStringList qargs;
-        for (auto& a: config.arguments.value) qargs << a;
-        proc->start(config.program, qargs);
+        for (auto& a: config.arguments.value) qargs << QString::fromStdString(a);
+        proc->start(QString::fromStdString(config.program), qargs);
     }
 
-    void OnMsg(QVariant const& msg) override {
+    void OnMsg(Value const& msg) override {
         if (config.binary) {
             BinaryWorker::OnMsg(msg);
             return;
         }
+        auto qmsg = ToQVariant(msg);
         // Text mode: write to stdin
         if (proc->state() != QProcess::Running) {
             Warn("stdin write ignored: process not running");
             return;
         }
-        if (msg.metaType().id() == QMetaType::QByteArray) {
-            proc->write(msg.toByteArray());
-        } else if (msg.metaType().id() == QMetaType::QString) {
-            proc->write(msg.toString().toUtf8());
+        if (qmsg.metaType().id() == QMetaType::QByteArray) {
+            proc->write(qmsg.toByteArray());
+        } else if (qmsg.metaType().id() == QMetaType::QString) {
+            proc->write(qmsg.toString().toUtf8());
         } else {
             Warn("only strings/bytes can be written to stdin");
         }
@@ -230,14 +231,19 @@ void builtin::workers::process(Instance* inst) {
     });
     inst->RegisterSchema<ProcessConfig>("Process");
 
-    inst->RegisterFunc("app_info", [](Instance*, QVariantList const&) -> QVariant {
-        return QVariantMap{
-            {"executable", QCoreApplication::applicationFilePath()},
-            {"dir",        QCoreApplication::applicationDirPath()},
-            {"name",       QCoreApplication::applicationName()},
-            {"pid",        qlonglong(QCoreApplication::applicationPid())},
-            {"qt_version", QString::fromLatin1(qVersion())},
+    inst->RegisterFunc("app_info", [](Instance* inst, vector<Value> const&) -> Value {
+        auto L = inst->_L;
+        auto res = Value::Map(L);
+        auto setStr = [&](const char* key, QString const& v) {
+            auto s = v.toStdString();
+            res.Set(key, Value::From(L, string_view(s)));
         };
+        setStr("executable", QCoreApplication::applicationFilePath());
+        setStr("dir", QCoreApplication::applicationDirPath());
+        setStr("name", QCoreApplication::applicationName());
+        res.Set("pid", Value::From(L, qint64(QCoreApplication::applicationPid())));
+        setStr("qt_version", QString::fromLatin1(qVersion()));
+        return res;
     });
 }
 
