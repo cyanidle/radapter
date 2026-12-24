@@ -1,0 +1,241 @@
+# Third-party libraries that replace Qt. By default every dependency is fetched and
+# built from source with CPM; RADAPTER_PREFER_SYSTEM_LIBS=ON looks for an installed
+# package first and falls back to CPM. libpq is always a system library.
+#
+# Each dependency is exposed as radapter::<name> for the code that uses it.
+
+option(RADAPTER_PREFER_SYSTEM_LIBS
+    "Use installed system libraries when found; a CPM fetch is the fallback" OFF)
+
+find_package(PkgConfig QUIET)
+
+# radapter::<name> for a target that may itself be an alias: an alias of an alias is not allowed
+function(radapter_alias name target)
+    add_library(radapter_${name} INTERFACE)
+    target_link_libraries(radapter_${name} INTERFACE ${target})
+    add_library(radapter::${name} ALIAS radapter_${name})
+endfunction()
+
+# A system copy through pkg-config, when RADAPTER_PREFER_SYSTEM_LIBS is on.
+# The caller checks TARGET radapter::<name> to know if the fetch is still needed.
+function(radapter_system_dep name pkg)
+    if (NOT RADAPTER_PREFER_SYSTEM_LIBS OR NOT PkgConfig_FOUND)
+        return()
+    endif()
+    pkg_check_modules(RADAPTER_SYS_${name} QUIET IMPORTED_TARGET GLOBAL ${pkg})
+    if (TARGET PkgConfig::RADAPTER_SYS_${name})
+        radapter_alias(${name} PkgConfig::RADAPTER_SYS_${name})
+        message(STATUS "radapter: ${name} <- system (${pkg})")
+    endif()
+endfunction()
+
+# libuv: the event loop
+radapter_system_dep(uv libuv)
+if (NOT TARGET radapter::uv)
+    CPMAddPackage(NAME libuv
+        GITHUB_REPOSITORY libuv/libuv
+        GIT_TAG v1.53.0
+        GIT_SHALLOW YES
+        OPTIONS
+            "LIBUV_BUILD_TESTS OFF"
+            "LIBUV_BUILD_BENCHMARK OFF"
+    )
+    if (TARGET uv_a)
+        radapter_alias(uv uv_a)
+    else()
+        radapter_alias(uv uv)
+    endif()
+    message(STATUS "radapter: uv <- fetched")
+endif()
+
+# asio: serial port and other system primitives (header-only, from the Boost package)
+if (NOT TARGET radapter::asio)
+    radapter_alias(asio Boost::asio)
+    message(STATUS "radapter: asio <- Boost")
+endif()
+
+# PCRE2: regexes
+radapter_system_dep(pcre2 libpcre2-8)
+if (NOT TARGET radapter::pcre2)
+    CPMAddPackage(NAME pcre2
+        GITHUB_REPOSITORY PCRE2Project/pcre2
+        GIT_TAG pcre2-10.50
+        GIT_SHALLOW YES
+        OPTIONS
+            "PCRE2_BUILD_PCRE2GREP OFF"
+            "PCRE2_BUILD_TESTS OFF"
+            "BUILD_SHARED_LIBS OFF"
+    )
+    radapter_alias(pcre2 pcre2-8)
+    message(STATUS "radapter: pcre2 <- fetched")
+endif()
+
+# zlib / lz4 / zstd: compression
+radapter_system_dep(zlib zlib)
+if (NOT TARGET radapter::zlib)
+    CPMAddPackage(NAME zlib
+        GITHUB_REPOSITORY madler/zlib
+        GIT_TAG v1.3.1
+        GIT_SHALLOW YES
+        OPTIONS
+            "ZLIB_BUILD_TESTS OFF"
+            "ZLIB_BUILD_EXAMPLES OFF"
+            "ZLIB_BUILD_MINIZIP OFF"
+            "ZLIB_BUILD_SHARED OFF"
+    )
+    if (TARGET zlibstatic)
+        radapter_alias(zlib zlibstatic)
+    else()
+        radapter_alias(zlib zlib)
+    endif()
+    message(STATUS "radapter: zlib <- fetched")
+endif()
+
+# curl runs find_package(ZLIB) inside its own directory scope and its try_compile
+# checks cannot see a target created there, so resolve ZLIB::ZLIB here, in the root.
+if (NOT TARGET ZLIB::ZLIB)
+    find_package(ZLIB QUIET)
+endif()
+if (NOT TARGET ZLIB::ZLIB)
+    add_library(ZLIB::ZLIB INTERFACE IMPORTED GLOBAL)
+    target_include_directories(ZLIB::ZLIB INTERFACE ${zlib_SOURCE_DIR})
+    target_link_libraries(ZLIB::ZLIB INTERFACE ${CMAKE_BINARY_DIR}/libzlibstatic.a)
+endif()
+
+radapter_system_dep(lz4 liblz4)
+if (NOT TARGET radapter::lz4)
+    CPMAddPackage(NAME lz4
+        GITHUB_REPOSITORY lz4/lz4
+        GIT_TAG v1.10.0
+        GIT_SHALLOW YES
+        SOURCE_SUBDIR build/cmake
+        OPTIONS
+            "LZ4_BUILD_CLI OFF"
+            "LZ4_BUILD_LEGACY_LZ4C OFF"
+            "BUILD_SHARED_LIBS OFF"
+    )
+    radapter_alias(lz4 lz4)
+    message(STATUS "radapter: lz4 <- fetched")
+endif()
+
+radapter_system_dep(zstd libzstd)
+if (NOT TARGET radapter::zstd)
+    CPMAddPackage(NAME zstd
+        GITHUB_REPOSITORY facebook/zstd
+        GIT_TAG v1.5.7
+        GIT_SHALLOW YES
+        SOURCE_SUBDIR build/cmake
+        OPTIONS
+            "ZSTD_BUILD_PROGRAMS OFF"
+            "ZSTD_BUILD_TESTS OFF"
+            "ZSTD_BUILD_SHARED OFF"
+            "ZSTD_BUILD_STATIC ON"
+            "ZSTD_BUILD_CONTRIB OFF"
+    )
+    radapter_alias(zstd libzstd_static)
+    message(STATUS "radapter: zstd <- fetched")
+endif()
+
+# sqlite3: the SQL worker's sqlite backend
+radapter_system_dep(sqlite3 sqlite3)
+if (NOT TARGET radapter::sqlite3)
+    CPMAddPackage(NAME sqlite3
+        URL https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip
+        DOWNLOAD_ONLY YES
+    )
+    add_library(sqlite3_static STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
+    target_include_directories(sqlite3_static PUBLIC ${sqlite3_SOURCE_DIR})
+    target_compile_definitions(sqlite3_static PRIVATE SQLITE_THREADSAFE=1)
+    target_link_libraries(sqlite3_static PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
+    radapter_alias(sqlite3 sqlite3_static)
+    message(STATUS "radapter: sqlite3 <- fetched")
+endif()
+
+# libpq: always the system client library
+find_package(PostgreSQL REQUIRED)
+radapter_alias(pq PostgreSQL::PostgreSQL)
+message(STATUS "radapter: pq <- system (${PostgreSQL_VERSION_STRING})")
+
+# libcurl: the HTTP client
+radapter_system_dep(curl libcurl)
+if (NOT TARGET radapter::curl)
+    CPMAddPackage(NAME curl
+        GITHUB_REPOSITORY curl/curl
+        GIT_TAG curl-8_24_0
+        GIT_SHALLOW YES
+        OPTIONS
+            "BUILD_CURL_EXE OFF"
+            "BUILD_TESTING OFF"
+            "BUILD_EXAMPLES OFF"
+            "CURL_DISABLE_INSTALL ON"
+            "CURL_USE_OPENSSL ON"
+            "HTTP_ONLY ON"
+            "CURL_USE_LIBPSL OFF"
+            "CURL_BROTLI OFF"
+            "CURL_ZSTD OFF"
+            "USE_LIBIDN2 OFF"
+    )
+    if (TARGET libcurl_static)
+        radapter_alias(curl libcurl_static)
+    elseif (TARGET libcurl)
+        radapter_alias(curl libcurl)
+    else()
+        radapter_alias(curl CURL::libcurl)
+    endif()
+    message(STATUS "radapter: curl <- fetched")
+endif()
+
+# libwebsockets: websocket client and server, driven by the libuv loop
+radapter_system_dep(websockets libwebsockets)
+if (NOT TARGET radapter::websockets)
+    CPMAddPackage(NAME libwebsockets
+        GITHUB_REPOSITORY warmcat/libwebsockets
+        GIT_TAG v4.5.8
+        GIT_SHALLOW YES
+        OPTIONS
+            "LWS_WITHOUT_TESTAPPS ON"
+            "LWS_WITHOUT_TEST_SERVER ON"
+            "LWS_WITHOUT_TEST_SERVER_EXTPOLL ON"
+            "LWS_WITHOUT_TEST_PING ON"
+            "LWS_WITHOUT_TEST_CLIENT ON"
+            "LWS_WITH_STATIC ON"
+            "LWS_WITH_SHARED OFF"
+            "LWS_WITH_LIBUV ON"
+            "LWS_LIBUV_INCLUDE_DIRS ${libuv_SOURCE_DIR}/include"
+            "LWS_LIBUV_LIBRARIES uv_a"
+            "LIBUV_INCLUDE_DIRS ${libuv_SOURCE_DIR}/include"
+            "LIBUV_LIBRARIES uv_a"
+            "LWS_WITH_SSL ON"
+            "LWS_WITHOUT_CLIENT OFF"
+            "LWS_WITH_EXPORT_LWSTARGETS OFF"
+            "LWS_WITH_SECURE_STREAMS OFF"
+            "LWS_WITH_HTTP2 OFF"
+            "LWS_WITH_UPNG OFF"
+            "LWS_WITH_JPEG OFF"
+            "LWS_WITH_DLO OFF"
+            "LWS_WITH_MINIMAL_EXAMPLES OFF"
+            "LWS_WITHOUT_DAEMONIZE ON"
+    )
+    radapter_alias(websockets websockets)
+    message(STATUS "radapter: websockets <- fetched")
+endif()
+
+# liblightmodbus: header-only Modbus RTU/TCP master and slave
+if (RADAPTER_PREFER_SYSTEM_LIBS)
+    find_package(lightmodbus CONFIG QUIET)
+endif()
+if (TARGET lightmodbus::lightmodbus)
+    radapter_alias(lightmodbus lightmodbus::lightmodbus)
+    message(STATUS "radapter: lightmodbus <- system")
+else()
+    CPMAddPackage(NAME lightmodbus
+        GITHUB_REPOSITORY Jacajack/liblightmodbus
+        GIT_TAG v3.0-2
+        GIT_SHALLOW YES
+        DOWNLOAD_ONLY YES
+    )
+    add_library(lightmodbus_iface INTERFACE)
+    target_include_directories(lightmodbus_iface SYSTEM INTERFACE ${lightmodbus_SOURCE_DIR}/include)
+    radapter_alias(lightmodbus lightmodbus_iface)
+    message(STATUS "radapter: lightmodbus <- fetched")
+endif()

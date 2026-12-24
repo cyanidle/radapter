@@ -109,6 +109,7 @@ string(APPEND RADAPTER_GUI_REPORT ")")
 message(STATUS "${RADAPTER_GUI_REPORT}")
 
 add_subdirectory(deps)
+include(cmake/Deps.cmake)
 
 set(CMAKE_AUTOMOC ON)
 

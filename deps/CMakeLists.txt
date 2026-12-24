@@ -12,7 +12,7 @@ set(BUILD_SHARED_LIBS OFF)
 # plugin wants serialization) sets BOOST_INCLUDE_LIBRARIES before adding us.
 # CPM ignores a second CPMAddPackage under the same name, so this list is the
 # only chance to pick the components up.
-set(BOOST_INCLUDE_LIBRARIES context coroutine2 ${BOOST_INCLUDE_LIBRARIES})
+set(BOOST_INCLUDE_LIBRARIES asio context coroutine2 ${BOOST_INCLUDE_LIBRARIES})
 list(REMOVE_DUPLICATES BOOST_INCLUDE_LIBRARIES)
 if (WIN32)
   set(BOOST_CONTEXT_IMPLEMENTATION winfib)
