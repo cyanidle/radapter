@@ -6,23 +6,26 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
     * Provide simple and type-safe ways to convert from/into native types
 
 2) We must investigate and list libraries that will be used to replace QT at different project parts
+    * deps: an option to prefer system libs; by default everything is fetched and compiled on-site,
+      exceptions: libpq, luajit (always system)
     * libuv for eventloops (bare C): the one loop — timers, tcp/pipe/udp, spawn, signals, poll;
       also replaces QTimer, the qctrlsignals dep (uv_signal) and the QLocal* TCP/pipe layer
-        * asio (standalone, header-only) can be used for some system primitives where libuv
-          has no good equivalent; ONLY standalone asio, never Boost.Asio
+        * Boost can be used for some system primitives where libuv
+          has no good equivalent
         * very important to avoid leaking boost headers
         * the used headers must be minimally enough to implement different workers
     * core types: the new Lua-backed message value (see 1) replaces QVariant/QString/
       QByteArray/QLists; std::string/std::filesystem replace QString/QDir/QFile; own JSON
       (json_view is already in use and Qt-free); own signals/QPointer-equivalent
       (weak handle + listener list) replace QObject's lifetime magic
+        * for binary: custom object wrapping vector of bytes
+        * strings: utf8 everywhere, abolish constant conversions
     * embedded resources: generated C++ tables (scripts, qmlcore runtime.js) instead of
       Qt resources / qt_add_resources / rcc
-    * https://github.com/stephane/libmodbus for Modbus client+server, TCP+RTU
-        * blocking API — must be driven non-blocking from libuv (uv_poll on its fd with
-          response_timeout 0, or a per-port helper thread); CRC16 already exists in binary_worker.cpp
-    * https://gitlab.com/libserialport/libserialport for the serial port (fd is libuv-pollable)
-    * For can we do need some kind of can plugin infra similar to qt, but simpler (socketcan, virtualcan for now only)
+    * https://github.com/Jacajack/liblightmodbus for Modbus client+server
+        * CRC16 already exists in binary_worker.cpp
+    * ASIO for serial port
+    * For CAN we do need some kind of can plugin infra similar to qt, but simpler (socketcan, virtualcan for now only)
         * backend registry name -> factory, loaded statically or via dlopen (own C-ABI, not Qt's
           QCanBusFactory IID); Linux socketcan is an AF_CAN raw socket + uv_poll, can_filter for
           filters; virtualcan is an in-process loopback bus for tests; libcanard stays for Cyphal
@@ -36,10 +39,12 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
     * Same goes for SQL: (postgre, sqlite for now only)
         * sqlite3 + libpq used directly, own thin connection/driver layer instead of QSqlDatabase;
           QSQLITE / QPSQL are the only types kept, QMYSQL/QODBC-by-driver-name are dropped
-    * zlib directly (compress2/uncompress); must keep Qt's qCompress 4-byte big-endian length
-      prefix in wire.hpp and websocket payloads so existing peers keep working
+        * both plugins built directly with options to bundle them statically (so`s by default)
+    * zlib directly (compress2/uncompress); We may break compat wwith existing peers.
+        * we can add lz4 as well
     * QT stays for QML only: GUI build (Qt6 Gui/Qml/Quick/Widgets + QML modules) is the only
       place Qt is linked; the headless build has no Qt at all
+    * PCRE2 for regex
 
 3) We must cleanup all agent leftovers (design docs, logs etc.)
 4) We aim for SIMPLICITY and CONCISENESS - aim for old pre-claude style
@@ -48,3 +53,5 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
     * The entry to all plugins will be an exported function: `RadapterPluginError radapter_plugin_(id)(Instance*)` -> runs the body of plugin and the plugin registeres things needed itself
     * The wrapping macro checks expected version from first method in Instace*::pluginCompatabilityVersion() (the minor version). If not returns the error code
     * Plugin load should be cleanly abstracted in a way that would not cause symbols conflicts
+
+7) Breaking public API is allowed
