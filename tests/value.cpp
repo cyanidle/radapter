@@ -50,6 +50,10 @@ int main() {
         check(i.get<int>() == 42, "int value");
         check(i.get<double>() == 42.0, "int as double");
         check(i.get<int64_t>() == 42, "int64 value");
+        check(i.get<uint8_t>() == 42, "int as uint8");
+        raises([&]{ Value::From(L, 300).get<uint8_t>(); }, "int out of uint8 range");
+        raises([&]{ Value::From(L, -1).get<uint8_t>(); }, "negative as unsigned");
+        raises([&]{ Value::From(L, 300).get<int8_t>(); }, "int out of int8 range");
         raises([&]{ i.get<string>(); }, "int as string");
         raises([&]{ i.get<bool>(); }, "int as bool");
         raises([&]{ i.Get("x"); }, "Get on a number");
@@ -171,6 +175,7 @@ int main() {
             raises([&]{ table.Set("x", foreign); }, "Set across states");
             auto app = Value::From(L2, vector<int>{});
             raises([&]{ app.Append(foreign); }, "Append across states");
+            raises([&]{ Value::From(L2, foreign); }, "push a value from another state");
         }
         lua_close(L2);
     }

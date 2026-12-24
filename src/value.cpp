@@ -361,11 +361,12 @@ int64_t GetInt(Value const& v)
     }
 #ifdef RADAPTER_JIT
     auto n = lua_tonumber(v._L, top);
-    auto i = lua_Integer(n);
-    if (lua_Number(i) != n) {
+    constexpr auto limit = 9223372036854775808.0; // 2^63, a double; the max int64 rounds up to it
+    if (!std::isfinite(n) || std::floor(n) != n || n < -limit || n >= limit) {
         lua_pop(v._L, 1);
-        Raise("expected an integer, got a non-integral number {}", n);
+        Raise("expected an integer, got a non-integral or out-of-range number {}", n);
     }
+    auto i = lua_Integer(n);
 #else
     if (!lua_isinteger(v._L, top)) {
         auto n = lua_tonumber(v._L, top);
@@ -431,6 +432,23 @@ void RequireMap(Value const& v)
     if (!v.IsMap() && !emptyTable(v)) {
         Raise("expected a map, got a {}", v.TypeName());
     }
+}
+
+void RaiseRange(int64_t v, int bits, bool isSigned)
+{
+    Raise("integer {} does not fit into a {}-bit {} integer", v, bits, isSigned ? "signed" : "unsigned");
+}
+
+void PushValueChecked(lua_State* L, Value const& v)
+{
+    if (!v._L) {
+        lua_pushnil(L);
+        return;
+    }
+    if (mainState(L) != v._L) {
+        Raise("Value belongs to another Lua state");
+    }
+    v.Push(L);
 }
 
 }
@@ -501,22 +519,27 @@ static Bytes& checkBytes(lua_State* L, int idx)
     Raise("arg #{} is not bytes, but a {}", idx, luaL_typename(L, idx));
 }
 
-string radapter::BytesRepr(Bytes const& b)
+string radapter::BytesRepr(char const* data, size_t size)
 {
     constexpr size_t cut = 32;
-    auto res = fmt::format("bytes[{}]", b.size());
-    if (b.empty()) {
+    auto res = fmt::format("bytes[{}]", size);
+    if (!size) {
         return res;
     }
     res += ':';
-    auto shown = (std::min)(b.size(), cut);
+    auto shown = (std::min)(size, cut);
     for (size_t i = 0; i < shown; ++i) {
-        res += fmt::format(" {:02x}", b[i]);
+        res += fmt::format(" {:02x}", uint8_t(data[i]));
     }
-    if (b.size() > cut) {
+    if (size > cut) {
         res += " ..";
     }
     return res;
+}
+
+string radapter::BytesRepr(Bytes const& b)
+{
+    return BytesRepr(reinterpret_cast<char const*>(b.data()), b.size());
 }
 
 static int bytesToString(lua_State* L)
@@ -608,7 +631,7 @@ static int bytesConcat(lua_State* L)
     auto a = concatOperand(L, 1);
     auto b = concatOperand(L, 2);
     a.bytes.insert(a.bytes.end(), b.bytes.begin(), b.bytes.end());
-    PushBytes(L, a);
+    PushBytes(L, std::move(a));
     return 1;
 }
 

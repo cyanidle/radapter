@@ -66,7 +66,7 @@ static Bytes const& checkBytes(lua_State* L, int idx) {
 }
 
 static string bytesRepr(QByteArray const& b) {
-    return BytesRepr(Bytes(b.constData(), size_t(b.size())));
+    return BytesRepr(b.constData(), size_t(b.size()));
 }
 
 QVariant builtin::help::reprBinaries(QVariant v) {

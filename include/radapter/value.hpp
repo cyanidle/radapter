@@ -5,6 +5,7 @@
 #include "radapter/common.hpp"
 #include <QMetaType>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -38,6 +39,8 @@ string_view RADAPTER_API GetString(Value const& v);
 string_view RADAPTER_API GetBytes(Value const& v);
 void RADAPTER_API RequireList(Value const& v);
 void RADAPTER_API RequireMap(Value const& v);
+void RADAPTER_API RaiseRange(int64_t v, int bits, bool isSigned);
+void RADAPTER_API PushValueChecked(lua_State* L, Value const& v);
 }
 
 /// Immutable byte vector. Lives in Lua as the `bytes` userdata.
@@ -90,6 +93,7 @@ public:
     ~Value();
 
     explicit operator bool() const noexcept;
+    /// identity of the Lua object (a table compares equal only to itself), not its contents
     bool operator==(Value const& o) const noexcept;
     bool IsValid() const noexcept { return bool(*this); }
 
@@ -108,7 +112,9 @@ public:
     bool IsString() const;
     bool IsBytes() const;
     bool IsTable() const;
+    /// a table with `t[1]` set; an empty table is a map (but get<T> accepts it as either)
     bool IsList() const;
+    /// a table without `t[1]`
     bool IsMap() const;
     bool IsFunction() const;
 
@@ -140,7 +146,18 @@ public:
         } else if constexpr (std::is_same_v<U, bool>) {
             return detail::GetBool(*this);
         } else if constexpr (std::is_integral_v<U>) {
-            return static_cast<U>(detail::GetInt(*this));
+            auto v = detail::GetInt(*this);
+            if constexpr (std::is_signed_v<U>) {
+                if (v < int64_t(std::numeric_limits<U>::min())
+                    || v > int64_t(std::numeric_limits<U>::max())) {
+                    detail::RaiseRange(v, int(sizeof(U) * 8), true);
+                }
+            } else {
+                if (v < 0 || uint64_t(v) > uint64_t(std::numeric_limits<U>::max())) {
+                    detail::RaiseRange(v, int(sizeof(U) * 8), false);
+                }
+            }
+            return static_cast<U>(v);
         } else if constexpr (std::is_floating_point_v<U>) {
             return static_cast<U>(detail::GetDouble(*this));
         } else if constexpr (std::is_same_v<U, string>) {
@@ -179,7 +196,7 @@ public:
     template<typename T>
     static Value From(lua_State* L, T const& v);
 
-    // Raw storage, kept public for the code still being migrated off the old ref type.
+    // The registry ref; the worker/tag listener lists read it directly
     lua_State* _L;
     int _ref;
 };
@@ -202,7 +219,7 @@ void PushValue(lua_State* L, T const& v) {
     } else if constexpr (std::is_same_v<U, Bytes>) {
         PushBytes(L, v);
     } else if constexpr (std::is_base_of_v<Value, U>) {
-        v.Push(L);
+        detail::PushValueChecked(L, v);
     } else if constexpr (detail::is_optional<U>::value) {
         if (v) {
             PushValue(L, *v);
@@ -239,6 +256,7 @@ void RADAPTER_API PushBytes(lua_State* L, Bytes&& v);
 RADAPTER_API Bytes* TestBytes(lua_State* L, int idx);
 /// `bytes[N]: 01 02 ...` - the `tostring(bytes)` form
 string RADAPTER_API BytesRepr(Bytes const& v);
+string RADAPTER_API BytesRepr(char const* data, size_t size);
 
 using LuaValue = Value;
 
