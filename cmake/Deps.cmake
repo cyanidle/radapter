@@ -31,7 +31,10 @@ endfunction()
 
 # libuv: the event loop
 radapter_system_dep(uv libuv)
-if (NOT TARGET radapter::uv)
+if (TARGET radapter::uv)
+    set(RADAPTER_UV_INCLUDES ${RADAPTER_SYS_uv_INCLUDE_DIRS})
+    set(RADAPTER_UV_LIBRARIES ${RADAPTER_SYS_uv_LINK_LIBRARIES})
+else()
     CPMAddPackage(NAME libuv
         GITHUB_REPOSITORY libuv/libuv
         GIT_TAG v1.53.0
@@ -42,9 +45,12 @@ if (NOT TARGET radapter::uv)
     )
     if (TARGET uv_a)
         radapter_alias(uv uv_a)
+        set(RADAPTER_UV_LIBRARIES uv_a)
     else()
         radapter_alias(uv uv)
+        set(RADAPTER_UV_LIBRARIES uv)
     endif()
+    set(RADAPTER_UV_INCLUDES ${libuv_SOURCE_DIR}/include)
     message(STATUS "radapter: uv <- fetched")
 endif()
 
@@ -72,34 +78,27 @@ endif()
 
 # zlib / lz4 / zstd: compression
 radapter_system_dep(zlib zlib)
-if (NOT TARGET radapter::zlib)
+if (TARGET radapter::zlib)
+    set(RADAPTER_ZLIB_INCLUDES ${RADAPTER_SYS_zlib_INCLUDE_DIRS})
+    set(RADAPTER_ZLIB_LIBRARIES ${RADAPTER_SYS_zlib_LINK_LIBRARIES})
+else()
     CPMAddPackage(NAME zlib
         GITHUB_REPOSITORY madler/zlib
         GIT_TAG v1.3.1
         GIT_SHALLOW YES
         OPTIONS
-            "ZLIB_BUILD_TESTS OFF"
             "ZLIB_BUILD_EXAMPLES OFF"
-            "ZLIB_BUILD_MINIZIP OFF"
-            "ZLIB_BUILD_SHARED OFF"
     )
-    if (TARGET zlibstatic)
-        radapter_alias(zlib zlibstatic)
-    else()
-        radapter_alias(zlib zlib)
-    endif()
+    radapter_alias(zlib zlibstatic)
     message(STATUS "radapter: zlib <- fetched")
-endif()
-
-# curl runs find_package(ZLIB) inside its own directory scope and its try_compile
-# checks cannot see a target created there, so resolve ZLIB::ZLIB here, in the root.
-if (NOT TARGET ZLIB::ZLIB)
-    find_package(ZLIB QUIET)
-endif()
-if (NOT TARGET ZLIB::ZLIB)
-    add_library(ZLIB::ZLIB INTERFACE IMPORTED GLOBAL)
-    target_include_directories(ZLIB::ZLIB INTERFACE ${zlib_SOURCE_DIR})
-    target_link_libraries(ZLIB::ZLIB INTERFACE ${CMAKE_BINARY_DIR}/libzlibstatic.a)
+    # upstream zlib splits the headers: zlib.h in the source, the generated zconf.h
+    # in the build dir; a FindZLIB consumer (curl) wants one include directory
+    set(_zlib_include ${CMAKE_BINARY_DIR}/_deps/zlib-include)
+    file(MAKE_DIRECTORY ${_zlib_include})
+    file(COPY ${zlib_SOURCE_DIR}/zlib.h ${zlib_BINARY_DIR}/zconf.h DESTINATION ${_zlib_include})
+    set(RADAPTER_ZLIB_INCLUDES ${_zlib_include})
+    set(RADAPTER_ZLIB_LIBRARIES
+        ${zlib_BINARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}z${CMAKE_STATIC_LIBRARY_SUFFIX})
 endif()
 
 radapter_system_dep(lz4 liblz4)
@@ -159,6 +158,19 @@ message(STATUS "radapter: pq <- system (${PostgreSQL_VERSION_STRING})")
 # libcurl: the HTTP client
 radapter_system_dep(curl libcurl)
 if (NOT TARGET radapter::curl)
+    # A fetched libcurl looks its zlib up with find_package(ZLIB). FindZLIB inside
+    # curl's directory would create an imported target its try_compile checks cannot
+    # see, so describe our zlib here, in the root scope, and let FindZLIB find it there.
+    if (NOT TARGET ZLIB::ZLIB)
+        add_library(ZLIB::ZLIB INTERFACE IMPORTED GLOBAL)
+        target_include_directories(ZLIB::ZLIB INTERFACE ${RADAPTER_ZLIB_INCLUDES})
+        target_link_libraries(ZLIB::ZLIB INTERFACE ${RADAPTER_ZLIB_LIBRARIES})
+        list(GET RADAPTER_ZLIB_INCLUDES 0 _zlib_include)
+        list(GET RADAPTER_ZLIB_LIBRARIES 0 _zlib_library)
+        set(ZLIB_INCLUDE_DIR ${_zlib_include} CACHE PATH "zlib include directory" FORCE)
+        set(ZLIB_LIBRARY_RELEASE ${_zlib_library} CACHE FILEPATH "zlib library" FORCE)
+        set(ZLIB_LIBRARY ${_zlib_library} CACHE FILEPATH "zlib library" FORCE)
+    endif()
     CPMAddPackage(NAME curl
         GITHUB_REPOSITORY curl/curl
         GIT_TAG curl-8_24_0
@@ -182,39 +194,43 @@ if (NOT TARGET radapter::curl)
     else()
         radapter_alias(curl CURL::libcurl)
     endif()
+    if (TARGET libcurl_static AND TARGET zlibstatic)
+        add_dependencies(libcurl_static zlibstatic)
+    endif()
     message(STATUS "radapter: curl <- fetched")
 endif()
 
 # libwebsockets: websocket client and server, driven by the libuv loop
 radapter_system_dep(websockets libwebsockets)
 if (NOT TARGET radapter::websockets)
+    # Force the options: CPM only sets a cache entry that does not exist yet, so a
+    # stale cache from an earlier configure could keep an unsupported combination
+    set(LWS_WITHOUT_TESTAPPS ON CACHE BOOL "" FORCE)
+    set(LWS_WITHOUT_TEST_SERVER ON CACHE BOOL "" FORCE)
+    set(LWS_WITHOUT_TEST_SERVER_EXTPOLL ON CACHE BOOL "" FORCE)
+    set(LWS_WITHOUT_TEST_PING ON CACHE BOOL "" FORCE)
+    set(LWS_WITHOUT_TEST_CLIENT ON CACHE BOOL "" FORCE)
+    set(LWS_WITH_MINIMAL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(LWS_WITHOUT_DAEMONIZE ON CACHE BOOL "" FORCE)
+    set(LWS_WITH_STATIC ON CACHE BOOL "" FORCE)
+    set(LWS_WITH_SHARED OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_SSL ON CACHE BOOL "" FORCE)
+    set(LWS_WITHOUT_CLIENT OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_EXPORT_LWSTARGETS OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_SECURE_STREAMS OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_HTTP2 OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_UPNG OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_JPEG OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_DLO OFF CACHE BOOL "" FORCE)
+    set(LWS_WITH_LIBUV ON CACHE BOOL "" FORCE)
+    set(LWS_LIBUV_INCLUDE_DIRS "${RADAPTER_UV_INCLUDES}" CACHE PATH "" FORCE)
+    set(LWS_LIBUV_LIBRARIES "${RADAPTER_UV_LIBRARIES}" CACHE PATH "" FORCE)
+    set(LIBUV_INCLUDE_DIRS "${RADAPTER_UV_INCLUDES}" CACHE PATH "" FORCE)
+    set(LIBUV_LIBRARIES "${RADAPTER_UV_LIBRARIES}" CACHE PATH "" FORCE)
     CPMAddPackage(NAME libwebsockets
         GITHUB_REPOSITORY warmcat/libwebsockets
         GIT_TAG v4.5.8
         GIT_SHALLOW YES
-        OPTIONS
-            "LWS_WITHOUT_TESTAPPS ON"
-            "LWS_WITHOUT_TEST_SERVER ON"
-            "LWS_WITHOUT_TEST_SERVER_EXTPOLL ON"
-            "LWS_WITHOUT_TEST_PING ON"
-            "LWS_WITHOUT_TEST_CLIENT ON"
-            "LWS_WITH_STATIC ON"
-            "LWS_WITH_SHARED OFF"
-            "LWS_WITH_LIBUV ON"
-            "LWS_LIBUV_INCLUDE_DIRS ${libuv_SOURCE_DIR}/include"
-            "LWS_LIBUV_LIBRARIES uv_a"
-            "LIBUV_INCLUDE_DIRS ${libuv_SOURCE_DIR}/include"
-            "LIBUV_LIBRARIES uv_a"
-            "LWS_WITH_SSL ON"
-            "LWS_WITHOUT_CLIENT OFF"
-            "LWS_WITH_EXPORT_LWSTARGETS OFF"
-            "LWS_WITH_SECURE_STREAMS OFF"
-            "LWS_WITH_HTTP2 OFF"
-            "LWS_WITH_UPNG OFF"
-            "LWS_WITH_JPEG OFF"
-            "LWS_WITH_DLO OFF"
-            "LWS_WITH_MINIMAL_EXAMPLES OFF"
-            "LWS_WITHOUT_DAEMONIZE ON"
     )
     radapter_alias(websockets websockets)
     message(STATUS "radapter: websockets <- fetched")
