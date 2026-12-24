@@ -3,54 +3,246 @@
 #pragma once
 
 #include "radapter/common.hpp"
-#include <QVariantList>
+#include <QMetaType>
+#include <cstdint>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
-struct lua_State;
+extern "C" {
+#include <lua.h>
+#include <lauxlib.h>
+}
 
 namespace radapter {
 
-
 class Instance;
+class Value;
 
 enum ConsumeTopTag {ConsumeTop};
 enum RegistryRefTag {RegistryRef};
 
-struct RADAPTER_API LuaValue {
-    LuaValue(lua_State* L, int idx);
-    LuaValue(lua_State* L, ConsumeTopTag);
-    LuaValue(lua_State* L, RegistryRefTag, int ref);
+namespace detail {
+template<typename T> struct is_vector : std::false_type {};
+template<typename T, typename A> struct is_vector<vector<T, A>> : std::true_type {};
+template<typename T> struct is_map : std::false_type {};
+template<typename K, typename V, typename C, typename A> struct is_map<map<K, V, C, A>> : std::true_type {};
+template<typename T> struct is_optional : std::false_type {};
+template<typename T> struct is_optional<std::optional<T>> : std::true_type {};
 
-    LuaValue();
-    LuaValue(const LuaValue& o);
-    LuaValue(LuaValue&& o) noexcept :
+bool RADAPTER_API GetBool(Value const& v);
+int64_t RADAPTER_API GetInt(Value const& v);
+double RADAPTER_API GetDouble(Value const& v);
+string_view RADAPTER_API GetString(Value const& v);
+/// the bytes userdata read as a string_view - valid while this Value is alive
+string_view RADAPTER_API GetBytes(Value const& v);
+void RADAPTER_API RequireList(Value const& v);
+void RADAPTER_API RequireMap(Value const& v);
+}
+
+/// Immutable byte vector. Lives in Lua as the `bytes` userdata.
+struct RADAPTER_API Bytes {
+    vector<uint8_t> bytes;
+
+    Bytes() = default;
+    Bytes(vector<uint8_t> v) : bytes(std::move(v)) {}
+    Bytes(string_view s) : bytes(s.begin(), s.end()) {}
+    Bytes(void const* p, size_t n) : bytes(static_cast<uint8_t const*>(p),
+                                            static_cast<uint8_t const*>(p) + n) {}
+
+    uint8_t const* data() const noexcept { return bytes.data(); }
+    size_t size() const noexcept { return bytes.size(); }
+    bool empty() const noexcept { return bytes.empty(); }
+    uint8_t const* begin() const noexcept { return bytes.data(); }
+    uint8_t const* end() const noexcept { return bytes.data() + bytes.size(); }
+    uint8_t const& operator[](size_t i) const noexcept { return bytes[i]; }
+
+    bool operator==(Bytes const& o) const noexcept { return bytes == o.bytes; }
+    bool operator!=(Bytes const& o) const noexcept { return bytes != o.bytes; }
+};
+
+/// Handle to a Lua value: a reference into a lua_State's registry. Messages are
+/// Lua tables, so a Value is what replaces QVariant: cheap to copy, zero-copy to
+/// and from Lua, converted to native types only on demand.
+/// Tied to its lua_State - every Value must die before lua_close and be used on
+/// the state's thread.
+class RADAPTER_API Value {
+public:
+    Value() noexcept;
+    Value(lua_State* L, int idx);
+    Value(lua_State* L, ConsumeTopTag);
+    Value(lua_State* L, RegistryRefTag, int ref);
+
+    Value(const Value& o);
+    Value(Value&& o) noexcept :
         _L(std::exchange(o._L, nullptr)),
         _ref(o._ref)
     {}
-    LuaValue& operator=(const LuaValue& o);
-    LuaValue& operator=(LuaValue&& o) noexcept {
+    Value& operator=(const Value& o);
+    Value& operator=(Value&& o) noexcept {
         if (this != &o) {
-            this->~LuaValue();
+            this->~Value();
             _L = std::exchange(o._L, nullptr);
             _ref = o._ref;
         }
         return *this;
     }
-    explicit operator bool() const noexcept;
-    bool operator==(LuaValue const& o) const noexcept;
-    bool IsValid() const noexcept {
-        return bool(*this);
-    }
-    // Push the referenced value onto the Lua stack
-    void RADAPTER_API Push(lua_State* L) const;
-    ~LuaValue();
+    ~Value();
 
+    explicit operator bool() const noexcept;
+    bool operator==(Value const& o) const noexcept;
+    bool IsValid() const noexcept { return bool(*this); }
+
+    lua_State* Lua() const noexcept { return _L; }
+
+    void Push(lua_State* L) const;
+    void Push() const { Push(_L); }
+
+    enum class Type { Nil, Bool, Number, String, Bytes, Table, Function, UserData, Other };
+    Type GetType() const;
+    const char* TypeName() const;
+
+    bool IsNil() const;
+    bool IsBool() const;
+    bool IsNumber() const;
+    bool IsString() const;
+    bool IsBytes() const;
+    bool IsTable() const;
+    bool IsList() const;
+    bool IsMap() const;
+    bool IsFunction() const;
+
+    /// Container access (raises when this is not a table)
+    Value Get(string_view key) const;
+    Value At(int64_t i) const;
+    bool Has(string_view key) const;
+    /// list length (`#table`)
+    size_t Size() const;
+    vector<Value> Items() const;
+    /// map entries sorted by key
+    vector<std::pair<string, Value>> Fields() const;
+
+    /// Writes into a table (raises when this is not a table)
+    void Set(string_view key, Value const& v) const;
+    void Append(Value const& v) const;
+
+    /// Typed access (raises on a type mismatch):
+    ///   get<bool>(), get<int>(), get<double>(), get<string>(), get<string_view>(),
+    ///   get<Bytes>(), get<vector<T>>(), get<map<string, T>>(), get<optional<T>>()
+    /// Calls returning views (string_view, Bytes) refer into the Lua value, valid
+    /// while this Value is alive.
+    template<typename T>
+    T get() const {
+        using U = std::decay_t<T>;
+        if constexpr (std::is_same_v<U, Value>) {
+            return *this;
+        } else if constexpr (std::is_same_v<U, bool>) {
+            return detail::GetBool(*this);
+        } else if constexpr (std::is_integral_v<U>) {
+            return static_cast<U>(detail::GetInt(*this));
+        } else if constexpr (std::is_floating_point_v<U>) {
+            return static_cast<U>(detail::GetDouble(*this));
+        } else if constexpr (std::is_same_v<U, string>) {
+            return string(detail::GetString(*this));
+        } else if constexpr (std::is_same_v<U, string_view>) {
+            return detail::GetString(*this);
+        } else if constexpr (std::is_same_v<U, Bytes>) {
+            auto b = detail::GetBytes(*this);
+            return Bytes(b.data(), b.size());
+        } else if constexpr (std::is_same_v<U, vector<uint8_t>>) {
+            auto b = detail::GetBytes(*this);
+            return vector<uint8_t>(b.begin(), b.end());
+        } else if constexpr (detail::is_optional<U>::value) {
+            if (IsNil()) {
+                return std::nullopt;
+            }
+            return get<typename U::value_type>();
+        } else if constexpr (detail::is_vector<U>::value) {
+            detail::RequireList(*this);
+            auto items = Items();
+            U res;
+            res.reserve(items.size());
+            for (auto const& item: items) {
+                res.push_back(item.template get<typename U::value_type>());
+            }
+            return res;
+        } else if constexpr (detail::is_map<U>::value) {
+            detail::RequireMap(*this);
+            U res;
+            for (auto const& [k, v]: Fields()) {
+                res[k] = v.template get<typename U::mapped_type>();
+            }
+            return res;
+        } else {
+            static_assert(!sizeof(U), "Value::get: unsupported type");
+        }
+    }
+
+    template<typename T>
+    static Value From(lua_State* L, T const& v);
+
+    // Raw storage, kept public for the code still being migrated off the old ref type.
     lua_State* _L;
     int _ref;
 };
 
+template<typename T>
+void PushValue(lua_State* L, T const& v) {
+    using U = std::decay_t<T>;
+    if constexpr (std::is_same_v<U, bool>) {
+        lua_pushboolean(L, v);
+    } else if constexpr (std::is_integral_v<U>) {
+        lua_pushinteger(L, lua_Integer(v));
+    } else if constexpr (std::is_floating_point_v<U>) {
+        lua_pushnumber(L, lua_Number(v));
+    } else if constexpr (std::is_same_v<U, string> || std::is_same_v<U, string_view>) {
+        lua_pushlstring(L, v.data(), v.size());
+    } else if constexpr (std::is_same_v<U, char const*> || std::is_same_v<U, char*>) {
+        v ? lua_pushstring(L, v) : lua_pushnil(L);
+    } else if constexpr (std::is_same_v<U, std::nullptr_t>) {
+        lua_pushnil(L);
+    } else if constexpr (std::is_same_v<U, Bytes>) {
+        PushBytes(L, v);
+    } else if constexpr (std::is_base_of_v<Value, U>) {
+        v.Push(L);
+    } else if constexpr (detail::is_optional<U>::value) {
+        if (v) {
+            PushValue(L, *v);
+        } else {
+            lua_pushnil(L);
+        }
+    } else if constexpr (detail::is_vector<U>::value) {
+        lua_createtable(L, int(v.size()), 0);
+        int i = 1;
+        for (auto const& item: v) {
+            PushValue(L, item);
+            lua_rawseti(L, -2, i++);
+        }
+    } else if constexpr (detail::is_map<U>::value) {
+        lua_createtable(L, 0, int(v.size()));
+        for (auto const& kv: v) {
+            PushValue(L, kv.first);
+            PushValue(L, kv.second);
+            lua_settable(L, -3);
+        }
+    } else {
+        static_assert(!sizeof(U), "PushValue: unsupported type");
+    }
+}
 
-struct RADAPTER_API LuaUserData : LuaValue {
-    using LuaValue::LuaValue;
+template<typename T>
+Value Value::From(lua_State* L, T const& v) {
+    PushValue(L, v);
+    return Value(L, ConsumeTop);
+}
+
+void RADAPTER_API PushBytes(lua_State* L, Bytes const& v);
+RADAPTER_API Bytes* TestBytes(lua_State* L, int idx);
+
+using LuaValue = Value;
+
+struct RADAPTER_API LuaUserData : Value {
+    using Value::Value;
 
     using Dtor = void(*)(void*);
 

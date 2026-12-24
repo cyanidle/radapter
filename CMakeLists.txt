@@ -313,6 +313,11 @@ target_link_libraries(qmlcore_test PRIVATE radapter-sdk)
 add_test(NAME qmlcore COMMAND qmlcore_test)
 set_tests_properties(qmlcore PROPERTIES TIMEOUT 30)
 
+add_executable(value_test tests/value.cpp)
+target_link_libraries(value_test PRIVATE radapter-sdk)
+add_test(NAME value COMMAND value_test)
+set_tests_properties(value PROPERTIES TIMEOUT 30)
+
 file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.lua")
 
 foreach(test_file ${RADAPTER_TESTS})

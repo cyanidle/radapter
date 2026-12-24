@@ -173,8 +173,8 @@ string_view toSV(lua_State* L, int idx = -1) noexcept;
 QVariantList toArgs(lua_State* L, int from);
 bool isExitMarker(lua_State* L, int idx);
 void pushExitMarker(lua_State* L);
-void pushBytes(lua_State* L, QByteArray bytes);
-QByteArray* testBytes(lua_State* L, int idx);
+void pushBytes(lua_State* L, Bytes const& bytes);
+Bytes* testBytes(lua_State* L, int idx);
 /// Human readable binary leaves for logs and JSON-ish output.
 QVariant reprBinaries(QVariant v);
 /// The `sep` argument of get()/set() (default ':'), validated.

@@ -54,13 +54,11 @@ void builtin::help::PrintStack(lua_State* L, string msg) {
 #define luaL_tolstring radapter::compat::luaL_tolstring
 #endif
 
-static const char BytesMeta[] = "radapter.bytes";
-
-QByteArray* builtin::help::testBytes(lua_State* L, int idx) {
-    return static_cast<QByteArray*>(luaL_testudata(L, idx, BytesMeta));
+Bytes* builtin::help::testBytes(lua_State* L, int idx) {
+    return TestBytes(L, idx);
 }
 
-static QByteArray& checkBytes(lua_State* L, int idx) {
+static Bytes const& checkBytes(lua_State* L, int idx) {
     if (auto b = builtin::help::testBytes(L, idx)) {
         return *b;
     }
@@ -107,135 +105,25 @@ QVariant builtin::help::reprBinaries(QVariant v) {
     }
 }
 
-static int bytesToString(lua_State* L) {
-    auto repr = bytesRepr(checkBytes(L, 1));
-    lua_pushlstring(L, repr.data(), repr.size());
-    return 1;
-}
-
-static int bytesStr(lua_State* L) {
-    auto& b = checkBytes(L, 1);
-    lua_pushlstring(L, b.data(), size_t(b.size()));
-    return 1;
-}
-
-static int bytesHex(lua_State* L) {
-    auto hex = checkBytes(L, 1).toHex();
-    lua_pushlstring(L, hex.data(), size_t(hex.size()));
-    return 1;
-}
-
-static int bytesSize(lua_State* L) {
-    lua_pushinteger(L, checkBytes(L, 1).size());
-    return 1;
-}
-
-static qsizetype bytesPos(lua_Integer i, qsizetype size) {
-    return i < 0 ? size + i : i - 1;
-}
-
-static int bytesByte(lua_State* L) {
-    auto& b = checkBytes(L, 1);
-    auto pos = bytesPos(luaL_optinteger(L, 2, 1), b.size());
-    if (pos < 0 || b.size() <= pos) {
-        return 0;
-    }
-    lua_pushinteger(L, uint8_t(b[pos]));
-    return 1;
-}
-
-static int bytesSub(lua_State* L) {
-    auto& b = checkBytes(L, 1);
-    auto i = (std::max)(bytesPos(luaL_optinteger(L, 2, 1), b.size()), qsizetype(0));
-    auto j = (std::min)(bytesPos(luaL_optinteger(L, 3, -1), b.size()), b.size() - 1);
-    builtin::help::pushBytes(L, i > j ? QByteArray{} : b.mid(i, j - i + 1));
-    return 1;
-}
-
-static int bytesEq(lua_State* L) {
-    auto a = builtin::help::testBytes(L, 1);
-    auto b = builtin::help::testBytes(L, 2);
-    lua_pushboolean(L, a && b && *a == *b);
-    return 1;
-}
-
-static QByteArray concatOperand(lua_State* L, int idx) {
-    if (auto b = builtin::help::testBytes(L, idx)) {
-        return *b;
-    }
-    if (lua_type(L, idx) == LUA_TSTRING) {
-        size_t len;
-        auto s = lua_tolstring(L, idx, &len);
-        return QByteArray(s, qsizetype(len));
-    }
-    Raise("cannot concatenate bytes with a {}", luaL_typename(L, idx));
-}
-
-static int bytesConcat(lua_State* L) {
-    builtin::help::pushBytes(L, concatOperand(L, 1) + concatOperand(L, 2));
-    return 1;
-}
-
-static int bytesNewIndex(lua_State* L) {
-    return luaL_error(L, "bytes are immutable");
-}
-
-static int bytesIndex(lua_State* L) {
-    if (lua_type(L, 2) == LUA_TNUMBER) {
-        return bytesByte(L);
-    }
-    lua_pushvalue(L, 2);
-    lua_rawget(L, lua_upvalueindex(1));
-    return 1;
-}
-
-void builtin::help::pushBytes(lua_State* L, QByteArray bytes) {
-    if (!lua_checkstack(L, 4)) {
-        Raise("pushBytes(): out of stack space");
-    }
-    auto ud = lua_udata(L, sizeof(QByteArray));
-    new (ud) QByteArray(std::move(bytes));
-    if (luaL_newmetatable(L, BytesMeta)) {
-        luaL_Reg methods[] = {
-            {"str", builtin::protect<bytesStr>},
-            {"hex", builtin::protect<bytesHex>},
-            {"size", builtin::protect<bytesSize>},
-            {"byte", builtin::protect<bytesByte>},
-            {"sub", builtin::protect<bytesSub>},
-            {nullptr, nullptr},
-        };
-        lua_createtable(L, 0, 5);
-        luaL_setfuncs(L, methods, 0);
-        luaL_Reg meta[] = {
-            {"__gc", glua::dtor_for<QByteArray>},
-            {"__tostring", builtin::protect<bytesToString>},
-            {"__len", builtin::protect<bytesSize>},
-            {"__eq", bytesEq},
-            {"__concat", builtin::protect<bytesConcat>},
-            {"__newindex", bytesNewIndex},
-            {"__index", builtin::protect<bytesIndex>},
-            {nullptr, nullptr},
-        };
-        luaL_setfuncs(L, meta, 1);
-    }
-    lua_setmetatable(L, -2);
+void builtin::help::pushBytes(lua_State* L, Bytes const& bytes) {
+    PushBytes(L, bytes);
 }
 
 int builtin::api::Bytes(lua_State* L) {
     switch (lua_type(L, 1)) {
     case LUA_TNONE:
     case LUA_TNIL: {
-        help::pushBytes(L, {});
+        help::pushBytes(L, radapter::Bytes{});
         break;
     }
     case LUA_TSTRING: {
         size_t len;
         auto s = lua_tolstring(L, 1, &len);
-        help::pushBytes(L, QByteArray(s, qsizetype(len)));
+        help::pushBytes(L, radapter::Bytes(s, len));
         break;
     }
     case LUA_TTABLE: {
-        QByteArray b;
+        vector<uint8_t> b;
         for (int i = 1; ; ++i) {
             lua_rawgeti(L, 1, i);
             if (lua_isnil(L, -1)) {
@@ -247,10 +135,10 @@ int builtin::api::Bytes(lua_State* L) {
             if (!lua_isnumber(L, -1) || lua_Number(v) != n || v < 0 || 255 < v) {
                 Raise("bytes(): item #{} is not a byte (integer 0-255)", i);
             }
-            b.append(char(v));
+            b.push_back(uint8_t(v));
             lua_pop(L, 1);
         }
-        help::pushBytes(L, std::move(b));
+        help::pushBytes(L, radapter::Bytes(std::move(b)));
         break;
     }
     case LUA_TUSERDATA: {
@@ -734,7 +622,8 @@ void glua::Push(lua_State* L, QVariant const& val) {
         break;
     }
     case QMetaType::QByteArray: {
-        builtin::help::pushBytes(L, val.toByteArray());
+        auto ba = val.toByteArray();
+        builtin::help::pushBytes(L, Bytes(ba.constData(), size_t(ba.size())));
         break;
     }
     case QMetaType::QStringList: {
@@ -890,7 +779,7 @@ QVariant builtin::help::toQVar(lua_State* L, int idx) {
             return retained;
         }
         if (auto b = testBytes(L, idx)) {
-            return *b;
+            return QByteArray(reinterpret_cast<char const*>(b->data()), int(b->size()));
         }
         auto isWorker = lua_getmetatable(L, idx);
         if (isWorker) {
