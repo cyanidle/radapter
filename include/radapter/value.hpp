@@ -130,7 +130,8 @@ public:
     ///   get<bool>(), get<int>(), get<double>(), get<string>(), get<string_view>(),
     ///   get<Bytes>(), get<vector<T>>(), get<map<string, T>>(), get<optional<T>>()
     /// Calls returning views (string_view, Bytes) refer into the Lua value, valid
-    /// while this Value is alive.
+    /// while this Value is alive. Binary data is get<Bytes>() - a vector<uint8_t>
+    /// is a Lua list of numbers like any other vector.
     template<typename T>
     T get() const {
         using U = std::decay_t<T>;
@@ -149,9 +150,6 @@ public:
         } else if constexpr (std::is_same_v<U, Bytes>) {
             auto b = detail::GetBytes(*this);
             return Bytes(b.data(), b.size());
-        } else if constexpr (std::is_same_v<U, vector<uint8_t>>) {
-            auto b = detail::GetBytes(*this);
-            return vector<uint8_t>(b.begin(), b.end());
         } else if constexpr (detail::is_optional<U>::value) {
             if (IsNil()) {
                 return std::nullopt;
@@ -237,7 +235,10 @@ Value Value::From(lua_State* L, T const& v) {
 }
 
 void RADAPTER_API PushBytes(lua_State* L, Bytes const& v);
+void RADAPTER_API PushBytes(lua_State* L, Bytes&& v);
 RADAPTER_API Bytes* TestBytes(lua_State* L, int idx);
+/// `bytes[N]: 01 02 ...` - the `tostring(bytes)` form
+string RADAPTER_API BytesRepr(Bytes const& v);
 
 using LuaValue = Value;
 

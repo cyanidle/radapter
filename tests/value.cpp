@@ -59,6 +59,7 @@ int main() {
         auto d = Value::From(L, 3.5);
         check(d.get<double>() == 3.5, "double value");
         raises([&]{ d.get<int>(); }, "non-integral as int");
+        raises([&]{ Value::From(L, string_view("1.5")).get<double>(); }, "numeric string as double");
     }
     {
         auto b = Value::From(L, true);
@@ -84,7 +85,7 @@ int main() {
         auto v = Value::From(L, bin);
         check(v.IsBytes() && v.GetType() == Value::Type::Bytes, "bytes type");
         check(v.get<Bytes>() == bin, "bytes roundtrip");
-        check((v.get<vector<uint8_t>>() == vector<uint8_t>{1, 2, 3}), "bytes as vector");
+        raises([&]{ v.get<vector<uint8_t>>(); }, "bytes as a number list");
         raises([&]{ v.get<string_view>(); }, "bytes as string");
         raises([&]{ v.get<int>(); }, "bytes as int");
 
@@ -109,11 +110,15 @@ int main() {
         check(list.At(2).get<int>() == 2, "list item");
         check(list.At(9).IsNil(), "missing list item");
         check((list.get<vector<int>>() == vector<int>{1, 2, 3}), "list as vector");
+        check((list.get<vector<uint8_t>>() == vector<uint8_t>{1, 2, 3}), "list as bytes vector");
         auto items = list.Items();
         check(items.size() == 3 && items[0].get<int>() == 1 && items[2].get<int>() == 3, "items");
         raises([&]{ list.get<map<string, int>>(); }, "list as map");
         raises([&]{ list.get<vector<string>>(); }, "list of wrong type");
         check(list.Get("x").IsNil(), "Get on a list");
+        check(Value::From(L, vector<int>{}).get<vector<int>>().empty(), "empty list roundtrip");
+        check(Value::From(L, map<string, int>{}).get<map<string, int>>().empty(), "empty map roundtrip");
+        check(Value::From(L, map<string, int>{}).get<vector<int>>().empty(), "empty table as a list");
     }
 
     {

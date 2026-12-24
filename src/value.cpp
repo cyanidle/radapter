@@ -276,11 +276,12 @@ vector<std::pair<string, Value>> Value::Fields() const
             }
 #endif
             break;
-        default:
-            lua_pop(_L, 2);
-            lua_pop(_L, 1);
+        default: {
+            auto bad = lua_typename(_L, lua_type(_L, -2));
+            lua_settop(_L, top - 1);
             Raise("Value::Fields(): a table key must be a string or a number, but it is a {}",
-                  lua_typename(_L, lua_type(_L, -2)));
+                  bad);
+        }
         }
         res.emplace_back(std::move(key), Value(_L, -1));
         lua_pop(_L, 1);
@@ -340,7 +341,7 @@ bool GetBool(Value const& v)
 double GetDouble(Value const& v)
 {
     auto top = pushValue(v._L, v);
-    if (!lua_isnumber(v._L, top)) {
+    if (lua_type(v._L, top) != LUA_TNUMBER) {
         auto tn = v.TypeName();
         lua_pop(v._L, 1);
         Raise("expected a number, got a {}", tn);
@@ -405,16 +406,29 @@ string_view GetBytes(Value const& v)
     return res;
 }
 
+static bool emptyTable(Value const& v)
+{
+    if (!v.IsTable()) {
+        return false;
+    }
+    auto L = v._L;
+    v.Push(L);
+    lua_pushnil(L);
+    auto empty = lua_next(L, -2) == 0;
+    lua_pop(L, 1);
+    return empty;
+}
+
 void RequireList(Value const& v)
 {
-    if (!v.IsList()) {
+    if (!v.IsList() && !emptyTable(v)) {
         Raise("expected a list, got a {}", v.TypeName());
     }
 }
 
 void RequireMap(Value const& v)
 {
-    if (!v.IsMap()) {
+    if (!v.IsMap() && !emptyTable(v)) {
         Raise("expected a map, got a {}", v.TypeName());
     }
 }
@@ -487,7 +501,7 @@ static Bytes& checkBytes(lua_State* L, int idx)
     Raise("arg #{} is not bytes, but a {}", idx, luaL_typename(L, idx));
 }
 
-static string bytesRepr(Bytes const& b)
+string radapter::BytesRepr(Bytes const& b)
 {
     constexpr size_t cut = 32;
     auto res = fmt::format("bytes[{}]", b.size());
@@ -507,7 +521,7 @@ static string bytesRepr(Bytes const& b)
 
 static int bytesToString(lua_State* L)
 {
-    auto repr = bytesRepr(checkBytes(L, 1));
+    auto repr = BytesRepr(checkBytes(L, 1));
     lua_pushlstring(L, repr.data(), repr.size());
     return 1;
 }
@@ -615,11 +629,16 @@ static int bytesIndex(lua_State* L)
 
 void radapter::PushBytes(lua_State* L, Bytes const& bytes)
 {
+    PushBytes(L, Bytes(bytes));
+}
+
+void radapter::PushBytes(lua_State* L, Bytes&& bytes)
+{
     if (!lua_checkstack(L, 4)) {
         Raise("PushBytes(): out of stack space");
     }
     auto* ud = lua_udata(L, sizeof(Bytes));
-    new (ud) Bytes(bytes);
+    new (ud) Bytes(std::move(bytes));
     if (luaL_newmetatable(L, BytesMeta)) {
         luaL_Reg methods[] = {
             {"str", builtin::protect<bytesStr>},

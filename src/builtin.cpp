@@ -66,20 +66,7 @@ static Bytes const& checkBytes(lua_State* L, int idx) {
 }
 
 static string bytesRepr(QByteArray const& b) {
-    constexpr qsizetype cut = 32;
-    auto res = fmt::format("bytes[{}]", b.size());
-    if (b.isEmpty()) {
-        return res;
-    }
-    res += ':';
-    auto shown = (std::min)(b.size(), cut);
-    for (qsizetype i = 0; i < shown; ++i) {
-        res += fmt::format(" {:02x}", uint8_t(b[i]));
-    }
-    if (b.size() > cut) {
-        res += " ..";
-    }
-    return res;
+    return BytesRepr(Bytes(b.constData(), size_t(b.size())));
 }
 
 QVariant builtin::help::reprBinaries(QVariant v) {
@@ -779,7 +766,7 @@ QVariant builtin::help::toQVar(lua_State* L, int idx) {
             return retained;
         }
         if (auto b = testBytes(L, idx)) {
-            return QByteArray(reinterpret_cast<char const*>(b->data()), int(b->size()));
+            return QByteArray(reinterpret_cast<char const*>(b->data()), qsizetype(b->size()));
         }
         auto isWorker = lua_getmetatable(L, idx);
         if (isWorker) {
