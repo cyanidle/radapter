@@ -6,8 +6,6 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
     * Provide simple and type-safe ways to convert from/into native types
 
 2) We must investigate and list libraries that will be used to replace QT at different project parts
-    * deps: an option to prefer system libs; by default everything is fetched and compiled on-site,
-      exceptions: libpq, luajit (always system)
     * libuv for eventloops (bare C): the one loop — timers, tcp/pipe/udp, spawn, signals, poll;
       also replaces QTimer, the qctrlsignals dep (uv_signal) and the QLocal* TCP/pipe layer
         * Boost can be used for some system primitives where libuv
@@ -42,6 +40,7 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
         * both plugins built directly with options to bundle them statically (so`s by default)
     * zlib directly (compress2/uncompress); We may break compat wwith existing peers.
         * we can add lz4 as well
+        * zstd as well
     * QT stays for QML only: GUI build (Qt6 Gui/Qml/Quick/Widgets + QML modules) is the only
       place Qt is linked; the headless build has no Qt at all
     * PCRE2 for regex
@@ -55,3 +54,9 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
     * Plugin load should be cleanly abstracted in a way that would not cause symbols conflicts
 
 7) Breaking public API is allowed
+8) We should provide an option to prefer system libs. By default everything is fetched and compiled on site, exceptions:
+    * libpq
+    * luajit
+9) QRC should be replaced with a custom system that uses ASM on Unix systems and RC on Windows to bundle compressed bytes:
+    * the tool is compiled as part of project if needed (can be compiled separately: needed for cross-compile)
+    * uses zstd
