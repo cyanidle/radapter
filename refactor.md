@@ -22,9 +22,10 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
         * blocking API — must be driven non-blocking from libuv (uv_poll on its fd with
           response_timeout 0, or a per-port helper thread); CRC16 already exists in binary_worker.cpp
     * https://gitlab.com/libserialport/libserialport for the serial port (fd is libuv-pollable)
-    * CAN: SocketCAN directly on Linux (AF_CAN raw socket + uv_poll, can_filter for filters),
-      own in-process virtual backend for tests; pluggable backend registry for non-Linux
-      (SLCAN over serial first); libcanard stays for Cyphal
+    * For can we do need some kind of can plugin infra similar to qt, but simpler (socketcan, virtualcan for now only)
+        * backend registry name -> factory, loaded statically or via dlopen (own C-ABI, not Qt's
+          QCanBusFactory IID); Linux socketcan is an AF_CAN raw socket + uv_poll, can_filter for
+          filters; virtualcan is an in-process loopback bus for tests; libcanard stays for Cyphal
     * https://github.com/nodejs/llhttp (already used) + libuv tcp + std::filesystem for the
       HTTP server; own MIME table and URL/query parsing
     * libcurl (multi interface, driven by the libuv loop) for the HTTP client; OpenSSL for TLS
@@ -32,9 +33,9 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
     * https://github.com/redis/hiredis (already used) + its adapters/libuv.h for the event
       loop adapter instead of QSocketNotifier
     * libuv uv_spawn for the process worker (replaces QProcess)
-    * sqlite3 directly for sqlite (`type = "QSQLITE"` was the only backend used in-tree);
-      ODBC via nanodbc only if a real non-sqlite backend is needed — QPSQL/QMYSQL/QODBC-by-
-      driver-name are dropped
+    * Same goes for SQL: (postgre, sqlite for now only)
+        * sqlite3 + libpq used directly, own thin connection/driver layer instead of QSqlDatabase;
+          QSQLITE / QPSQL are the only types kept, QMYSQL/QODBC-by-driver-name are dropped
     * zlib directly (compress2/uncompress); must keep Qt's qCompress 4-byte big-endian length
       prefix in wire.hpp and websocket payloads so existing peers keep working
     * QT stays for QML only: GUI build (Qt6 Gui/Qml/Quick/Widgets + QML modules) is the only
