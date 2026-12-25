@@ -303,16 +303,11 @@ jv::JsonView radapter::ToJson(Value const& v, jv::Arena& alloc)
     switch (v.GetType()) {
     case Value::Type::Bool:
         return JsonView(v.get<bool>());
-    case Value::Type::Number: {
-        auto i = int64_t(0);
-        auto d = v.get<double>();
-        if (std::isfinite(d) && std::floor(d) == d
-            && d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
-            i = int64_t(d);
-            return JsonView(i);
+    case Value::Type::Number:
+        if (v.IsInteger()) {
+            return JsonView(v.get<int64_t>());
         }
-        return JsonView(d);
-    }
+        return JsonView(v.get<double>());
     case Value::Type::String: {
         auto s = v.get<string_view>();
         return JsonView(CopyString(s, alloc));

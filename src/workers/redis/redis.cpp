@@ -1,11 +1,8 @@
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
-#include <QTimer>
 #include "fmt/compile.h"
-#include "qtadapter.hpp"
 #include "redis_client.hpp"
-#include <QFile>
-#include <qcoreapplication.h>
+#include <memory>
 #include <set>
 #include "radapter/async_helpers.hpp"
 
@@ -73,15 +70,34 @@ RAD_DESCRIBE(StreamConfig) {
     RAD_MEMBER(mode);
 }
 
+// redis hash/stream fields are bulk strings: Lua scalars are stringified on write
+static string fieldString(Value const& v) {
+    switch (v.GetType()) {
+    case Value::Type::Nil:
+        return {};
+    case Value::Type::Bool:
+        return v.get<bool>() ? "true" : "false";
+    case Value::Type::Number:
+        return FormatNumber(v);
+    case Value::Type::String:
+        return string(v.get<string_view>());
+    case Value::Type::Bytes: {
+        auto b = v.get<Bytes>();
+        return string(reinterpret_cast<char const*>(b.data()), b.size());
+    }
+    default:
+        return {};
+    }
+}
+
 class Cache : public Worker
 {
-    Q_OBJECT
-
     CacheConfig config;
-    Client* client = nullptr;
-    Client* sub_client = nullptr;
-    QVariant state;
-    QString preped_hash_key;
+    std::unique_ptr<Client> client;
+    std::unique_ptr<Client> sub_client;
+    Value state;
+    string hash_key;
+    bool stopping = false;
 public:
     Cache(CacheConfig conf, Instance* inst) :
         Worker(inst,
@@ -90,31 +106,54 @@ public:
                "redis")
     {
         config = std::move(conf);
-        preped_hash_key = QString::fromStdString(config.hash_key.value_or(""));
-        client = new Client(config, this);
-        sub_client = new Client(config, this);
-        client->setObjectName(objectName());
-        sub_client->setObjectName(objectName() + "_sub");
-        connect(client, &Client::Error, this, [=](QString err){
-            Error("Error: {}", err);
-        });
-        auto onConnected = [=]{
-            bool ok = client->IsConnected() && sub_client->IsConnected();
-            if (ok && config.hash_key) {
+        hash_key = config.hash_key.value_or("");
+        state = Value::Map(_Inst->_L);
+        client = std::make_unique<Client>(config, this);
+        sub_client = std::make_unique<Client>(config, this);
+        auto onConnected = [this](bool) {
+            if (stopping) {
+                return;
+            }
+            if (client->IsConnected() && sub_client->IsConnected() && config.hash_key) {
                 subscribeToHash();
             }
         };
-        connect(client, &Client::ConnectedChanged, this, onConnected);
+        client->onConnected = onConnected;
         client->Start();
         if (config.mode & r) {
-            connect(sub_client, &Client::ConnectedChanged, this, onConnected);
+            sub_client->onConnected = onConnected;
             sub_client->Start();
         }
     }
+    ~Cache() override {
+        shutdown();
+    }
+    void Destroy() override {
+        shutdown();
+        Worker::Destroy();
+    }
+    void shutdown() {
+        stopping = true;
+        if (sub_client) {
+            sub_client->Detach();
+        }
+        if (client) {
+            client->Detach();
+        }
+    }
     void subscribeToHash() {
+        if (stopping) {
+            return;
+        }
         client->Execute({"CONFIG", "GET", "notify-keyspace-events"})
-            .ThenSync([this](QVariant res){
-                auto modes = res.toString().toStdString();
+            .ThenSync([this](Value res) {
+                string modes;
+                if (res.IsList() && res.Size() >= 2) {
+                    auto val = res.At(2);
+                    if (val.IsString()) {
+                        modes = val.get<string>();
+                    }
+                }
                 std::set<char> sorted{modes.begin(), modes.end()};
                 bool missing = sorted.find('E') == sorted.end()
                                || sorted.find('h') == sorted.end();
@@ -126,52 +165,68 @@ public:
                          "notify-keyspace-events",
                          string{sorted.begin(), sorted.end()}
                         });
-                } else {
-                    return fut::Resolved(QVariant{"OK"});
                 }
+                return fut::Resolved<Value>(Value::From(_Inst->_L, string_view("OK")));
             })
-            .ThenSync([this](QVariant res){
-                if (res != "OK") Raise("Could not enable keyevent notifications");
+            .ThenSync([this](Value res) {
+                if (stopping) {
+                    return;
+                }
+                if (!(res.IsString() && res.get<string_view>() == "OK")) {
+                    Raise("Could not enable keyevent notifications");
+                }
                 poll();
-                sub_client->PSubscribe(fmt::format("__keyevent@{}__:*", config.db), [this](Client::SubEvent ev){
-                    if (ev.message != preped_hash_key) return;
+                sub_client->PSubscribe(fmt::format("__keyevent@{}__:*", config.db.value),
+                                       [this](Client::SubEvent ev) {
+                    if (stopping || ev.message != hash_key) {
+                        return;
+                    }
                     poll();
                 });
             })
-            .CatchSync([this, ref = QPointer(this)](std::exception& e){
-                if (!ref) return;
+            .CatchSync([this](std::exception& e) {
+                if (stopping) {
+                    return;
+                }
                 Error("Could not subscribe to hash: {}", e.what());
                 sub_client->ReconnectLater();
                 client->ReconnectLater();
             });
     }
     void poll() {
-        assert(config.hash_key);
+        if (stopping || !config.hash_key) {
+            return;
+        }
         client->Execute({"HGETALL", *config.hash_key})
-            .ThenSync([this](QVariant resp){
-                if (resp.metaType().id() != QMetaType::QVariantList) {
-                    Error("error reading all keys: {}", resp.toString());
+            .ThenSync([this](Value resp) {
+                if (stopping) {
                     return;
                 }
-                auto list = resp.toList();
+                if (!resp.IsTable()) {
+                    Error("error reading all keys: {}", resp.TypeName());
+                    return;
+                }
+                auto list = resp.Items();
                 auto size = list.size();
                 size ^= size & 1; //make even
-                FlatMap flat;
-                for (auto i = 0; i < size; i += 2) {
-                    flat.push_back({list[i].toString().toStdString(), list[i+1]});
+                FlatValue flat;
+                flat.reserve(size / 2);
+                for (size_t i = 0; i < size; i += 2) {
+                    flat.push_back({fieldString(list[i]), list[i + 1]});
                 }
-                QVariant unflat;
+                Value unflat = Value::Map(_Inst->_L);
                 Unflatten(unflat, flat);
-                QVariant diff;
+                Value diff = Value::Map(_Inst->_L);
                 if (MergePatch(state, unflat, &diff)) {
-                    emit SendMsg(FromQVariant(_Inst->_L, diff));
+                    emit SendMsg(diff);
                 }
             })
-            .CatchSync([this, ref = QPointer(this)](std::exception& e) {
-                if (!ref) return;
+            .CatchSync([this](std::exception& e) {
+                if (stopping) {
+                    return;
+                }
                 Error("Could not read hash {} => {}", *config.hash_key, e.what());
             });
-
     }
     void OnMsg(Value const& raw) override {
         if (!(config.mode & w)) {
@@ -182,22 +237,27 @@ public:
             Error("cannot handle msg: hash_key not set!");
             return;
         }
-        FlatMap flat;
-        Flatten(flat, ToQVariant(raw));
+        FlatValue flat;
+        Flatten(flat, raw);
         RedisCmd cmd("HMSET");
         cmd.Arg(*config.hash_key);
         for (auto& [k, v]: flat) {
             cmd.Arg(k);
-            cmd.Temp(v.toString().toStdString());
+            cmd.Temp(fieldString(v));
         }
         client->Execute(cmd)
-            .ThenSync([this](QVariant resp){
-                if (resp != "OK") {
-                    Error("non-ok responce: {}", resp.toString());
+            .ThenSync([this](Value resp) {
+                if (stopping) {
+                    return;
+                }
+                if (!(resp.IsString() && resp.get<string_view>() == "OK")) {
+                    Error("non-ok responce: {}", resp.TypeName());
                 }
             })
-            .CatchSync([this, ref = QPointer(this)](std::exception& e){
-                if (!ref) return;
+            .CatchSync([this](std::exception& e) {
+                if (stopping) {
+                    return;
+                }
                 Error("error writing: {}", e.what());
             });
     }
@@ -246,28 +306,35 @@ public:
 
 class Stream : public Worker
 {
-    Q_OBJECT
-
     StreamConfig config;
-    Client* client = nullptr;
-    Client* read_client = nullptr;
+    std::unique_ptr<Client> client;
+    std::unique_ptr<Client> read_client;
     string lastId;
-
     string lastIdKey;
+    bool stopping = false;
+
 public:
     void saveLastId() {
+        if (stopping) {
+            return;
+        }
         client->Execute({"SET", lastIdKey, lastId})
-            .CatchSync([this, ref = QPointer(this)](std::exception& e) mutable {
-                if (!ref) return;
+            .CatchSync([this](std::exception& e) {
+                if (stopping) {
+                    return;
+                }
                 Error("Could not save last id: {}", e.what());
             });
     }
     void loadIdAndRead() {
         client->Execute({"GET", lastIdKey})
-            .AtLastSync([this, ref = QPointer(this)](Result<QVariant> res) mutable noexcept {
-                if (!ref) return;
+            .AtLastSync([this](Result<Value> res) noexcept {
+                if (stopping) {
+                    return;
+                }
                 try {
-                    lastId = res.get().toString().toStdString();
+                    auto v = res.get();
+                    lastId = v.IsString() ? v.get<string>() : string{};
                 } catch (std::exception& e) {
                     Error("Could not get last id: {}", e.what());
                 }
@@ -291,37 +358,57 @@ public:
             config.persistent_prefix.value,
             config.instance_id.value,
             config.stream_key);
-        client = new Client(config, this);
-        client->setObjectName(objectName());
+        client = std::make_unique<Client>(config, this);
         client->Start();
         if (config.mode & r) {
-            read_client = new Client(config, this);
-            read_client->setObjectName(objectName()+"_read");
-            read_client->Start();
-            connect(read_client, &Client::ConnectedChanged, this, [this](bool state){
-                if (state) {
-                    if (config.start_from == persistent_id) {
-                        loadIdAndRead();
-                    } else {
-                        if (config.start_from == start) {
-                            lastId = "0-0";
-                        } else {
-                            lastId = "$";
-                        }
-                        nextRead();
-                    }
+            read_client = std::make_unique<Client>(config, this);
+            read_client->onConnected = [this](bool state) {
+                if (stopping || !state) {
+                    return;
                 }
-            });
+                if (config.start_from == persistent_id) {
+                    loadIdAndRead();
+                } else {
+                    if (config.start_from == start) {
+                        lastId = "0-0";
+                    } else {
+                        lastId = "$";
+                    }
+                    nextRead();
+                }
+            };
+            read_client->Start();
+        }
+    }
+    ~Stream() override {
+        shutdown();
+    }
+    void Destroy() override {
+        shutdown();
+        Worker::Destroy();
+    }
+    void shutdown() {
+        stopping = true;
+        if (read_client) {
+            read_client->Detach();
+        }
+        if (client) {
+            client->Detach();
         }
     }
     void nextRead() {
+        if (stopping) {
+            return;
+        }
         read_client
             ->Execute({"XREAD", "COUNT", std::to_string(config.entries_per_read.value),
                  "BLOCK", std::to_string(config.block_timeout.value),
                  "STREAMS", config.stream_key, lastId,
             })
-            .AtLastSync([this, ref = QPointer(this)](Result<QVariant> resp){
-                if (!ref) return;
+            .AtLastSync([this](Result<Value> resp) noexcept {
+                if (stopping) {
+                    return;
+                }
                 try {
                     parseReply(resp.get());
                     nextRead();
@@ -330,30 +417,44 @@ public:
                 }
             });
     }
-    void parseReply(QVariant resp) {
-        if (!resp.isValid())
-            return;
-        if (resp.metaType().id() != QMetaType::QVariantList) {
-            Error("error reading stream: non list received {}", resp.typeName() ? resp.typeName() : "<unk>");
+    void parseReply(Value const& resp) {
+        if (!resp.IsValid() || resp.IsNil()) {
             return;
         }
-        auto entries = resp.toList().value(0).toList().value(1).toList();
-        for (auto& e: entries) {
-            auto pair = e.toList();
-            auto nextId = pair.value(0).toString().toStdString();
+        if (!resp.IsTable()) {
+            Error("error reading stream: non list received {}", resp.TypeName());
+            return;
+        }
+        auto outer = resp.At(1);
+        if (!outer.IsList() || outer.Size() < 2) {
+            return;
+        }
+        auto entries = outer.At(2);
+        if (!entries.IsTable()) {
+            return;
+        }
+        for (auto const& e: entries.Items()) {
+            if (!e.IsList() || e.Size() < 2) {
+                continue;
+            }
+            auto nextId = fieldString(e.At(1));
             if (!nextId.empty()) {
                 lastId = std::move(nextId);
             }
-            auto fields = pair.value(1).toList();
-            auto size = fields.size();
-            size ^= size & 1;
-            FlatMap values;
-            for (auto i = 0; i < size; i += 2) {
-                values.push_back({fields[i].toString().toStdString(), fields[i+1]});
+            auto fields = e.At(2);
+            if (!fields.IsTable()) {
+                continue;
             }
-            QVariant unflat;
+            auto items = fields.Items();
+            auto size = items.size();
+            size ^= size & 1;
+            FlatValue values;
+            for (size_t i = 0; i < size; i += 2) {
+                values.push_back({fieldString(items[i]), items[i+1]});
+            }
+            Value unflat = Value::Map(_Inst->_L);
             Unflatten(unflat, values);
-            emit SendMsg(FromQVariant(_Inst->_L, unflat));
+            emit SendMsg(unflat);
         }
         saveLastId();
     }
@@ -362,8 +463,8 @@ public:
             Warn("writing is disabled");
             return;
         }
-        FlatMap flat;
-        Flatten(flat, ToQVariant(raw));
+        FlatValue flat;
+        Flatten(flat, raw);
         RedisCmd cmd("XADD");
         cmd.Arg(config.stream_key);
         cmd.Arg("MAXLEN");
@@ -372,10 +473,12 @@ public:
         cmd.Arg("*");
         for (auto& [k, v]: flat) {
             cmd.Arg(k);
-            cmd.Temp(v.toString().toStdString());
+            cmd.Temp(fieldString(v));
         }
-        client->Execute(cmd).CatchSync([this, ref = QPointer(this)](std::exception& e){
-            if (!ref) return;
+        client->Execute(cmd).CatchSync([this](std::exception& e) {
+            if (stopping) {
+                return;
+            }
             Error("could not write stream: {}", e.what());
         });
     }
@@ -392,5 +495,3 @@ void radapter::builtin::workers::redis(Instance* inst) {
     inst->RegisterWorker<redis::Stream>("RedisStream");
     inst->RegisterSchema("RedisStream", SchemaFor<redis::StreamConfig>);
 }
-
-#include "redis.moc"

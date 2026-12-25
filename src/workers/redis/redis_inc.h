@@ -7,7 +7,9 @@
 #pragma warning(push)
 #pragma warning(disable:4200)
 #endif
+#include "hiredis.h"
 #include "async.h"
+#include "adapters/libuv.h"
 #ifndef _WIN32
 #pragma GCC diagnostic pop
 #else

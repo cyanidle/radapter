@@ -1,167 +1,228 @@
 #include "redis_client.hpp"
-#include "fmt/compile.h"
-#include "qtadapter.hpp"
-#include <QTimer>
 #include "redis_inc.h"
+#include "fmt/compile.h"
 
 using namespace radapter;
 using namespace radapter::redis;
 
-static QVariant parseReply(redisReply* reply)
+struct Pending {
+    Promise<Value> promise;
+};
+
+struct Client::Impl
 {
-    if (!reply) {
-        return {};
-    }
-    auto array = QVariantList{};
-    switch (reply->type) {
-    case REDIS_REPLY_STRING:
-        return QString(reply->str);
-    case REDIS_REPLY_ARRAY:
-        for (size_t i = 0; i < reply->elements; ++i) {
-            array.append(parseReply(reply->element[i]));
-        }
-        return array;
-    case REDIS_REPLY_INTEGER:
-        return reply->integer;
-    case REDIS_REPLY_NIL:
-        return {};
-    case REDIS_REPLY_STATUS:
-        return QString(reply->str);
-    case REDIS_REPLY_ERROR:
-        throw std::runtime_error(reply->str);
-    case REDIS_REPLY_DOUBLE:
-        return reply->dval;
-    case REDIS_REPLY_BOOL:
-        return bool(reply->integer);
-    case REDIS_REPLY_MAP:
-        throw std::runtime_error("REDIS_REPLY_MAP Unsupported");
-    case REDIS_REPLY_SET:
-        for (size_t i = 0; i < reply->elements; ++i) {
-            array.append(parseReply(reply->element[i]));
-        }
-        return array;
-    case REDIS_REPLY_ATTR:
-        throw std::runtime_error("REDIS_REPLY_ATTR Unsupported");
-    case REDIS_REPLY_PUSH:
-        throw std::runtime_error("REDIS_REPLY_PUSH Unsupported");
-    case REDIS_REPLY_BIGNUM:
-        return QString(reply->str);
-    case REDIS_REPLY_VERB:
-        return QString(reply->str);
-    default:
-        return {};
-    }
-}
-
-struct Client::Impl {
-
-    static void connectCallback(const redisAsyncContext *context, int status)
+    static void pushReply(lua_State* L, redisReply* reply)
     {
-        auto adapter = static_cast<Client*>(context->data);
+        if (!lua_checkstack(L, 4)) {
+            Raise("redis: no Lua stack space");
+        }
+        if (!reply) {
+            lua_pushnil(L);
+            return;
+        }
+        switch (reply->type) {
+        case REDIS_REPLY_STRING:
+        case REDIS_REPLY_STATUS:
+        case REDIS_REPLY_BIGNUM:
+        case REDIS_REPLY_VERB:
+            lua_pushlstring(L, reply->str ? reply->str : "", reply->len);
+            break;
+        case REDIS_REPLY_INTEGER:
+            lua_pushinteger(L, reply->integer);
+            break;
+        case REDIS_REPLY_DOUBLE:
+            lua_pushnumber(L, reply->dval);
+            break;
+        case REDIS_REPLY_BOOL:
+            lua_pushboolean(L, int(reply->integer & 1));
+            break;
+        case REDIS_REPLY_NIL:
+            lua_pushnil(L);
+            break;
+        case REDIS_REPLY_ARRAY:
+        case REDIS_REPLY_SET: {
+            auto top = lua_gettop(L);
+            lua_createtable(L, int(reply->elements), 0);
+            for (size_t i = 0; i < reply->elements; ++i) {
+                try {
+                    pushReply(L, reply->element[i]);
+                } catch (...) {
+                    lua_settop(L, top);
+                    throw;
+                }
+                lua_rawseti(L, -2, lua_Integer(i + 1));
+            }
+            break;
+        }
+        case REDIS_REPLY_ERROR:
+            Raise("{}", string_view(reply->str ? reply->str : "", reply->len));
+        case REDIS_REPLY_MAP:
+            Raise("REDIS_REPLY_MAP Unsupported");
+        case REDIS_REPLY_ATTR:
+            Raise("REDIS_REPLY_ATTR Unsupported");
+        case REDIS_REPLY_PUSH:
+            Raise("REDIS_REPLY_PUSH Unsupported");
+        default:
+            lua_pushnil(L);
+            break;
+        }
+    }
+
+    static void connectCallback(const redisAsyncContext* context, int status)
+    {
+        auto* client = static_cast<Client*>(context->data);
+        if (client->detached) {
+            client->ctx = nullptr;
+            return;
+        }
         if (status != REDIS_OK) {
-            adapter->ctx = nullptr; // hiredis frees the failed context once this callback returns
-            emit adapter->Error(context->errstr);
-            adapter->ReconnectLater();
+            client->ctx = nullptr; // hiredis frees the failed context once this callback returns
+            client->reportError(context->errstr);
+            client->ReconnectLater();
         } else {
-            redisAsyncCommand(adapter->ctx, Impl::dbCallback, nullptr, "SELECT %d", adapter->config.db.value);
+            redisAsyncCommand(client->ctx, &Impl::dbCallback, nullptr, "SELECT %d",
+                              int(client->config.db.value));
         }
     }
 
-    static void disconnectCallback(const redisAsyncContext *context, int)
+    static void disconnectCallback(const redisAsyncContext* context, int)
     {
-        auto adapter = static_cast<Client*>(context->data);
-        adapter->ctx = nullptr; // the context is freed as soon as this callback returns
-        adapter->ok = false;
-        emit adapter->ConnectedChanged(false);
+        auto* client = static_cast<Client*>(context->data);
+        client->ctx = nullptr; // the context is freed as soon as this callback returns
+        if (client->detached) {
+            return;
+        }
+        client->ok = false;
+        if (client->logger) {
+            client->logger->Warn("disconnected");
+        }
+        if (client->onConnected) {
+            client->onConnected(false);
+        }
+        client->ReconnectLater();
     }
 
-    static void privateCallback(redisAsyncContext* ctx, void *reply, void *_data) noexcept try
+    static void dbCallback(redisAsyncContext* ctx, void* rawReply, void*)
     {
-        auto cast = static_cast<redisReply*>(reply);
-        auto* data = static_cast<Data<QVariant>*>(_data);
-        auto promise = Promise<QVariant>(data);
-        // hack, todo: improve Future<> API
-        data->promises--;
-        Unref(data);
+        auto* client = static_cast<Client*>(ctx->data);
+        if (client->detached) {
+            return;
+        }
         try {
-            if (!cast) Raise("null reply");
-            promise(parseReply(cast));
+            auto* reply = static_cast<redisReply*>(rawReply);
+            if (!reply) {
+                Raise("null reply");
+            }
+            if (reply->type == REDIS_REPLY_ERROR) {
+                Raise("{}", string_view(reply->str ? reply->str : "", reply->len));
+            }
+            auto status = string_view(reply->str ? reply->str : "", reply->len);
+            if (reply->type != REDIS_REPLY_STATUS || status != "OK") {
+                Raise("Could not change db to {}", client->config.db.value);
+            }
+            client->ok = true;
+            if (client->logger) {
+                client->logger->Info("connected");
+            }
+            if (client->onConnected) {
+                client->onConnected(true);
+            }
+        } catch (std::exception& e) {
+            client->reportError(e.what());
+            client->ReconnectLater();
+        }
+    }
+
+    static void replyCallback(redisAsyncContext* ctx, void* rawReply, void* priv) noexcept try
+    {
+        auto* pending = static_cast<Pending*>(priv);
+        auto* client = static_cast<Client*>(ctx->data);
+        auto promise = std::move(pending->promise);
+        delete pending;
+        try {
+            auto* reply = static_cast<redisReply*>(rawReply);
+            if (!reply) {
+                Raise("null reply");
+            }
+            auto* L = client->L;
+            pushReply(L, reply);
+            promise(Value(L, ConsumeTop));
         } catch (...) {
             promise(std::current_exception());
         }
     } catch (std::exception& e) {
-        auto logger = static_cast<Client*>(static_cast<QObject*>(ctx->data))->logger;
-        if (logger) {
-            logger->Error("Exception in redis callback: {}", e.what());
-        }
+        auto* client = static_cast<Client*>(ctx->data);
+        client->reportError(fmt::format("Exception in redis callback: {}", e.what()));
     }
 
-    static void dbCallback(redisAsyncContext* ctx, void *reply, void*)
+    static void subCallback(redisAsyncContext* ctx, void* rawReply, void* priv) noexcept
     {
-        auto cast = static_cast<redisReply*>(reply);
-        auto adapter = static_cast<Client*>(ctx->data);
+        auto* client = static_cast<Client*>(ctx->data);
+        auto* sub = static_cast<Client::Subscriber*>(priv);
+        auto* reply = static_cast<redisReply*>(rawReply);
+        if (!reply) { // null reply = hiredis is freeing the context; this callback will not fire again
+            client->ForgetSubscription(sub);
+            return;
+        }
         try {
-            if (!cast) Raise("null reply");
-            auto resp = parseReply(cast);
-            if (resp != "OK") Raise("Could not change db to {}", adapter->config.db.value);
-            adapter->ok = true;
-            emit adapter->ConnectedChanged(true);
+            if (reply->type != REDIS_REPLY_ARRAY || reply->elements < 3) {
+                Raise("Invalid responce: small list?");
+            }
+            auto* type = reply->element[0];
+            if (!type || type->type != REDIS_REPLY_STRING) {
+                Raise("Invalid responce");
+            }
+            if (string_view(type->str, type->len) == "pmessage") {
+                if (reply->elements < 4) {
+                    Raise("Invalid responce: small list?");
+                }
+                auto* channel = reply->element[2];
+                auto* message = reply->element[3];
+                if (!channel || !message ||
+                    channel->type != REDIS_REPLY_STRING ||
+                    message->type != REDIS_REPLY_STRING) {
+                    Raise("Invalid responce: small list?");
+                }
+                (*sub)(Client::SubEvent{string(channel->str, channel->len),
+                                        string(message->str, message->len)});
+            }
         } catch (std::exception& e) {
-            emit adapter->Error(e.what());
-            adapter->ReconnectLater();
+            client->reportError(fmt::format("PSUB: {}", e.what()));
+            client->ReconnectLater();
         }
     }
-
 };
 
-radapter::redis::Client::Client(Config _conf, Worker *parent) :
-    QObject(parent),
-    config(std::move(_conf))
-{
-    logger = parent;
-    setObjectName(QString("Client(%1:%2)")
-                      .arg(config.host.value.c_str())
-                      .arg(config.port.value));
-}
+Client::Client(Config _conf, Worker* worker) :
+    config(std::move(_conf)),
+    loop(worker->_Inst->GetLoop()),
+    L(worker->_Inst->_L),
+    logger(worker)
+{}
 
 Client::~Client()
 {
-    if (ctx) {
-        redisAsyncDisconnect(ctx);
-        ctx = nullptr;
-    }
-    // redisAsyncDisconnect skips the context free while replies are pending;
-    // those subscriptions will never see their null delivery
-    for (auto& [glob, sub] : liveSubs) {
-        delete sub;
-    }
-    liveSubs.clear();
+    Detach();
 }
 
-void radapter::redis::Client::Start() {
-    connect(this, &redis::Client::Error, this, [this](auto err){
-        if (logger) {
-            logger->Error("{}", err);
-        }
-    });
-    connect(this, &redis::Client::ConnectedChanged, this, [this](bool _ok){
-        if (_ok) {
-            if (logger) {
-                logger->Info("connected");
-            }
-        } else {
-            if (logger) {
-                logger->Warn("disconnected");
-            }
-            ReconnectLater();
-        }
-    });
+void Client::Start()
+{
+    if (detached) {
+        return;
+    }
     doConnect();
 }
 
 bool Client::IsConnected() const
 {
     return ok;
+}
+
+void Client::reportError(string const& err)
+{
+    if (logger) {
+        logger->Error("{}", err);
+    }
 }
 
 static string redisFormat(const string_view *argv, size_t argc) {
@@ -172,54 +233,31 @@ static string redisFormat(const string_view *argv, size_t argc) {
     return res;
 }
 
-Future<QVariant> Client::Execute(const string_view *argv, size_t argc)
+Future<Value> Client::Execute(const string_view *argv, size_t argc)
 {
-    if (!ctx) {
-        return fut::Rejected<QVariant>(Err("Not connected"));
+    if (!ctx || detached) {
+        return fut::Rejected<Value>(Err("Not connected"));
     }
     if (!argc) {
-        return fut::Rejected<QVariant>(Err("Empty command"));
+        return fut::Rejected<Value>(Err("Empty command"));
     }
     string prep;
     try {
         prep = redisFormat(argv, argc);
     } catch (...) {
-        return fut::Rejected<QVariant>(std::current_exception());
+        return fut::Rejected<Value>(std::current_exception());
     }
-    auto promise = Promise<QVariant>{};
+    Promise<Value> promise;
     auto fut = promise.GetFuture();
-    auto status = redisAsyncFormattedCommand(ctx, Impl::privateCallback, fut.PeekState(), prep.c_str(), prep.size());
+    auto* pending = new Pending{std::move(promise)};
+    auto status = redisAsyncFormattedCommand(ctx, &Impl::replyCallback, pending, prep.c_str(), prep.size());
     if (status != REDIS_OK) {
-        promise(Err("Could not run command: {} => ", argv[0], ctx->errstr));
+        pending->promise(Err("Could not run command: {} => {}",
+                             argv[0], ctx->errstr ? ctx->errstr : ""));
+        delete pending;
         ReconnectLater();
-    } else {
-        fut.PeekState()->promises++; // hack, todo: improve Future<> API
-        AddRef(fut.PeekState());
     }
     return fut;
-}
-
-static void subCallback(redisAsyncContext* ctx, void *reply, void *_data) noexcept
-{
-    auto adapter = static_cast<Client*>(ctx->data);
-    auto cast = static_cast<redisReply*>(reply);
-    auto* data = static_cast<Client::Subscriber*>(_data);
-    if (!cast) { // null reply = hiredis is freeing the context; this callback will not fire again
-        adapter->ForgetSubscription(data);
-        return;
-    }
-    try {
-        auto r = parseReply(cast).toStringList();
-        if (r.size() < 3) {
-            Raise("Invalid responce: small list?");
-        }
-        if (r[0] == "pmessage") {
-            (*data)(Client::SubEvent{std::move(r[2]), std::move(r[3])});
-        }
-    } catch (std::exception& e) {
-        emit adapter->Error(QString("PSUB: ") + e.what());
-        adapter->ReconnectLater();
-    }
 }
 
 void Client::PSubscribe(string_view glob, Subscriber _sub)
@@ -228,7 +266,7 @@ void Client::PSubscribe(string_view glob, Subscriber _sub)
         Raise("Not connected");
     }
     auto* sub = new Subscriber(std::move(_sub));
-    auto status = redisAsyncCommand(ctx, subCallback, sub, "PSUBSCRIBE %s", string{glob}.c_str());
+    auto status = redisAsyncCommand(ctx, &Impl::subCallback, sub, "PSUBSCRIBE %s", string{glob}.c_str());
     if (status != REDIS_OK) {
         delete sub;
         Raise("Could not psubscribe to: {}", glob);
@@ -251,33 +289,75 @@ void Client::ForgetSubscription(Subscriber const* sub)
     }
 }
 
-void radapter::redis::Client::doConnect() {
-    if (ctx) {
-        redisAsyncFree(ctx);
-        ctx = nullptr;
+void Client::doConnect()
+{
+    if (detached) {
+        return;
     }
-    if (adapter) {
-        delete adapter;
-        adapter = nullptr;
+    if (ctx) {
+        auto* old = ctx;
+        ctx = nullptr;
+        redisAsyncFree(old);
+        // its disconnect callback ran ReconnectLater(), which a pending flag must suppress
     }
     reconPending = false;
-    adapter = new QtRedisAdapter{this};
     auto options = redisOptions{};
     REDIS_OPTIONS_SET_TCP(&options, config.host.value.c_str(), config.port);
-    ctx = redisAsyncConnectWithOptions(&options);
-    ctx->data = this;
-    adapter->SetContext(ctx);
-    redisAsyncSetConnectCallback(ctx, Impl::connectCallback);
-    redisAsyncSetDisconnectCallback(ctx, Impl::disconnectCallback);
-    if (ctx->err) {
-        emit Error(ctx->errstr);
+    auto* fresh = redisAsyncConnectWithOptions(&options);
+    if (!fresh) {
+        reportError("Could not create redis context");
         ReconnectLater();
+        return;
     }
+    if (fresh->err) {
+        string err = fresh->errstr;
+        redisAsyncFree(fresh);
+        reportError(err);
+        ReconnectLater();
+        return;
+    }
+    fresh->data = this;
+    if (redisLibuvAttach(fresh, loop->Handle()) != REDIS_OK) {
+        fresh->ev.cleanup = nullptr;
+        redisAsyncFree(fresh);
+        reportError("Could not attach redis context to the event loop");
+        ReconnectLater();
+        return;
+    }
+    ctx = fresh;
+    redisAsyncSetConnectCallback(ctx, &Impl::connectCallback);
+    redisAsyncSetDisconnectCallback(ctx, &Impl::disconnectCallback);
 }
 
 void Client::ReconnectLater()
 {
-    if (reconPending) return;
+    if (detached || reconPending) {
+        return;
+    }
     reconPending = true;
-    QTimer::singleShot(int(config.reconnect_timeout), this, &Client::doConnect);
+    reconTimer = loop->StartTimer(config.reconnect_timeout.value, [this] {
+        reconTimer = 0;
+        doConnect();
+    });
+}
+
+void Client::Detach()
+{
+    detached = true;
+    logger = nullptr;
+    onConnected = nullptr;
+    if (reconTimer) {
+        loop->StopTimer(reconTimer);
+        reconTimer = 0;
+    }
+    reconPending = false;
+    if (ctx) {
+        auto* ac = ctx;
+        ctx = nullptr;
+        redisAsyncFree(ac);
+    }
+    for (auto& [glob, sub] : liveSubs) {
+        delete sub;
+    }
+    liveSubs.clear();
 }

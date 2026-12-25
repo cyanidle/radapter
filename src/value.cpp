@@ -192,6 +192,26 @@ const char* Value::TypeName() const
 bool Value::IsNil() const { return GetType() == Type::Nil; }
 bool Value::IsBool() const { return GetType() == Type::Bool; }
 bool Value::IsNumber() const { return GetType() == Type::Number; }
+
+bool Value::IsInteger() const
+{
+    if (!_L || !lua_checkstack(_L, 2)) {
+        return false;
+    }
+    auto top = pushValue(_L, *this);
+    bool res = false;
+    if (lua_type(_L, top) == LUA_TNUMBER) {
+#ifdef RADAPTER_JIT
+        auto d = lua_tonumber(_L, top);
+        res = std::isfinite(d) && std::floor(d) == d
+            && d >= -9223372036854775808.0 && d < 9223372036854775808.0;
+#else
+        res = lua_isinteger(_L, top) != 0;
+#endif
+    }
+    lua_settop(_L, top - 1);
+    return res;
+}
 bool Value::IsString() const { return GetType() == Type::String; }
 bool Value::IsBytes() const { return GetType() == Type::Bytes; }
 bool Value::IsTable() const { return GetType() == Type::Table; }
@@ -720,4 +740,15 @@ void radapter::PushBytes(lua_State* L, Bytes&& bytes)
         luaL_setfuncs(L, meta, 1);
     }
     lua_setmetatable(L, -2);
+}
+
+string radapter::FormatNumber(Value const& v)
+{
+    if (v.GetType() != Value::Type::Number) {
+        Raise("FormatNumber: not a number, but a {}", v.TypeName());
+    }
+    if (v.IsInteger()) {
+        return fmt::format("{}", v.get<int64_t>());
+    }
+    return fmt::format("{}", v.get<double>());
 }

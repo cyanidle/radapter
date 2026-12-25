@@ -2,10 +2,11 @@
 
 #include "future/future.hpp"
 #include "radapter/radapter.hpp"
+#include "radapter/loop.hpp"
 #include <forward_list>
+#include <functional>
 #include <map>
 
-class QtRedisAdapter;
 struct redisAsyncContext;
 
 namespace radapter::redis {
@@ -48,45 +49,47 @@ private:
 
 using namespace fut;
 
-class Client : public QObject {
-    Q_OBJECT
-
+class Client {
     Config config;
+    Loop* loop;
+    lua_State* L;
     bool ok = false;
     bool reconPending = false;
-    QtRedisAdapter* adapter{};
-    redisAsyncContext* ctx{};
+    bool detached = false;
+    Loop::Id reconTimer = 0;
+    redisAsyncContext* ctx = nullptr;
+    Worker* logger = nullptr;
 public:
-    // weak: hiredis callbacks may fire while the owning worker is mid-destruction
-    QPointer<Worker> logger;
+    // called from the redis callbacks while this client is attached to its worker
+    std::function<void(bool)> onConnected;
 
-    Client(Config conf, Worker* parent);
-    ~Client() override;
+    Client(Config conf, Worker* worker);
+    ~Client();
     void Start();
     bool IsConnected() const;
     void ReconnectLater();
-    fut::Future<QVariant> Execute(const string_view* argv, size_t argc);
-    fut::Future<QVariant> Execute(std::initializer_list<string_view> args) {
+    // stop delivering anything to the worker and release the hiredis context
+    void Detach();
+    fut::Future<Value> Execute(const string_view* argv, size_t argc);
+    fut::Future<Value> Execute(std::initializer_list<string_view> args) {
         return Execute(&*args.begin(), args.size());
     }
     struct SubEvent {
-        QString channel;
-        QString message;
+        string channel;
+        string message;
     };
     using Subscriber = std::function<void(SubEvent)>;
     void PSubscribe(string_view glob, Subscriber sub);
-    // hiredis fires a subscription callback one last time with a null reply
-    // while freeing the context; that is the cue to release the Subscriber
-    void ForgetSubscription(Subscriber const* sub);
-    fut::Future<QVariant> Execute(RedisCmd const& args) {
+    fut::Future<Value> Execute(RedisCmd const& args) {
         return Execute(args.args.data(), args.args.size());
     }
-signals:
-    void Error(QString err);
-    void ConnectedChanged(bool state);
 private:
     struct Impl;
     void doConnect();
+    void reportError(string const& err);
+    // hiredis fires a subscription callback one last time with a null reply
+    // while freeing the context; that is the cue to release the Subscriber
+    void ForgetSubscription(Subscriber const* sub);
     std::map<std::string, Subscriber*> liveSubs;
 };
 

@@ -236,6 +236,13 @@ void RADAPTER_API Unflatten(QVariant& out, FlatMap const& flat);
 //! @return amount of affected keys
 size_t RADAPTER_API MergePatch(QVariant& out, QVariant const& patch, QVariant* diff = nullptr);
 
+// The same over Value trees: keys joined as "a:b:[0]:c", values are Lua handles
+using FlatValue = vector<KeyVal<Value>>;
+void RADAPTER_API Flatten(FlatValue& out, Value const& input);
+void RADAPTER_API Unflatten(Value& out, FlatValue const& flat);
+//! @return amount of affected keys
+size_t RADAPTER_API MergePatch(Value& out, Value const& patch, Value* diff = nullptr);
+
 namespace gui
 {
 // Only available in GUI builds

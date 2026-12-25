@@ -111,6 +111,8 @@ public:
     bool IsNil() const;
     bool IsBool() const;
     bool IsNumber() const;
+    /// a number holding an exact 64-bit integer (Lua integer; under JIT, an integral double)
+    bool IsInteger() const;
     bool IsString() const;
     bool IsBytes() const;
     bool IsTable() const;
@@ -265,6 +267,8 @@ Value Value::From(lua_State* L, T const& v) {
 
 void RADAPTER_API PushBytes(lua_State* L, Bytes const& v);
 void RADAPTER_API PushBytes(lua_State* L, Bytes&& v);
+/// a number as text: integers exact, doubles shortest round-trip
+string RADAPTER_API FormatNumber(Value const& v);
 RADAPTER_API Bytes* TestBytes(lua_State* L, int idx);
 /// `bytes[N]: 01 02 ...` - the `tostring(bytes)` form
 string RADAPTER_API BytesRepr(Bytes const& v);
