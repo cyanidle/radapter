@@ -1,82 +1,83 @@
 #pragma once
-#include "radapter/radapter.hpp"
-#include "builtin.hpp"
 #include "modbus_settings.hpp"
-#include <QModbusDevice>
-#include <QModbusTcpClient>
-#include <QTimer>
-#include <QQueue>
-#include <QPointer>
-#include <QtEndian>
-#include <QModbusRtuSerialClient>
+#include "modbus_proto.hpp"
 #include "modbus_units.hpp"
+#include <functional>
+#include <memory>
 
-class QModbusServer;
+namespace radapter::modbus {
 
-namespace radapter::modbus
-{
-
-using Callback = std::function<void(QModbusDataUnit ok, std::exception_ptr except)>;
+using ModbusCallback = std::function<void(DataUnit, std::exception_ptr)>;
 
 struct Request {
-    QPointer<QObject> ctx;
     int slave_id = 0;
-    QModbusDataUnit unit;
-    Callback cb;
+    bool write = false;
+    unsigned timeout = 150;
+    DataUnit unit;
+    ModbusCallback cb;
 };
 
-class MasterDevice : public QObject {
-    Q_OBJECT
-
-    bool started = false;
-    bool busy = false;
-    QTimer* frameGap = nullptr;
-    QTimer* reconnect = nullptr;
-    QModbusClient* device = nullptr;
-    QQueue<Request> reads;
-    QQueue<Request> writes;
-    Device config;
-    string connectionString;
+class MasterDevice {
 public:
-    MasterDevice(RtuDevice config, QObject* parent);
-    MasterDevice(TcpDevice config, QObject* parent);
+    using StateFn = std::function<void(bool)>;
+    using SubId = uint64_t;
+
+    MasterDevice(Instance* inst, TcpDevice const& cfg);
+    MasterDevice(Instance* inst, RtuDevice const& cfg);
+    ~MasterDevice();
+    MasterDevice(MasterDevice const&) = delete;
+    MasterDevice& operator=(MasterDevice const&) = delete;
+
+    string const& Label() const;
+    bool IsConnected() const;
+
+    SubId Subscribe(StateFn cb);
+    void Unsubscribe(SubId id);
+
     void Start();
+    void Execute(Request req);
+    void Close();
 
-    enum Op {
-        op_read,
-        op_write,
-    };
-
-    void Execute(Op op, Request req);
-signals:
-    void ConnectedChanged(bool state);
 private:
-    MasterDevice(Device const& conf, QObject* parent);
-    void nextReq();
-    void doConnect();
+    struct Impl;
+    std::shared_ptr<Impl> impl;
 };
 
-class SlaveDevice : public QObject {
-    Q_OBJECT
-
-    bool started = false;
-    QPointer<Worker> claimer;
-    QTimer* reconnect = nullptr;
-    ::QModbusServer* server = nullptr;
-    Device config;
-    string connectionString;
+class SlaveDevice {
 public:
-    SlaveDevice(RtuDevice config, QObject* parent);
-    SlaveDevice(TcpDevice config, QObject* parent);
+    using WrittenFn = std::function<void(RegisterType, uint16_t, uint16_t)>;
 
-    //! a server can host exactly one ModbusSlave (single server address + map)
-    ::QModbusServer* Claim(Worker* by);
+    SlaveDevice(Instance* inst, TcpDevice const& cfg);
+    SlaveDevice(Instance* inst, RtuDevice const& cfg);
+    ~SlaveDevice();
+    SlaveDevice(SlaveDevice const&) = delete;
+    SlaveDevice& operator=(SlaveDevice const&) = delete;
+
+    string const& Label() const;
     void Start();
-signals:
-    void ConnectedChanged(bool state);
+    void Close();
+    void Claim(Worker* by);
+    void Unclaim(Worker* by);
+
+    void SetAddress(uint16_t address);
+    void DefineBank(RegisterType bank, uint16_t base, uint16_t count);
+    bool SetData(RegisterType bank, uint16_t address, vector<uint16_t> const& words);
+    uint16_t GetData(RegisterType bank, uint16_t address) const;
+    void SetOnWritten(WrittenFn cb);
+
 private:
-    SlaveDevice(Device const& conf, QObject* parent);
-    void doListen();
+    struct Impl;
+    std::shared_ptr<Impl> impl;
 };
+
+Value PushDevice(lua_State* L, std::shared_ptr<MasterDevice> dev);
+Value PushDevice(lua_State* L, std::shared_ptr<SlaveDevice> dev);
+
+void Parse(std::shared_ptr<MasterDevice>& out, Value const& conf, TraceFrame const& frame = {});
+void Parse(std::shared_ptr<SlaveDevice>& out, Value const& conf, TraceFrame const& frame = {});
+void Dump(std::shared_ptr<MasterDevice> const& in, Value& out);
+void Dump(std::shared_ptr<SlaveDevice> const& in, Value& out);
+void PopulateSchema(std::shared_ptr<MasterDevice>&, Value& schema);
+void PopulateSchema(std::shared_ptr<SlaveDevice>&, Value& schema);
 
 }

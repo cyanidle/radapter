@@ -159,13 +159,13 @@ local mb_registers = {
 }
 
 local mb_slave = ModbusSlave {
-    device = TcpModbusServer { host = "0.0.0.0", port = 11502 },
+    device = TcpModbusServer { host = "0.0.0.0", port = 11505 },
     slave_id = 1,
     registers = mb_registers,
 }
 
 local mb_master = ModbusMaster {
-    device = TcpModbusDevice { host = "127.0.0.1", port = 11502 },
+    device = TcpModbusDevice { host = "127.0.0.1", port = 11505 },
     slave_id = 1,
     poll_rate = 100,
     registers = mb_registers,

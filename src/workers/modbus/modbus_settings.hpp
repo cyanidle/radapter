@@ -2,6 +2,7 @@
 
 #include "builtin.hpp"
 #include "radapter/config.hpp"
+#include <memory>
 
 namespace radapter::modbus
 {
@@ -52,8 +53,8 @@ DESCRIBE("modbus::RegisterValueType", RegisterValueType, void) {
 }
 
 struct RegisterPacking {
-    WithDefault<ByteOrder> byte = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? little : big;
-    WithDefault<ByteOrder> word = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? little : big;
+    WithDefault<ByteOrder> byte = HostLittle ? little : big;
+    WithDefault<ByteOrder> word = HostLittle ? little : big;
 };
 DESCRIBE("modbus::RegisterPacking", RegisterPacking, void) {
     MEMBER("byte", &_::byte);
@@ -186,7 +187,7 @@ DESCRIBE("modbus::ManualQuery", ManualQuery, void) {
 }
 
 struct MasterConfig : WorkerConfig {
-    MasterDevice* device;
+    std::shared_ptr<MasterDevice> device;
     WithDefault<unsigned> response_time = 150u;
     WithDefault<unsigned> poll_rate = 500u;
     WithDefault<unsigned> write_retries = 3u;

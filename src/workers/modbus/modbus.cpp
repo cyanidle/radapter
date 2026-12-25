@@ -1,32 +1,38 @@
 #include "modbus_device.hpp"
-
-#ifdef __GNUC__
-#pragma GCC diagnostic ignored "-Wnull-dereference"
-#endif
+#include "builtin.hpp"
+#include "radapter/loop.hpp"
+#include <unordered_map>
 
 namespace radapter::modbus
 {
 
 class Master : public Worker
 {
-    Q_OBJECT
-public:
     MasterConfig config;
+    std::shared_ptr<MasterDevice> device;
     PreparedReads reads;
     PreparedWrites writable;
     struct InFlight {
-        QModbusDataUnit unit;
+        DataUnit unit;
         unsigned retriesLeft{};
     };
     std::unordered_map<string, InFlight> inFlight;
-    QMap<string, QVariant> currentState;
+    map<string, optional<RegValue>> currentState;
+    Loop* loop = nullptr;
+    Loop::Id pollTimer = 0;
+    bool connected = false;
+    MasterDevice::SubId stateSub = 0;
+    std::shared_ptr<int> alive = std::make_shared<int>(0);
+
+public:
     Master(MasterConfig conf, Instance* parent) :
         Worker(parent,
-               EnsureName(conf, fmt::format("{}/slave:{}", conf.device->objectName().toStdString(),
-                                            conf.slave_id)),
+               EnsureName(conf, fmt::format("{}/slave:{}", conf.device->Label(), conf.slave_id)),
                "modbus")
     {
         config = std::move(conf);
+        device = config.device;
+        loop = _Inst->GetLoop();
         validateRegisters(config.registers);
         if (config.queries) {
             reads = prepareManualReads(config.registers, *config.queries);
@@ -41,27 +47,90 @@ public:
                     fields.push_back(reg.key);
             AdvertiseFields(fields);
         }
-        QTimer* poller = new QTimer(this);
-        poller->setInterval(int(config.poll_rate));
-        poller->callOnTimeout(this, &Master::poll);
-        connect(config.device, &MasterDevice::ConnectedChanged, this, [=](bool state){
-            if (state) {
-                poller->start();
-                emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"state", "ConnectedState"}}));
-            } else {
-                poller->stop();
-                emit SendEvent(FromQVariant(_Inst->_L, QVariantMap{{"state", "UnconnectedState"}}));
+        stateSub = device->Subscribe([this, weak = std::weak_ptr<int>(alive)](bool state) {
+            if (!weak.lock()) {
+                return;
             }
+            onConnectionState(state);
         });
-        config.device->Start();
+        device->Start();
+        loop->Post([this, weak = std::weak_ptr<int>(alive)] {
+            if (!weak.lock()) {
+                return;
+            }
+            onConnectionState(device->IsConnected());
+        });
     }
+
+    ~Master() override {
+        cleanup();
+    }
+
+    void Destroy() override {
+        cleanup();
+        Worker::Destroy();
+    }
+
+    void cleanup() {
+        alive.reset();
+        stopPolling();
+        if (device && stateSub) {
+            device->Unsubscribe(stateSub);
+            stateSub = 0;
+        }
+    }
+
+    void onConnectionState(bool state) {
+        if (state == connected) {
+            return;
+        }
+        connected = state;
+        if (state) {
+            startPolling();
+            emit SendEvent(connectionEvent("ConnectedState"));
+        } else {
+            stopPolling();
+            emit SendEvent(connectionEvent("UnconnectedState"));
+        }
+    }
+
+    Value connectionEvent(string_view state) const {
+        auto* L = _Inst->_L;
+        auto event = Value::Map(L);
+        event.Set("state", Value::From(L, state));
+        return event;
+    }
+
+    void startPolling() {
+        if (pollTimer) {
+            return;
+        }
+        pollTimer = loop->StartTimer(config.poll_rate, [this, weak = std::weak_ptr<int>(alive)] {
+            if (!weak.lock()) {
+                return;
+            }
+            poll();
+        }, true);
+    }
+
+    void stopPolling() {
+        if (pollTimer) {
+            loop->StopTimer(pollTimer);
+            pollTimer = 0;
+        }
+    }
+
     void poll() {
         for (auto& merged: reads) {
             Request req;
             req.slave_id = config.slave_id;
+            req.timeout = config.response_time;
             req.unit = merged.unit;
-            req.ctx = this;
-            req.cb = [this, src = &merged](QModbusDataUnit result, std::exception_ptr except){
+            req.cb = [this, weak = std::weak_ptr<int>(alive), src = &merged](
+                DataUnit result, std::exception_ptr except) {
+                if (!weak.lock()) {
+                    return;
+                }
                 if (except) {
                     try {
                         std::rethrow_exception(except);
@@ -72,43 +141,47 @@ public:
                 }
                 parsePoll(*src, result);
             };
-            config.device->Execute(MasterDevice::op_read, std::move(req));
+            device->Execute(std::move(req));
         }
     }
-    void parsePoll(MergedRead const& read, QModbusDataUnit const& resp) {
+
+    void parsePoll(MergedRead const& read, DataUnit const& resp) {
         uint16_t data[2];
-        FlatMap diff;
+        FlatValue diff;
+        auto* L = _Inst->_L;
         for (auto& reg: read.regs) {
-            data[0] = resp.value(reg.index - resp.startAddress());
+            data[0] = resp.value(uint16_t(reg.index - int(resp.start)));
+            data[1] = 0;
             if (reg.sizeOf == 4) {
-                data[1] = resp.value(reg.index + 1 - resp.startAddress());
+                data[1] = resp.value(uint16_t(reg.index + 1 - int(resp.start)));
             }
-            auto asVariant = decodeRegister(reg, data);
+            auto value = decodeRegister(reg, data);
             auto& current = currentState[reg.key];
-            if (current != asVariant) {
-                current = std::move(asVariant);
-                diff.push_back({reg.key, current});
+            if (!current || *current != value) {
+                current = value;
+                diff.push_back({reg.key, value.toLua(L)});
             }
         }
         if (!diff.empty()) {
-            QVariant unflat;
+            Value unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(FromQVariant(_Inst->_L, unflat));
+            emit SendMsg(unflat);
         }
     }
+
     void OnMsg(Value const& raw) override {
-        FlatMap flat;
-        Flatten(flat, ToQVariant(raw));
+        FlatValue flat;
+        Flatten(flat, raw);
         for (auto& [k, v]: flat) {
-            if (!v.isValid()) continue;
+            if (!v.IsValid() || v.IsNil()) continue;
             auto it = writable.find(k);
-            if (it == writable.end()) continue; //warn?
+            if (it == writable.end()) continue;
             auto& reg = it->second;
             if (reg.validator) {
                 try {
                     auto res = Await(reg.validator->Call({}));
                     if (!(res.IsBool() && res.get<bool>())) {
-                        Debug("Writing {} with => {} failed validation", k, v.toString());
+                        Debug("Writing {} with => {} failed validation", k, valueRepr(v));
                         continue;
                     }
                 } catch (std::exception& e) {
@@ -116,25 +189,31 @@ public:
                     continue;
                 }
             }
-            QVector<uint16_t> words;
+            vector<uint16_t> words;
             if (!encodeRegister(reg, v, words)) {
-                Warn("could not encode '{}' <= {}", k, v.toString());
+                Warn("could not encode '{}' <= {}", k, valueRepr(v));
                 continue;
             }
-            QModbusDataUnit unit;
-            unit.setRegisterType(reg.mbType);
-            unit.setStartAddress(reg.index);
-            unit.setValues(words);
-            inFlight[k] = {unit, config.write_retries};
-            write(std::move(unit), &reg, std::move(v));
+            DataUnit unit;
+            unit.type = reg.mbType;
+            unit.start = uint16_t(reg.index);
+            unit.values = words;
+            inFlight[k] = InFlight{unit, config.write_retries};
+            write(unit, &reg, v);
         }
     }
-    void write(QModbusDataUnit const& unit, const PreparedWriteRegister* reg, QVariant v) {
+
+    void write(DataUnit unit, PreparedWriteRegister const* reg, Value v) {
         Request req;
-        req.unit = unit;
-        req.ctx = this;
         req.slave_id = config.slave_id;
-        req.cb = [this, reg, v = reg->writeOnly ? std::move(v) : QVariant{}](QModbusDataUnit, std::exception_ptr except) mutable {
+        req.write = true;
+        req.timeout = config.response_time;
+        req.unit = unit;
+        req.cb = [this, weak = std::weak_ptr<int>(alive), reg, v = reg->writeOnly ? v : Value{}](
+            DataUnit, std::exception_ptr except) mutable {
+            if (!weak.lock()) {
+                return;
+            }
             if (except) {
                 try {
                     std::rethrow_exception(except);
@@ -146,9 +225,10 @@ public:
                 ok(reg, std::move(v));
             }
         };
-        config.device->Execute(MasterDevice::op_write, std::move(req));
+        device->Execute(std::move(req));
     }
-    void retry(const PreparedWriteRegister* reg, QVariant v) {
+
+    void retry(PreparedWriteRegister const* reg, Value v) {
         Info("retrying '{}'", reg->key);
         auto it = inFlight.find(reg->key);
         if (it == inFlight.end()) {
@@ -156,18 +236,19 @@ public:
             return;
         }
         if (it->second.retriesLeft == 0) {
-            Error("could not write '{}' for {} times",
-                    reg->key, config.write_retries.value);
+            Error("could not write '{}' for {} times", reg->key, config.write_retries.value);
             return;
         }
         it->second.retriesLeft--;
         write(it->second.unit, reg, std::move(v));
     }
-    void ok(const PreparedWriteRegister* reg, QVariant v) {
+
+    void ok(PreparedWriteRegister const* reg, Value v) {
         if (reg->writeOnly) {
-            QVariant diff;
-            Unflatten(diff, {{reg->key, std::move(v)}});
-            emit SendMsg(FromQVariant(_Inst->_L, diff));
+            FlatValue diff{{reg->key, v}};
+            Value unflat;
+            Unflatten(unflat, diff);
+            emit SendMsg(unflat);
         }
         inFlight.erase(reg->key);
     }
@@ -181,8 +262,7 @@ static radapter::Value makeDevice(radapter::Instance* inst, radapter::vector<rad
     if (args.empty()) Raise("device config expected");
     T dev;
     Parse(dev, args[0]);
-    QObject* device = new Device(std::move(dev), inst);
-    return builtin::help::FromQObject(inst->_L, device);
+    return modbus::PushDevice(inst->_L, std::make_shared<Device>(inst, dev));
 }
 
 void radapter::builtin::workers::modbus(Instance* inst) {
@@ -203,5 +283,3 @@ void radapter::builtin::workers::modbus(Instance* inst) {
 
     modbus::RegisterSlave(inst);
 }
-
-#include "modbus.moc"

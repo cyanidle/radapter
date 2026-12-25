@@ -1,6 +1,7 @@
 #ifndef RADAPTER_COMMON_HPP
 #define RADAPTER_COMMON_HPP
 
+#include <QtGlobal>
 #include <filesystem>
 #include <map>
 #include <vector>
@@ -16,6 +17,8 @@ using std::string_view;
 using std::string;
 using std::vector;
 using std::map;
+
+extern const bool RADAPTER_API HostLittle;
 
 }
 

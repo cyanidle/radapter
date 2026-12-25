@@ -241,6 +241,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::websockets
     radapter::sqlite3
     radapter::pq
+    radapter::lightmodbus
     Boost::coroutine2)
 
 if (CMAKE_BUILD_TYPE MATCHES "Debug")
@@ -355,6 +356,9 @@ foreach(test_file ${RADAPTER_TESTS})
     if(test_name MATCHES "^can")
         # Qt's virtualcan bus is machine-wide, so these tests must not run concurrently
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30 RESOURCE_LOCK can_virtual_bus)
+    endif()
+    if(test_name STREQUAL "modbus_rtu")
+        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 20)
     endif()
 endforeach()
 

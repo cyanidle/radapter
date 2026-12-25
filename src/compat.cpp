@@ -1,8 +1,16 @@
 #include "builtin.hpp"
 #include "radapter/radapter.hpp"
 #include "glua/glua.hpp"
+#include <cstring>
 
 using namespace radapter;
+
+const bool radapter::HostLittle = [] {
+    uint16_t v = 1;
+    unsigned char b = 0;
+    std::memcpy(&b, &v, 1);
+    return b == 1;
+}();
 
 int radapter::compat::lua_absindex (lua_State *L, int i) {
     if (i < 0 && i > LUA_REGISTRYINDEX)

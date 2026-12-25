@@ -1,15 +1,11 @@
 #include "modbus_device.hpp"
-#include <QModbusServer>
-
-#ifdef __GNUC__
-#pragma GCC diagnostic ignored "-Wnull-dereference"
-#endif
+#include "builtin.hpp"
 
 namespace radapter::modbus
 {
 
 struct SlaveConfig : WorkerConfig {
-    SlaveDevice* device;
+    std::shared_ptr<SlaveDevice> device;
 };
 DESCRIBE("modbus::SlaveConfig", SlaveConfig, void) {
     PARENT(WorkerConfig);
@@ -18,23 +14,22 @@ DESCRIBE("modbus::SlaveConfig", SlaveConfig, void) {
 
 class Slave : public Worker
 {
-    Q_OBJECT
-public:
     SlaveConfig config;
-    QModbusServer* server = nullptr;
+    std::shared_ptr<SlaveDevice> device;
     PreparedWrites all;
     vector<PreparedRegister> sortedHolding, sortedCoils, sortedDI, sortedInput;
-    QMap<string, QVariant> currentState;
-    bool applying = false;
+    map<string, optional<RegValue>> currentState;
+    std::shared_ptr<int> alive = std::make_shared<int>(0);
 
+public:
     Slave(SlaveConfig conf, Instance* parent) :
         Worker(parent,
-               EnsureName(conf, fmt::format("{}/slave:{}", conf.device->objectName().toStdString(),
-                                            conf.slave_id)),
+               EnsureName(conf, fmt::format("{}/slave:{}", conf.device->Label(), conf.slave_id)),
                "modbus")
     {
         config = std::move(conf);
-        server = config.device->Claim(this);
+        device = config.device;
+        device->Claim(this);
         validateRegisters(config.registers);
         all = prepareWrites(config.registers, true);
         sortedHolding = prepareReadableSorted(config.registers.holding, true);
@@ -42,22 +37,28 @@ public:
         sortedDI = prepareReadableSorted(config.registers.di, true);
         sortedInput = prepareReadableSorted(config.registers.input, true);
 
-        server->setServerAddress(config.slave_id);
-        QModbusDataUnitMap map;
-        auto addRange = [&](vector<PreparedRegister> const& regs, QModbusDataUnit::RegisterType t) {
-            if (regs.empty()) return;
+        device->SetAddress(uint16_t(config.slave_id));
+        auto addRange = [&](vector<PreparedRegister> const& regs, RegisterType bank) {
+            if (regs.empty()) {
+                return;
+            }
             auto lo = regs.front().index;
             auto hi = regs.back().index + regs.back().sizeOf / 2;
-            map.insert(t, QModbusDataUnit{t, lo, uint16_t(hi - lo)});
+            device->DefineBank(bank, uint16_t(lo), uint16_t(hi - lo));
         };
-        addRange(sortedHolding, QModbusDataUnit::HoldingRegisters);
-        addRange(sortedCoils, QModbusDataUnit::Coils);
-        addRange(sortedDI, QModbusDataUnit::DiscreteInputs);
-        addRange(sortedInput, QModbusDataUnit::InputRegisters);
-        server->setMap(map);
+        addRange(sortedHolding, holding);
+        addRange(sortedCoils, coil);
+        addRange(sortedDI, di);
+        addRange(sortedInput, input);
 
-        connect(server, &QModbusServer::dataWritten, this, &Slave::onDataWritten);
-        config.device->Start();
+        device->SetOnWritten(
+            [this, weak = std::weak_ptr<int>(alive)](RegisterType type, uint16_t address, uint16_t size) {
+                if (!weak.lock()) {
+                    return;
+                }
+                onDataWritten(type, address, size);
+            });
+        device->Start();
 
         if (TagsEnabled()) {
             vector<string> fields;
@@ -72,66 +73,81 @@ public:
         }
     }
 
-    void onDataWritten(QModbusDataUnit::RegisterType type, int address, int size) {
-        if (applying) return;
-        auto* sorted = [&]() -> vector<PreparedRegister>* {
-            switch (type) {
-            case QModbusDataUnit::HoldingRegisters: return &sortedHolding;
-            case QModbusDataUnit::Coils: return &sortedCoils;
-            case QModbusDataUnit::DiscreteInputs: return &sortedDI;
-            case QModbusDataUnit::InputRegisters: return &sortedInput;
-            default: return nullptr;
-            }
-        }();
-        if (!sorted) return;
-        FlatMap diff;
+    ~Slave() override {
+        cleanup();
+    }
+
+    void Destroy() override {
+        cleanup();
+        Worker::Destroy();
+    }
+
+    void cleanup() {
+        alive.reset();
+        if (device) {
+            device->SetOnWritten({});
+            device->Unclaim(this);
+            device->Close();
+        }
+    }
+
+    vector<PreparedRegister>* sortedFor(RegisterType type) {
+        switch (type) {
+        case holding: return &sortedHolding;
+        case coil: return &sortedCoils;
+        case di: return &sortedDI;
+        case input: return &sortedInput;
+        }
+        return nullptr;
+    }
+
+    void onDataWritten(RegisterType type, uint16_t address, uint16_t size) {
+        auto* sorted = sortedFor(type);
+        if (!sorted) {
+            return;
+        }
+        FlatValue diff;
+        auto* L = _Inst->_L;
         uint16_t data[2];
         for (auto& reg: *sorted) {
-            if (reg.index + reg.sizeOf / 2 <= address) continue;
-            if (reg.index >= address + size) break;
-            data[0] = data[1] = 0;
-            server->data(type, uint16_t(reg.index), &data[0]);
+            if (reg.index + reg.sizeOf / 2 <= int(address)) continue;
+            if (reg.index >= int(address) + int(size)) break;
+            data[0] = device->GetData(type, uint16_t(reg.index));
+            data[1] = 0;
             if (reg.sizeOf == 4) {
-                server->data(type, uint16_t(reg.index + 1), &data[1]);
+                data[1] = device->GetData(type, uint16_t(reg.index + 1));
             }
-            auto asVariant = decodeRegister(reg, data);
+            auto value = decodeRegister(reg, data);
             auto& current = currentState[reg.key];
-            if (current != asVariant) {
-                current = std::move(asVariant);
-                diff.push_back({reg.key, current});
+            if (!current || *current != value) {
+                current = value;
+                diff.push_back({reg.key, value.toLua(L)});
             }
         }
         if (!diff.empty()) {
-            QVariant unflat;
+            Value unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(FromQVariant(_Inst->_L, unflat));
+            emit SendMsg(unflat);
         }
     }
 
     void OnMsg(Value const& raw) override {
-        FlatMap flat;
-        Flatten(flat, ToQVariant(raw));
+        FlatValue flat;
+        Flatten(flat, raw);
         for (auto& [k, v]: flat) {
-            if (!v.isValid()) continue;
+            if (!v.IsValid() || v.IsNil()) continue;
             auto it = all.find(k);
             if (it == all.end()) continue;
             auto& reg = it->second;
-            QVector<uint16_t> words;
+            vector<uint16_t> words;
             if (!encodeRegister(reg, v, words)) {
-                Warn("could not encode '{}' <= {}", k, v.toString());
+                Warn("could not encode '{}' <= {}", k, valueRepr(v));
                 continue;
             }
-            QModbusDataUnit unit;
-            unit.setRegisterType(reg.mbType);
-            unit.setStartAddress(reg.index);
-            unit.setValues(words);
-            applying = true;
-            auto ok = server->setData(unit);
-            applying = false;
-            if (!ok) {
-                Warn("could not set '{}': {}", k, server->errorString());
+            if (!device->SetData(reg.mbType, uint16_t(reg.index), words)) {
+                Warn("could not set '{}': address out of range", k);
             } else {
-                currentState[k] = v;
+                currentState[k] = decodeWords(reg, words);
             }
         }
     }
@@ -143,5 +159,3 @@ void RegisterSlave(Instance* inst) {
 }
 
 }
-
-#include "modbus_slave.moc"

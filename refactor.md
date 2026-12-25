@@ -22,7 +22,7 @@ ONLY the part for choosing libraries list is to be edited by agent after user ap
       Qt resources / qt_add_resources / rcc
     * https://github.com/Jacajack/liblightmodbus for Modbus client+server
         * CRC16 already exists in binary_worker.cpp
-    * ASIO for serial port
+    * serial port: libuv uv_poll + POSIX termios (hand-rolled, no asio)
     * For CAN we do need some kind of can plugin infra similar to qt, but simpler (socketcan, virtualcan for now only)
         * backend registry name -> factory, loaded statically or via dlopen (own C-ABI, not Qt's
           QCanBusFactory IID); Linux socketcan is an AF_CAN raw socket + uv_poll, can_filter for

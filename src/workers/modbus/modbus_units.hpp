@@ -1,10 +1,67 @@
 #pragma once
 #include "modbus_settings.hpp"
-#include "qmodbusdataunit.h"
-#include <QtEndian>
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstring>
+#include <cstdlib>
+#include <limits>
 
 namespace radapter::modbus
 {
+
+struct DataUnit {
+    RegisterType type{};
+    uint16_t start = 0;
+    vector<uint16_t> values;
+
+    uint16_t startAddress() const { return start; }
+    uint16_t valueCount() const { return uint16_t(values.size()); }
+    uint16_t value(uint16_t idx) const { return values.at(idx); }
+};
+
+struct RegValue {
+    enum class Kind { Bool, Int, Double };
+    Kind kind = Kind::Int;
+    bool b = false;
+    int64_t i = 0;
+    double d = 0;
+
+    static RegValue fromBool(bool v) { RegValue r; r.kind = Kind::Bool; r.b = v; return r; }
+    static RegValue fromInt(int64_t v) { RegValue r; r.kind = Kind::Int; r.i = v; return r; }
+    static RegValue fromDouble(double v) { RegValue r; r.kind = Kind::Double; r.d = v; return r; }
+
+    bool operator==(RegValue const& o) const {
+        if (kind != o.kind) return false;
+        switch (kind) {
+        case Kind::Bool: return b == o.b;
+        case Kind::Int: return i == o.i;
+        case Kind::Double: return d == o.d;
+        }
+        return false;
+    }
+    bool operator!=(RegValue const& o) const { return !(*this == o); }
+
+    Value toLua(lua_State* L) const {
+        switch (kind) {
+        case Kind::Bool: return Value::From(L, b);
+        case Kind::Int: return Value::From(L, i);
+        case Kind::Double: return Value::From(L, d);
+        }
+        return {};
+    }
+};
+
+[[maybe_unused]]
+static string valueRepr(Value const& v) {
+    switch (v.GetType()) {
+    case Value::Type::Bool: return v.get<bool>() ? "true" : "false";
+    case Value::Type::Number: return FormatNumber(v);
+    case Value::Type::String: return fmt::format("'{}'", v.get<string>());
+    case Value::Type::Bytes: return BytesRepr(v.get<Bytes>());
+    default: return v.TypeName();
+    }
+}
 
 struct PreparedRegister {
     string key;
@@ -17,12 +74,12 @@ struct PreparedRegister {
 
 struct PreparedWriteRegister : PreparedRegister {
     bool writeOnly{};
-    QModbusDataUnit::RegisterType mbType{};
+    RegisterType mbType{};
 };
 
 struct MergedRead {
     vector<PreparedRegister> regs;
-    QModbusDataUnit unit;
+    DataUnit unit;
 };
 
 using PreparedReads = vector<MergedRead>;
@@ -37,7 +94,7 @@ static int getSizeOf(RegisterValueType type) {
     case float32: return 4;
     case uint32: return 4;
     }
-    Q_UNREACHABLE();
+    std::abort();
 }
 
 template<typename T>
@@ -124,16 +181,17 @@ static vector<PreparedRegister> prepareReadableSorted(SingleTypeMap const& map, 
 static void mergeSingle(
     vector<MergedRead> & out,
     SingleTypeMap const& map,
-    QModbusDataUnit::RegisterType type)
+    RegisterType type)
 {
     auto sorted = prepareReadableSorted(map);
     MergedRead merge;
     for (auto& reg: sorted) {
-        auto setAsFirst = [&](auto& reg){
-            merge.regs.push_back(std::move(reg));
-            merge.unit.setRegisterType(type);
-            merge.unit.setStartAddress(reg.index);
-            merge.unit.setValueCount(uint16_t(reg.sizeOf/2));
+        auto setAsFirst = [&](PreparedRegister& r){
+            merge.unit = DataUnit{};
+            merge.unit.type = type;
+            merge.unit.start = uint16_t(r.index);
+            merge.unit.values.resize(size_t(r.sizeOf / 2), 0);
+            merge.regs.push_back(std::move(r));
         };
         if (merge.regs.empty()) {
             setAsFirst(reg);
@@ -142,10 +200,11 @@ static void mergeSingle(
         auto lastIdx = merge.regs.back().index;
         auto lastCount = merge.regs.back().sizeOf/2;
         if (reg.index == lastIdx + lastCount) {
+            merge.unit.values.resize(merge.unit.values.size() + size_t(reg.sizeOf / 2), 0);
             merge.regs.push_back(std::move(reg));
-            merge.unit.setValueCount(merge.unit.valueCount() + uint16_t(reg.sizeOf/2));
         } else {
             out.push_back(std::move(merge));
+            merge = MergedRead{};
             setAsFirst(reg);
         }
     }
@@ -157,25 +216,25 @@ static void mergeSingle(
 [[maybe_unused]]
 static PreparedReads prepareReads(RegistersMap const& map) {
     PreparedReads result;
-    mergeSingle(result, map.holding.value, QModbusDataUnit::HoldingRegisters);
-    mergeSingle(result, map.di.value, QModbusDataUnit::DiscreteInputs);
-    mergeSingle(result, map.input.value, QModbusDataUnit::InputRegisters);
-    mergeSingle(result, map.coils.value, QModbusDataUnit::Coils);
+    mergeSingle(result, map.holding.value, holding);
+    mergeSingle(result, map.di.value, di);
+    mergeSingle(result, map.input.value, input);
+    mergeSingle(result, map.coils.value, coil);
     return result;
 }
 
 static MergedRead prepareSingleManual(
     ManualQuery const& q,
     vector<PreparedRegister> const& regs,
-    QModbusDataUnit::RegisterType type)
+    RegisterType type)
 {
     MergedRead read;
-    read.unit.setRegisterType(type);
-    read.unit.setStartAddress(int(q.index));
-    read.unit.setValueCount(q.count);
+    read.unit.type = type;
+    read.unit.start = uint16_t(q.index);
+    read.unit.values.resize(q.count, 0);
     auto end = q.index + q.count;
     for (auto& r: regs) {
-        auto regEnd = r.index + r.sizeOf;
+        auto regEnd = r.index + r.sizeOf / 2;
         if (r.index >= int(q.index) && r.index < int(end)) {
             if (regEnd > int(end)) {
                 string_view name;
@@ -201,12 +260,12 @@ static PreparedReads prepareManualReads(RegistersMap const& map, vector<ManualQu
     for (auto& q: qs) {
         result.push_back([&]{
             switch (q.type) {
-            case holding: return prepareSingleManual(q, sortedHoldings, QModbusDataUnit::HoldingRegisters);
-            case coil: return prepareSingleManual(q, sortedCoils, QModbusDataUnit::Coils);
-            case di: return prepareSingleManual(q, sortedDI, QModbusDataUnit::DiscreteInputs);
-            case input: return prepareSingleManual(q, sortedInputs, QModbusDataUnit::InputRegisters);
+            case holding: return prepareSingleManual(q, sortedHoldings, holding);
+            case coil: return prepareSingleManual(q, sortedCoils, coil);
+            case di: return prepareSingleManual(q, sortedDI, di);
+            case input: return prepareSingleManual(q, sortedInputs, input);
             }
-            Q_UNREACHABLE();
+            std::abort();
         }());
     }
     return result;
@@ -218,7 +277,7 @@ using PreparedWrites = map<string, PreparedWriteRegister>;
 static PreparedWrites prepareWrites(RegistersMap const& map, bool include_read_only = false) {
     PreparedWrites result;
     vector<PreparedWriteRegister> regs;
-    auto add = [&](SingleTypeMap const& src, QModbusDataUnit::RegisterType t) {
+    auto add = [&](SingleTypeMap const& src, RegisterType t) {
         regs.clear();
         for (auto& [k, r]: src) {
             if (r.mode == RegisterMode::read && !include_read_only) {
@@ -251,69 +310,106 @@ static PreparedWrites prepareWrites(RegistersMap const& map, bool include_read_o
             result[r.key] = std::move(r);
         }
     };
-    add(map.coils.value, QModbusDataUnit::Coils);
-    add(map.di.value, QModbusDataUnit::DiscreteInputs);
-    add(map.holding.value, QModbusDataUnit::HoldingRegisters);
-    add(map.input.value, QModbusDataUnit::InputRegisters);
+    add(map.coils.value, coil);
+    add(map.di.value, di);
+    add(map.holding.value, holding);
+    add(map.input.value, input);
     return result;
 }
 
-[[maybe_unused]]
-static void applyPacking(QVector<uint16_t>& words, RegisterPacking pack) {
-    auto self = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? little : big;
+template<typename T>
+static T byteswap(T v) {
+    char buf[sizeof(T)];
+    std::memcpy(buf, &v, sizeof(T));
+    for (size_t i = 0; i < sizeof(T) / 2; ++i) {
+        std::swap(buf[i], buf[sizeof(T) - 1 - i]);
+    }
+    std::memcpy(&v, buf, sizeof(T));
+    return v;
+}
+
+static void applyPacking(vector<uint16_t>& words, RegisterPacking pack) {
+    auto self = HostLittle ? little : big;
     if (words.size() == 2 && self != pack.word) {
         std::swap(words[0], words[1]);
     }
     for (auto& word: words) {
         if (pack.byte == little) {
-            word = qToLittleEndian(word);
+            word = HostLittle ? word : byteswap(word);
         } else {
-            word = qToBigEndian(word);
+            word = HostLittle ? byteswap(word) : word;
         }
     }
 }
 
 template<typename T>
-static T parseWords(RegisterPacking packing, const void* val) {
+static T parseWords(RegisterPacking packing, void const* val) {
+    T v;
+    std::memcpy(&v, val, sizeof(T));
     if (packing.byte == big) {
-        return qFromBigEndian<T>(val);
-    } else {
-        return qFromLittleEndian<T>(val);
+        return HostLittle ? byteswap(v) : v;
     }
+    return HostLittle ? v : byteswap(v);
 }
 
 //! data must contain register words in poll order; word packing is applied here
 [[maybe_unused]]
-static QVariant decodeRegister(PreparedRegister const& reg, uint16_t (&data)[2]) {
-    constexpr auto self = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? little : big;
-    if (reg.packing.word != self) {
+static RegValue decodeRegister(PreparedRegister const& reg, uint16_t (&data)[2]) {
+    auto self = HostLittle ? little : big;
+    if (reg.sizeOf == 4 && reg.packing.word != self) {
         std::swap(data[0], data[1]);
     }
     switch (reg.type) {
     case defaultValueType: assert(false && "lib error"); std::abort();
-    case bit: return data[0] ? QVariant(true) : QVariant(false);
-    case uint16: return parseWords<uint16_t>(reg.packing, data);
-    case uint32: return parseWords<uint32_t>(reg.packing, data);
-    case float32: return parseWords<float>(reg.packing, data);
+    case bit: return RegValue::fromBool(data[0] != 0);
+    case uint16: return RegValue::fromInt(parseWords<uint16_t>(reg.packing, data));
+    case uint32: return RegValue::fromInt(parseWords<uint32_t>(reg.packing, data));
+    case float32: return RegValue::fromDouble(parseWords<float>(reg.packing, data));
     }
     return {};
 }
 
+static bool toUInt(Value const& v, uint64_t max, uint64_t& out) {
+    if (!v.IsNumber()) {
+        return false;
+    }
+    if (v.IsInteger()) {
+        auto i = v.get<int64_t>();
+        if (i < 0 || uint64_t(i) > max) {
+            return false;
+        }
+        out = uint64_t(i);
+        return true;
+    }
+    auto d = v.get<double>();
+    if (!(d >= 0) || d > double(max) || d != std::floor(d)) {
+        return false;
+    }
+    out = uint64_t(d);
+    return true;
+}
+
 [[maybe_unused]]
-static bool encodeRegister(PreparedRegister const& reg, QVariant const& v, QVector<uint16_t>& words) {
+static bool encodeRegister(PreparedRegister const& reg, Value const& v, vector<uint16_t>& words) {
     words.clear();
     switch (reg.type) {
     case defaultValueType:
         assert(false && "lib error");
         std::abort();
     case bit: {
-        words.push_back(uint16_t(v.toBool()));
-        return true;
+        if (v.IsBool()) {
+            words.push_back(v.get<bool>() ? 1 : 0);
+            return true;
+        }
+        if (v.IsNumber()) {
+            words.push_back(v.get<double>() != 0 ? 1 : 0);
+            return true;
+        }
+        return false;
     }
     case uint16: {
-        bool ok;
-        auto ui = v.toUInt(&ok);
-        if (!ok || ui > (std::numeric_limits<uint16_t>::max)()) {
+        uint64_t ui = 0;
+        if (!toUInt(v, 0xFFFF, ui)) {
             return false;
         }
         words.push_back(uint16_t(ui));
@@ -321,29 +417,37 @@ static bool encodeRegister(PreparedRegister const& reg, QVariant const& v, QVect
         return true;
     }
     case uint32: {
-        bool ok;
-        uint32_t ui = v.toUInt(&ok);
-        if (!ok) {
+        uint64_t ui = 0;
+        if (!toUInt(v, 0xFFFFFFFF, ui)) {
             return false;
         }
-        words.resize(2);
-        memcpy(words.data(), &ui, sizeof(ui));
+        uint32_t val = uint32_t(ui);
+        words.assign(2, 0);
+        std::memcpy(words.data(), &val, sizeof(val));
         applyPacking(words, reg.packing);
         return true;
     }
     case float32: {
-        bool ok;
-        float f = v.toFloat(&ok);
-        if (!ok) {
+        if (!v.IsNumber()) {
             return false;
         }
-        words.resize(2);
-        memcpy(words.data(), &f, sizeof(f));
+        float f = float(v.get<double>());
+        words.assign(2, 0);
+        std::memcpy(words.data(), &f, sizeof(f));
         applyPacking(words, reg.packing);
         return true;
     }
     }
     return false;
+}
+
+[[maybe_unused]]
+static RegValue decodeWords(PreparedRegister const& reg, vector<uint16_t> const& words) {
+    uint16_t data[2] = {
+        words.empty() ? 0 : words[0],
+        words.size() > 1 ? words[1] : 0,
+    };
+    return decodeRegister(reg, data);
 }
 
 }
