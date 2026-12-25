@@ -1,31 +1,15 @@
 ﻿#pragma once
 
 #include <builtin.hpp>
-#include <QtSerialBus/QCanBusDevice>
-
-class QCanBusDevice;
 
 namespace radapter::can
 {
 
-class CanWorker;
-
-class ICanWorker : public Worker
-{
-    Q_OBJECT
-public:
-    using Worker::Worker;
-
-    virtual QCanBusDevice* get_device() = 0;
-signals:
-    void gotFrame(QCanBusFrame const& frane);
-};
-
 enum class CanFrameType
 {
-    data = QCanBusFrame::DataFrame,
-    request = QCanBusFrame::RemoteRequestFrame,
-    error = QCanBusFrame::ErrorFrame,
+    data,
+    request,
+    error,
 };
 
 RAD_DESCRIBE(CanFrameType) {
@@ -36,11 +20,11 @@ RAD_DESCRIBE(CanFrameType) {
 
 enum class CanRxFrameType
 {
-    data = QCanBusFrame::DataFrame,
-    request = QCanBusFrame::RemoteRequestFrame,
-    error = QCanBusFrame::ErrorFrame,
-    unknown = QCanBusFrame::UnknownFrame,
-    invalid = QCanBusFrame::InvalidFrame,
+    data,
+    request,
+    error,
+    unknown,
+    invalid,
 };
 
 RAD_DESCRIBE(CanRxFrameType) {
@@ -71,9 +55,9 @@ RAD_DESCRIBE(CanFrame) {
 
 enum class CanFilterMatch
 {
-    normal = QCanBusDevice::Filter::MatchBaseFormat,
-    extended = QCanBusDevice::Filter::MatchExtendedFormat,
-    both = QCanBusDevice::Filter::MatchBaseAndExtendedFormat,
+    normal,
+    extended,
+    both,
 };
 
 RAD_DESCRIBE(CanFilterMatch) {
@@ -85,8 +69,8 @@ RAD_DESCRIBE(CanFilterMatch) {
 struct CanFilter {
     WithDefault<CanFilterMatch> match = CanFilterMatch::both;
     WithDefault<CanFrameType> type = CanFrameType::data;
-    qlonglong id;
-    qlonglong mask;
+    int64_t id;
+    int64_t mask;
 };
 
 RAD_DESCRIBE(CanFilter) {
@@ -104,7 +88,6 @@ struct CanConfig : WorkerConfig {
     WithDefault<bool> can_fd = false;
     std::optional<uint64_t> data_bitrate;
 };
-
 
 RAD_DESCRIBE(CanConfig) {
     PARENT(WorkerConfig);

@@ -1,4 +1,4 @@
-﻿#include "canframe.hpp"
+﻿#include "can_backend.hpp"
 #include "cyphal_helpers.h"
 #include <QTimer>
 #include <QDateTime>
@@ -188,7 +188,7 @@ public:
         canard = canardInit(CANARD_WRAP(memAllocate), CANARD_WRAP(memFree));
         canard.user_reference = this;
         canard.node_id = config.node_id;
-        is_fd = can->get_device()->configurationParameter(QCanBusDevice::CanFdKey).toBool();
+        is_fd = can->CanFd();
         tx = canardTxInit(config.tx_cap, is_fd ? CANARD_MTU_CAN_FD : CANARD_MTU_CAN_CLASSIC);
         QTimer* hb = new QTimer(this);
         hb->callOnTimeout(this, &CyphalWorker::heartbeat);
@@ -203,14 +203,14 @@ public:
             pubs[name] = PubMeta{dyn, topic.port};
         }
 
-        auto filterList = can->get_device()->configurationParameter(QCanBusDevice::RawFilterKey).value<QList<QCanBusDevice::Filter>>();
+        auto filterList = can->Filters();
         auto add_filter = [&](CanardFilter current) {
-            QCanBusDevice::Filter filter;
-            filter.frameId = current.extended_can_id;
-            filter.frameIdMask = current.extended_mask;
-            filter.format = QCanBusDevice::Filter::MatchExtendedFormat;
-            filter.type = QCanBusFrame::DataFrame;
-            filterList.append(filter);
+            FilterSpec filter;
+            filter.id = current.extended_can_id;
+            filter.mask = current.extended_mask;
+            filter.match = CanFilterMatch::extended;
+            filter.type = CanFrameType::data;
+            filterList.push_back(filter);
         };
         for (auto& [name, topic]: config.subscribe.value) {
             const CanardMessageDynamic* dyn = lookup_canard_type(QString::fromStdString(topic.type));
@@ -264,7 +264,7 @@ public:
             }
         }
         add_filter(canardMakeFilterForServices(config.node_id));
-        can->get_device()->setConfigurationParameter(QCanBusDevice::RawFilterKey, QVariant::fromValue(filterList));
+        can->SetFilters(filterList);
 
         auto checker = new QTimer(this);
         checker->callOnTimeout(this, &CyphalWorker::checkReqTimeouts);
@@ -410,8 +410,8 @@ private:
         return std::chrono::duration_cast<std::chrono::duration<uint64_t, std::micro>>(ts).count();
     }
     void processTx() {
-        // framesWritten can be emitted synchronously from writeFrame(); a Lua listener
-        // publishing from it would reenter here and double-pop the current item
+        // SendFrame emits `written` synchronously; a Lua listener publishing from it
+        // would reenter here and double-pop the current item
         if (std::exchange(in_process_tx, true)) {
             return;
         }
@@ -421,7 +421,6 @@ private:
             Error("Could not send frame: can is dead");
             return;
         }
-        auto* device = ican->get_device();
         for (const CanardTxQueueItem* ti = NULL; (ti = canardTxPeek(&tx)) != NULL;)
         {
             if (ti->tx_deadline_usec != 0U && ti->tx_deadline_usec <= micros())
@@ -430,29 +429,31 @@ private:
             }
             else
             {
-                QCanBusFrame frame;
-                frame.setExtendedFrameFormat(true);
-                frame.setFrameId(ti->frame.extended_can_id);
-                frame.setPayload(QByteArray(reinterpret_cast<const char*>(ti->frame.payload), qsizetype(ti->frame.payload_size)));
+                BusFrame frame;
+                frame.extended = true;
+                frame.id = ti->frame.extended_can_id;
+                auto const* payload = static_cast<uint8_t const*>(ti->frame.payload);
+                frame.payload.assign(payload, payload + ti->frame.payload_size);
                 if (is_fd) {
-                    frame.setFlexibleDataRateFormat(true);
-                    frame.setBitrateSwitch(true);
+                    frame.fd = true;
+                    frame.brs = true;
                 }
-                if (!device->writeFrame(frame)) {
+                try {
+                    ican->SendFrame(frame);
+                } catch (std::exception& e) {
                     // keep the item queued; the next processTx() (publish/request/heartbeat) retries
-                    Error("Could not write CAN frame: {}", device->errorString());
+                    Error("Could not write CAN frame: {}", e.what());
                     break;
                 }
             }
             canard.memory_free(&canard, canardTxPop(&tx, ti));
         }
     }
-    void on_frame(QCanBusFrame const& frame) try {
+    void on_frame(BusFrame const& frame) try {
         CanardFrame rxf;
-        rxf.extended_can_id = frame.frameId();
-        auto payload = frame.payload();
-        rxf.payload = payload.data();
-        rxf.payload_size = size_t(payload.size());
+        rxf.extended_can_id = frame.id;
+        rxf.payload = frame.payload.data();
+        rxf.payload_size = frame.payload.size();
 	    CanardRxTransfer transfer;
         CanardRxSubscription* sub;
         if (!canardRxAccept(&canard, micros(), &rxf, 0, &transfer, reinterpret_cast<CanardRxSubscription**>(&sub))) {

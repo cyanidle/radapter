@@ -1,21 +1,8 @@
-﻿#include <qmetaobject.h>
-#include <radapter/radapter.hpp>
+﻿#include <radapter/radapter.hpp>
 #include <radapter/logs.hpp>
 #include <builtin.hpp>
-#include <QtSerialBus/QCanBus>
-#include <QtSerialBus/QCanBusDevice>
-#include <QtSerialBus/QCanBusFactory>
 
-#include "canframe.hpp"
-
-template<>
-struct fmt::formatter<QCanBusDeviceInfo> : fmt::formatter<QString>
-{
-    template<typename Ctx>
-    auto format(QCanBusDeviceInfo const& val, Ctx& ctx) const {
-        return fmt::formatter<QString>::format(val.name(), ctx);
-    }
-};
+#include "can_backend.hpp"
 
 namespace radapter::can
 {
@@ -32,7 +19,7 @@ static int payloadByte(Value const& value)
     return num;
 }
 
-static QByteArray payloadBytes(Value const& value)
+static vector<uint8_t> payloadBytes(Value const& value)
 {
     if (!value.IsValid() || value.IsNil()) {
         return {};
@@ -49,24 +36,57 @@ static QByteArray payloadBytes(Value const& value)
     }
     if (value.IsBytes()) {
         auto b = value.get<Bytes>();
-        return QByteArray(reinterpret_cast<char const*>(b.data()), int(b.size()));
+        return vector<uint8_t>(b.data(), b.data() + b.size());
     }
     if (value.IsString()) {
         auto s = value.get<string_view>();
-        return QByteArray(s.data(), int(s.size()));
+        return vector<uint8_t>(s.begin(), s.end());
     }
     if (value.IsList()) {
-        QByteArray bytes;
+        vector<uint8_t> bytes;
         for (auto const& item: value.Items()) {
-            bytes.append(static_cast<char>(payloadByte(item)));
+            bytes.push_back(static_cast<uint8_t>(payloadByte(item)));
         }
         return bytes;
     }
     if (value.IsNumber()) {
-        return QByteArray(1, static_cast<char>(payloadByte(value)));
+        return vector<uint8_t>{static_cast<uint8_t>(payloadByte(value))};
     }
     Raise("CAN payload must be a string, bytes, a byte value (0-255) or an array of byte values, got a {}",
         value.TypeName());
+}
+
+static uint32_t parseFrameId(Value const& value, bool& ok)
+{
+    ok = false;
+    if (value.IsString()) {
+        auto s = value.get<string_view>();
+        if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            s.remove_prefix(2);
+        }
+        if (s.empty()) {
+            return 0;
+        }
+        uint64_t id = 0;
+        for (char c: s) {
+            unsigned d = 0;
+            if (c >= '0' && c <= '9') d = unsigned(c - '0');
+            else if (c >= 'a' && c <= 'f') d = unsigned(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = unsigned(c - 'A' + 10);
+            else return 0;
+            id = (id << 4) | d;
+            if (id > 0xFFFFFFFFull) {
+                return 0;
+            }
+        }
+        ok = true;
+        return uint32_t(id);
+    }
+    if (value.IsNumber()) {
+        ok = true;
+        return value.get<uint32_t>();
+    }
+    return 0;
 }
 
 class CanWorker final : public ICanWorker
@@ -74,156 +94,135 @@ class CanWorker final : public ICanWorker
     Q_OBJECT
 
     CanConfig config;
-    QCanBusDevice *device = nullptr;
-    qint64 pendingSinceFlush = 0;
+    std::shared_ptr<CanBackend> bus;
 public:
     CanWorker(CanConfig conf, radapter::Instance* inst) :
         ICanWorker(inst, EnsureName(conf, fmt::format("{}:{}", conf.plugin, conf.device)), "can")
     {
         config = std::move(conf);
-        QString errorString;
-        QCanBus* bus = QCanBus::instance();
-        auto plugin = QString::fromStdString(config.plugin);
-        auto deviceName = QString::fromStdString(config.device);
-        device = bus->createDevice(plugin, deviceName, &errorString);
-        if (!device) {
-            Raise("Could not create CAN worker: {}.\nAvailable plugins: [{}].\nDevices for current plugin({}): [{}]",
-                errorString,
-                fmt::join(bus->plugins(), ", "),
-                config.plugin,
-                fmt::join(bus->availableDevices(plugin), ", "));
-        }
-        device->setParent(this);
-        connect(device, &QCanBusDevice::framesReceived, this, &CanWorker::on_framesReceived);
-        connect(device, &QCanBusDevice::errorOccurred, this, &CanWorker::on_errorOccurred);
-        connect(device, &QCanBusDevice::framesWritten, this, &CanWorker::on_framesWritten);
-        connect(device, &QCanBusDevice::stateChanged, this, &CanWorker::on_stateChanged);
-        QList<QCanBusDevice::Filter> filterList;
-        for (const auto& filter: config.filters.value) {
-            QCanBusDevice::Filter f;
-            f.format = static_cast<QCanBusDevice::Filter::FormatFilter>(filter.match.value);
-            f.type = static_cast<QCanBusFrame::FrameType>(filter.type.value);
-            f.frameId = static_cast<quint32>(filter.id);
-            f.frameIdMask = static_cast<quint32>(filter.mask);
-            filterList.append(f);
-        }
-        device->setConfigurationParameter(QCanBusDevice::CanFdKey, config.can_fd.value);
-        if (config.bitrate) {
-            device->setConfigurationParameter(QCanBusDevice::BitRateKey, QVariant::fromValue(*config.bitrate));
-        }
-        if (config.data_bitrate) {
-            device->setConfigurationParameter(QCanBusDevice::DataBitRateKey, QVariant::fromValue(*config.data_bitrate));
-        }
-        if (filterList.size()) {
-            device->setConfigurationParameter(QCanBusDevice::RawFilterKey, QVariant::fromValue(filterList));
-        }
-        if (!device->connectDevice()) {
-            Raise("Could not connect CAN device ({}:{}): {}", config.plugin, config.device, device->errorString());
-        }
+        bus = OpenCanBackend(config, _Inst->GetLoop(), _Inst);
+        bus->SetOnFrame([this](BusFrame const& frame) {
+            onFrame(frame);
+        });
+        bus->SetOnError([this](string const& err) {
+            onError(err);
+        });
+        emitState("ConnectedState");
     }
-    QCanBusDevice* get_device() override
-    {
-        return device;
+
+    ~CanWorker() override {
+        closeBus();
     }
-    void Destroy() override
-    {
-        if (device) {
-            device->disconnectDevice();
-        }
+
+    void Destroy() override {
+        closeBus();
         ICanWorker::Destroy();
     }
-	void OnMsg(Value const& _msg) override {
-        QCanBusFrame frame;
+
+    bool CanFd() const override {
+        return bus && bus->CanFd();
+    }
+
+    void SendFrame(BusFrame const& frame) override {
+        if (!bus) {
+            Raise("CAN device is closed");
+        }
+        bus->Send(frame);
+    }
+
+    void SetFilters(vector<FilterSpec> const& filters) override {
+        if (bus) {
+            bus->SetFilters(filters);
+        }
+    }
+
+    vector<FilterSpec> const& Filters() const override {
+        static const vector<FilterSpec> none;
+        return bus ? bus->Filters() : none;
+    }
+
+    void OnMsg(Value const& _msg) override {
         CanFrame msg;
         Parse(msg, _msg);
         if (msg.bitrate_switch && !msg.can_fd) {
             Raise("CAN bitrate_switch requires can_fd on the same frame");
         }
-        if (msg.can_fd && !device->configurationParameter(QCanBusDevice::CanFdKey).toBool()) {
+        if (msg.can_fd && !CanFd()) {
             Raise("CAN FD frames require the worker to be opened with can_fd = true");
         }
-        frame.setExtendedFrameFormat(msg.extended_id);
-        frame.setFlexibleDataRateFormat(msg.can_fd);
-        frame.setBitrateSwitch(msg.bitrate_switch);
+        BusFrame frame;
         bool ok = false;
-        quint32 id = 0;
-        if (msg.frame_id.IsString()) {
-            auto s = msg.frame_id.get<string_view>();
-            id = QString::fromUtf8(s.data(), int(s.size())).toUInt(&ok, 16);
-        } else if (msg.frame_id.IsNumber()) {
-            id = msg.frame_id.get<uint32_t>();
-            ok = true;
-        }
+        uint32_t id = parseFrameId(msg.frame_id, ok);
         if (!ok) {
             Raise("frame_id should be a string (hex base16) or number");
         }
-        frame.setFrameId(id);
-        auto frame_type = static_cast<QCanBusFrame::FrameType>(msg.frame_type.value);
-        if (frame_type != QCanBusFrame::DataFrame && frame_type != QCanBusFrame::RemoteRequestFrame) {
+        uint32_t maxId = msg.extended_id.value ? 0x1FFFFFFFu : 0x7FFu;
+        if (id > maxId) {
+            Raise("frame_id 0x{:x} does not fit a {} frame (max 0x{:x})",
+                id, msg.extended_id.value ? "extended" : "standard", maxId);
+        }
+        frame.payload = payloadBytes(msg.payload);
+        size_t maxPayload = msg.can_fd.value ? 64u : 8u;
+        if (frame.payload.size() > maxPayload) {
+            Raise("CAN payload is too large: {} bytes ({} frame max {})",
+                frame.payload.size(), msg.can_fd.value ? "FD" : "classic", maxPayload);
+        }
+        switch (msg.frame_type.value) {
+        case CanRxFrameType::data:
+            frame.type = CanRxFrameType::data;
+            break;
+        case CanRxFrameType::request:
+            frame.type = CanRxFrameType::request;
+            break;
+        default: {
             Value name{_Inst->_L};
             Dump(msg.frame_type.value, name);
             Raise("CAN frame_type '{}' cannot be sent: only 'data' and 'request' frames are writable",
                 name.get<string>());
         }
-        frame.setFrameType(frame_type);
-        frame.setPayload(payloadBytes(msg.payload));
-        if (!device->writeFrame(frame)) {
-            Raise("Could not write frame: {}", device->errorString());
         }
-        ++pendingSinceFlush;
-        emitFlushedIfDrained();
-    }
-private:
-    void emitFlushedIfDrained(bool force = false)
-    {
-        if (!pendingSinceFlush || (!force && device->framesToWrite() != 0)) {
-            return;
-        }
-        pendingSinceFlush = 0;
+        frame.id = id;
+        frame.extended = msg.extended_id.value;
+        frame.fd = msg.can_fd.value;
+        frame.brs = msg.bitrate_switch.value;
+        SendFrame(frame);
+        emit SendEventField("written", Value::From(_Inst->_L, int64_t(1)));
         emit SendEventField("flushed", Value::From(_Inst->_L, true));
     }
-
-    void on_errorOccurred(QCanBusDevice::CanBusError err)
-    {
-        Error("Error: {} -> {}", QMetaEnum::fromType<QCanBusDevice::CanBusError>().valueToKey(err), device->errorString());
-        emit SendEventField("error", FromQVariant(_Inst->_L, device->errorString()));
-        emitFlushedIfDrained();
-    }
-
-    void on_framesReceived()
-    {
-        while(device->framesAvailable()) {
-            QCanBusFrame frame = device->readFrame();
-            emit gotFrame(frame);
-            auto* L = _Inst->_L;
-            auto msg = Value::Map(L);
-            msg.Set("extended_id", Value::From(L, frame.hasExtendedFrameFormat()));
-            msg.Set("can_fd", Value::From(L, frame.hasFlexibleDataRateFormat()));
-            msg.Set("bitrate_switch", Value::From(L, frame.hasBitrateSwitch()));
-            Value frame_type{L};
-            Dump(static_cast<CanRxFrameType>(frame.frameType()), frame_type);
-            msg.Set("frame_type", frame_type);
-            msg.Set("frame_id", Value::From(L, uint32_t(frame.frameId())));
-            auto payload = frame.payload();
-            msg.Set("payload", Value::From(L, Bytes(payload.constData(), size_t(payload.size()))));
-            emit SendMsg(msg);
+private:
+    void closeBus() {
+        if (!bus) {
+            return;
         }
+        auto b = std::move(bus);
+        b->Close();
+        emitState("UnconnectedState");
     }
 
-    void on_framesWritten(qint64 framesCount)
-    {
-        emit SendEventField("written", Value::From(_Inst->_L, qint64(framesCount)));
-        emitFlushedIfDrained();
+    void emitState(string_view state) {
+        Info("State changed: {}", state);
+        emit SendEventField("state", Value::From(_Inst->_L, state));
     }
 
-    void on_stateChanged(QCanBusDevice::CanBusDeviceState state)
-    {
-        auto state_name = QMetaEnum::fromType<QCanBusDevice::CanBusDeviceState>().valueToKey(state);
-        Info("State changed: {}", state_name);
-        emit SendEventField("state", FromQVariant(_Inst->_L, QString(state_name)));
-        if (state == QCanBusDevice::UnconnectedState) {
-            emitFlushedIfDrained(true);
-        }
+    void onError(string const& err) {
+        Error("Error: {}", err);
+        emit SendEventField("error", Value::From(_Inst->_L, err));
+    }
+
+    void onFrame(BusFrame const& frame) {
+        emit gotFrame(frame);
+        auto* L = _Inst->_L;
+        auto msg = Value::Map(L);
+        msg.Set("extended_id", Value::From(L, frame.extended));
+        msg.Set("can_fd", Value::From(L, frame.fd));
+        msg.Set("bitrate_switch", Value::From(L, frame.brs));
+        Value frame_type{L};
+        Dump(frame.type, frame_type);
+        msg.Set("frame_type", frame_type);
+        msg.Set("frame_id", Value::From(L, uint32_t(frame.id)));
+        auto payload = frame.payload.empty() ? Bytes() : Bytes(frame.payload.data(), frame.payload.size());
+        msg.Set("payload", Value::From(L, payload));
+        emit SendMsg(msg);
     }
 };
 
@@ -235,7 +234,7 @@ namespace radapter::builtin {
 void workers::can(Instance* inst)
 {
     inst->RegisterWorker<can::CanWorker>("CAN");
-	inst->RegisterSchema<can::CanConfig>("CAN");
+    inst->RegisterSchema<can::CanConfig>("CAN");
 }
 
 }

@@ -49,7 +49,7 @@ if (NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY)
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core WebSockets Network SerialPort SerialBus Sql)
+find_package(Qt6 REQUIRED COMPONENTS Core Network)
 
 # Probe the Qt GUI components once, then resolve RADAPTER_GUI to a plain ON/OFF that the
 # rest of the build (and Packaging.cmake) sees. Every configure reports the outcome.
@@ -214,8 +214,7 @@ endif()
 add_library(radapter-qt INTERFACE)
 
 target_link_libraries(radapter-qt INTERFACE
-    Qt6::Core Qt6::SerialPort Qt6::SerialBus
-    Qt6::Sql Qt6::WebSockets Qt6::Network
+    Qt6::Core Qt6::Network
     llhttp
 )
 if (RADAPTER_GUI)
@@ -355,8 +354,7 @@ foreach(test_file ${RADAPTER_TESTS})
     )
     set_tests_properties("${test_name}" PROPERTIES TIMEOUT 10)
     if(test_name MATCHES "^can")
-        # Qt's virtualcan bus is machine-wide, so these tests must not run concurrently
-        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30 RESOURCE_LOCK can_virtual_bus)
+        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
     endif()
     if(test_name MATCHES "^modbus_rtu$|^serial$")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 20)

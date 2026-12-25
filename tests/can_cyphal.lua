@@ -1,4 +1,4 @@
--- Cyphal worker self-check on Qt's virtualcan backend: two nodes on one virtual
+-- Cyphal worker self-check on the virtualcan backend: two nodes on one virtual
 -- bus exchange a message each way, and a GetInfo service round-trip has to carry
 -- the server's node info back. The second half is the regression guard: the
 -- GetInfo *request* has a zero-byte extent, so a response subscription sized

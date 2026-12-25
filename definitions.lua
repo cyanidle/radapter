@@ -1023,11 +1023,12 @@ function STDIO(params) end
 ---@field id number
 ---@field mask number
 
----Any installed QCanBus plugin key: `"socketcan"`, `"virtualcan"`, `"vectorcan"`,
----`"tinycan"`, `"peakcan"`, `"systeccan"`, `"passthrucan"`, or an out-of-tree plugin
----such as `"serialcan-weact"`. `can_fd` (default false) enables CAN FD on the device and
----is required in addition to the per-frame `can_fd`/`bitrate_switch`; `data_bitrate` is
----programmed at connect time.
+---CAN backend key: `"socketcan"` (Linux AF_CAN interface such as `can0` or `vcan0`)
+---or `"virtualcan"` (in-process bus named by `device`, for tests and local wiring).
+---`can_fd` (default false) enables CAN FD on the device and is required in addition to
+---the per-frame `can_fd`/`bitrate_switch`. `bitrate` is handled by the backend where
+---supported (socketcan expects the interface to be configured already; virtualcan
+---ignores it); `data_bitrate` is accepted for compatibility and not applied.
 ---@class CanParams
 ---@field plugin string
 ---@field device string

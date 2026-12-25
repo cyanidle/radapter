@@ -1,4 +1,4 @@
--- CAN worker self-check on Qt's virtualcan backend: two workers on the same virtual device
+-- CAN worker self-check on the virtualcan backend: two workers on the same virtual device
 -- form a bus, so RX flags, forwarding and the send-side rules are all covered without hardware.
 
 local function new_can()
@@ -120,6 +120,43 @@ do
     ok, err = pcall(function () classic { frame_id = 0x12c, payload = string.rep("\x01", 12), can_fd = true } end)
     assert(not ok and tostring(err):find("opened with can_fd = true"), "FD on a classic device must be rejected: " .. tostring(err))
     classic:shutdown():await()
+end
+
+-- Filters are enforced by the backend: only matching id/format/type frames arrive
+do
+    local filtered = CAN {
+        plugin = "virtualcan", device = "radapter_test_can_filter", bitrate = 500000,
+        filters = { { id = 0x200, mask = 0x7f0, match = "normal", type = "data" } },
+    }
+    local sender = CAN { plugin = "virtualcan", device = "radapter_test_can_filter", bitrate = 500000 }
+    local got = {}
+    pipe(filtered, function(msg) got[#got + 1] = msg end)
+    sleep(200)
+    sender { frame_id = 0x200, payload = "\x01" }
+    sender { frame_id = 0x210, payload = "\x02" }
+    sender { frame_id = 0x200, payload = "\x03", extended_id = true }
+    sleep(300)
+    local ids = {}
+    for _, msg in ipairs(got) do ids[#ids + 1] = msg.frame_id end
+    assert(#got == 1 and got[1].frame_id == 0x200,
+        "filter must pass only the matching frame, got: " .. json_encode(ids))
+    sender:shutdown():await()
+    filtered:shutdown():await()
+end
+
+-- A listener shutting its own worker down mid-dispatch must not free the backend
+do
+    local a = CAN { plugin = "virtualcan", device = "radapter_test_can_shutdown", bitrate = 500000 }
+    local b = CAN { plugin = "virtualcan", device = "radapter_test_can_shutdown", bitrate = 500000 }
+    pipe(a, function()
+        a:shutdown():await()
+    end)
+    sleep(200)
+    b { frame_id = 0x111, payload = "\x01" }
+    sleep(200)
+    b { frame_id = 0x112, payload = "\x02" }
+    sleep(200)
+    b:shutdown():await()
 end
 
 -- os.exit() forwards the code and shuts down gracefully (this also ends the test)
