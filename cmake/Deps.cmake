@@ -217,6 +217,7 @@ if (NOT TARGET radapter::websockets)
     set(LWS_WITH_JPEG OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_DLO OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_LIBUV ON CACHE BOOL "" FORCE)
+    set(LWS_IPV6 ON CACHE BOOL "" FORCE)
     # lws passes LWS_LIBUV_LIBRARIES straight to target_link_libraries, so for a fetched
     # uv it carries the target name (uv_a), for a system one the pkg-config library path
     set(LWS_LIBUV_INCLUDE_DIRS "${RADAPTER_UV_INCLUDES}" CACHE PATH "" FORCE)

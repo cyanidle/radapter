@@ -238,6 +238,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter-luasock
     radapter::zlib
     radapter::curl
+    radapter::websockets
     Boost::coroutine2)
 
 if (CMAKE_BUILD_TYPE MATCHES "Debug")
