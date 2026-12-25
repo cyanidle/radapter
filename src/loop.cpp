@@ -166,7 +166,7 @@ Loop::Loop()
 
 Loop::~Loop()
 {
-    d->posted.clear();
+    ClearPosted();
     for (auto& [id, t]: d->timers) {
         if (!uv_is_closing(reinterpret_cast<uv_handle_t*>(t))) {
             uv_close(reinterpret_cast<uv_handle_t*>(t), onTimerClosed);

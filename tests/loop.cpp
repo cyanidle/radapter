@@ -3,6 +3,7 @@
 #include <csignal>
 #include <cstdio>
 #include <exception>
+#include <memory>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -129,6 +130,17 @@ int main()
     });
     loop.RunOnce();
     CHECK(nested == 1);
+
+    int dropped = 0;
+    auto kept = std::make_shared<int>(0);
+    std::weak_ptr<int> alive = kept;
+    loop.Post([&, kept]{ ++dropped; });
+    loop.Post([&, kept]{ ++dropped; });
+    kept.reset();
+    loop.ClearPosted();
+    loop.RunOnce();
+    CHECK(dropped == 0);
+    CHECK(alive.expired());
 
     if (failures) {
         std::fprintf(stderr, "loop test FAILED (%d)\n", failures);
