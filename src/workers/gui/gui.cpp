@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QUrl>
 #include <QEventLoop>
+#include <QMetaObject>
 #include <QTimer>
 #include <memory>
 #include <unordered_map>
@@ -131,19 +132,29 @@ class TagsProxy : public QQmlPropertyMap {
     Q_OBJECT
 public:
     TagsProxy(radapter::TagRegistry* reg, QQmlPropertyMap* quality, QObject* parent) :
-        QQmlPropertyMap(this, parent), _quality(quality)
+        QQmlPropertyMap(this, parent), _quality(quality), _reg(reg)
     {
         for (auto const& name : reg->TagNames()) {
-            if (auto const* tag = reg->GetTag(name.toStdString())) {
-                QQmlPropertyMap::insert(name, ToQVariant(tag->value));
-                _quality->insert(name, QString(radapter::TagRegistry::qualityStr(tag->quality)));
+            if (auto const* tag = reg->GetTag(name)) {
+                auto qname = QString::fromStdString(name);
+                QQmlPropertyMap::insert(qname, ToQVariant(tag->value));
+                _quality->insert(qname, QString(radapter::TagRegistry::qualityStr(tag->quality)));
             }
         }
-        connect(reg, &radapter::TagRegistry::tagChanged, this,
-                [this](QString const& name, QVariant const& value, QString const& q) {
-            QQmlPropertyMap::insert(name, value);
-            _quality->insert(name, q);
-        }, Qt::QueuedConnection);
+        _conn = reg->tagChanged.connect([this](string const& name, Value const& value, string const& q) {
+            auto qname = QString::fromStdString(name);
+            auto qvalue = ToQVariant(value);
+            auto qquality = QString::fromStdString(q);
+            // queued: re-emit on the next event loop turn, like the old queued signal
+            QMetaObject::invokeMethod(this, [this, qname, qvalue, qquality]{
+                QQmlPropertyMap::insert(qname, qvalue);
+                _quality->insert(qname, qquality);
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    ~TagsProxy() override {
+        _reg->tagChanged.disconnect(_conn);
     }
 
     Q_INVOKABLE void ensure(QString const& name) {
@@ -155,6 +166,8 @@ public:
 
 private:
     QQmlPropertyMap* _quality;
+    radapter::TagRegistry* _reg;
+    Signal<string const&, Value const&, string const&>::Connection _conn;
 };
 
 class GuiInstanceProxy : public QObject {
@@ -176,29 +189,29 @@ public slots:
 
 class QMLWorker final : public radapter::Worker
 {
-    Q_OBJECT
     QMLConfig config;
     std::shared_ptr<QQmlEngine> _engine;
-    QQmlComponent* creator;
+    QQmlComponent* creator = nullptr;
     QObject* root = nullptr;
-    GuiModel* model;
-    GuiInstanceProxy* proxy;
+    GuiModel* model = nullptr;
+    GuiInstanceProxy* proxy = nullptr;
+    QQmlContext* ctx = nullptr;
     TagsProxy* tags = nullptr;
     QQmlPropertyMap* quality = nullptr;
 public:
     QMLWorker(vector<Value> const& args, radapter::Instance* inst) :
 		Worker(inst, baseConfig(args), "qml")
     {
-        RunOnLoop(this, [&]{
+        RunOnLoop(inst, [&]{
             _engine = qmlEngineFor(inst);
             auto* engine = _engine.get();
-            model = new GuiModel(this, nullptr, QString(), this);
+            model = new GuiModel(this, nullptr, QString(), nullptr);
             if (auto* reg = inst->Tags()) {
-                quality = new QQmlPropertyMap(this);
-                tags = new TagsProxy(reg, quality, this);
+                quality = new QQmlPropertyMap(nullptr);
+                tags = new TagsProxy(reg, quality, nullptr);
             }
             proxy = new GuiInstanceProxy{this};
-            auto ctx = new QQmlContext(engine, this);
+            ctx = new QQmlContext(engine);
             ctx->setContextProperty("radapter", proxy);
             auto first = args.empty() ? Value{} : args[0];
             if (first.IsString()) {
@@ -213,8 +226,8 @@ public:
                 // itself loaded over HTTP, mirroring how `require` resolves Lua modules.
                 QUrl qmlUrl(QString::fromStdString(config.url));
                 auto const& scriptBase = inst->_GetPrivate()->scriptBaseUrl;
-                if (qmlUrl.isRelative() && !scriptBase.isEmpty()) {
-                    qmlUrl = QUrl(scriptBase).resolved(qmlUrl);
+                if (qmlUrl.isRelative() && !scriptBase.empty()) {
+                    qmlUrl = QUrl(QString::fromStdString(scriptBase)).resolved(qmlUrl);
                 }
                 if (qmlUrl.scheme() == "http" || qmlUrl.scheme() == "https") {
                     creator = new QQmlComponent(engine, qmlUrl);
@@ -242,7 +255,6 @@ public:
             if (!root) {
                 Raise("Could not create qml view: {}", creator->errorString());
             }
-            root->setParent(this);
             // Item-rooted QML (no QQuickWindow) — register for QML_Tester searches
             if (auto* item = qobject_cast<QQuickItem*>(root))
                 inst->_GetPrivate()->guiItems.push_back(item);
@@ -257,9 +269,14 @@ public:
                 [item](auto const& p) { return p.data() == item || !p; }), items.end());
         }
         delete root;
+        delete ctx;
+        delete tags;
+        delete quality;
+        delete proxy;
+        delete model;
     }
 	void OnMsg(Value const& msg) override {
-        RunOnLoop(this, [&]{
+        RunOnLoop(_Inst, [&]{
             model->applyIncoming(ToQVariant(msg));
         });
     }
@@ -307,7 +324,7 @@ void GuiModel::applyIncoming(QVariant const& msg) {
     emit received(msg);
 }
 
-GuiInstanceProxy::GuiInstanceProxy(QMLWorker *worker) : QObject(worker), w(worker) {}
+GuiInstanceProxy::GuiInstanceProxy(QMLWorker *worker) : QObject(nullptr), w(worker) {}
 GuiModel* GuiInstanceProxy::model() const { return w->dataModel(); }
 QObject* GuiInstanceProxy::tags() const { return w->tagsProxy(); }
 QObject* GuiInstanceProxy::quality() const { return w->qualityProxy(); }

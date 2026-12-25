@@ -22,7 +22,7 @@ public:
 
     Connection connect(Slot fn) {
         auto id = nextId++;
-        slots.emplace_back(id, std::make_shared<Slot>(std::move(fn)));
+        entries.emplace_back(id, std::make_shared<Slot>(std::move(fn)));
         return {id};
     }
 
@@ -30,21 +30,21 @@ public:
         if (!c.id) {
             return;
         }
-        for (auto it = slots.begin(); it != slots.end(); ++it) {
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
             if (it->first == c.id) {
-                slots.erase(it);
+                entries.erase(it);
                 return;
             }
         }
     }
 
     void operator()(Args... args) const {
-        if (slots.empty()) {
+        if (entries.empty()) {
             return;
         }
         std::vector<std::shared_ptr<Slot>> copy;
-        copy.reserve(slots.size());
-        for (auto const& entry: slots) {
+        copy.reserve(entries.size());
+        for (auto const& entry: entries) {
             copy.push_back(entry.second);
         }
         for (auto& fn: copy) {
@@ -54,10 +54,10 @@ public:
         }
     }
 
-    bool empty() const { return slots.empty(); }
+    bool empty() const { return entries.empty(); }
 
 private:
-    std::vector<std::pair<uint64_t, std::shared_ptr<Slot>>> slots;
+    std::vector<std::pair<uint64_t, std::shared_ptr<Slot>>> entries;
     uint64_t nextId = 1;
 };
 

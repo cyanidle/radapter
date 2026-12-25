@@ -113,16 +113,6 @@ include(cmake/Deps.cmake)
 
 set(CMAKE_AUTOMOC ON)
 
-add_library(qctrl STATIC deps/qctrlsignals/qctrlsignalhandler.cpp)
-target_include_directories(qctrl PUBLIC deps/qctrlsignals)
-if (UNIX)
-    target_sources(qctrl PRIVATE deps/qctrlsignals/qctrlsignalhandler_unix.cpp)
-elseif(WIN32)
-    target_sources(qctrl PRIVATE deps/qctrlsignals/qctrlsignalhandler_win.cpp)
-endif()
-target_link_libraries(qctrl PRIVATE Qt6::Core)
-target_compile_definitions(qctrl PUBLIC Q_CTRL_SIGNALS_EXPORT=)
-
 get_build_identity(RADAPTER)
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
 
@@ -273,7 +263,6 @@ endfunction()
 if (NOT RADAPTER_SDK_ONLY)
     add_executable(radapter ./app/main.cpp)
     target_link_libraries(radapter PRIVATE
-        qctrl
         argparse
         efsw-static
         radapter-sdk)

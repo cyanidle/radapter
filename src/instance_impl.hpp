@@ -8,11 +8,9 @@
 #include "tags.hpp"
 
 #ifdef RADAPTER_GUI
+#include <QObject>
 #include <QPointer>
 class QQuickItem;
-namespace radapter::qml_test {
-class RecordFilter;
-}
 #endif
 
 struct radapter::Instance::Impl {
@@ -52,7 +50,7 @@ struct radapter::Instance::Impl {
     // `require` paths resolve against.
     string scriptBaseUrl;
 #ifdef RADAPTER_GUI
-    QPointer<qml_test::RecordFilter> guiRecordFilter;
+    QPointer<QObject> guiRecordFilter;
     // non-window QQuickItem roots from QML{} workers with an Item-rooted QML file;
     // QML_Tester searches these when there is no QQuickWindow to search through
     std::vector<QPointer<QQuickItem>> guiItems;

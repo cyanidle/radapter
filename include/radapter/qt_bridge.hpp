@@ -6,6 +6,19 @@
 #include <QStringList>
 #include <QVariant>
 
+Q_DECLARE_METATYPE(radapter::Worker*)
+
+namespace glua {
+void Push(lua_State* L, QVariant const& val);
+}
+
+template<> struct fmt::formatter<QString> : fmt::formatter<const char*> {
+    template<typename Ctx>
+    auto format(QString const& s, Ctx& ctx) const {
+        return fmt::formatter<const char*>::format(s.toUtf8().constData(), ctx);
+    }
+};
+
 namespace radapter {
 
 inline void Parse(QString& out, Value const& conf, TraceFrame const& frame = {}) {

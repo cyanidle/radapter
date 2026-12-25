@@ -1,6 +1,9 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
 #include <QFile>
+#ifdef RADAPTER_GUI
+#include <QObject>
+#endif
 #include <clocale>
 #include <chrono>
 #include <cstdio>
@@ -723,6 +726,11 @@ Instance::~Instance()
     // Lua when they are destroyed; drop them here while the state and the fiber
     // pool are still alive
     d->loop->ClearPosted();
+#ifdef RADAPTER_GUI
+    if (d->guiRecordFilter) {
+        delete d->guiRecordFilter.data();
+    }
+#endif
     auto temp = d->workers; // modified due to deletion of each entry
     for (auto* w: temp) {
         delete w;

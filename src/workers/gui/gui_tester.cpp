@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QPointer>
 #include <QTimer>
+#include "radapter/qt_bridge.hpp"
 #include <optional>
 
 #include "radapter/async_helpers.hpp"
@@ -129,10 +130,22 @@ public:
     bool active = false;
     std::optional<QVariantMap> pendingMove;   // last move, flushed before the next non-move
 
-    explicit RecordFilter(Instance* inst = nullptr) : QObject(inst), inst(inst) {
+    explicit RecordFilter(Instance* inst = nullptr) : QObject(nullptr), inst(inst) {
         auto* flusher = new QTimer(this);
         flusher->callOnTimeout(this, &RecordFilter::flushPendingMove);
         flusher->start(150);
+        if (inst) {
+            inst->_GetPrivate()->guiRecordFilter = this;
+        }
+    }
+
+    ~RecordFilter() override {
+        if (active) {
+            qApp->removeEventFilter(this);
+        }
+        if (inst && inst->_GetPrivate()->guiRecordFilter == this) {
+            inst->_GetPrivate()->guiRecordFilter = nullptr;
+        }
     }
 
     void start() {
@@ -343,7 +356,6 @@ static void replayEventsOn(QQuickWindow* win, QVariantList const& events, double
 // ---------------------------------------------------------------------------
 
 class QML_Tester : public Worker {
-    Q_OBJECT
 public:
     QPointer<QQuickWindow> curWindow;
     QPointer<QQuickItem> curItem;
@@ -470,13 +482,13 @@ private:
     // call needs default/optional/variadic handling.
 public:
     void runWait(int ms) {
-        RunOnLoop(this, [&]{
+        RunOnLoop(_Inst, [&]{
             busyWaitMs(ms);
         });
     }
 
     void mouseClick(qreal x, qreal y, QString const& btn = QStringLiteral("left")) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             QPointer<QQuickWindow> win = checkWindow();
             auto button = btnFromStr(btn);
             auto gp = toGlobal(win, x, y);
@@ -491,7 +503,7 @@ public:
     }
 
     void mouseDblClick(qreal x, qreal y, QString const& btn = QStringLiteral("left")) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             QPointer<QQuickWindow> win = checkWindow();
             auto button = btnFromStr(btn);
             auto gp = toGlobal(win, x, y);
@@ -514,7 +526,7 @@ public:
     }
 
     void mousePress(qreal x, qreal y, QString const& btn) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             auto* win = checkWindow();
             auto button = btnFromStr(btn);
             QMouseEvent e(QEvent::MouseButtonPress, QPointF(x, y), toGlobal(win, x, y), button, button, Qt::NoModifier);
@@ -524,7 +536,7 @@ public:
     }
 
     void mouseRelease(qreal x, qreal y, QString const& btn) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             auto* win = checkWindow();
             auto button = btnFromStr(btn);
             QMouseEvent e(QEvent::MouseButtonRelease, QPointF(x, y), toGlobal(win, x, y), button, Qt::NoButton, Qt::NoModifier);
@@ -534,7 +546,7 @@ public:
     }
 
     void mouseMove(qreal x, qreal y) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             auto* win = checkWindow();
             QMouseEvent e(QEvent::MouseMove, QPointF(x, y), toGlobal(win, x, y),
                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
@@ -543,7 +555,7 @@ public:
     }
 
     void mouseWheel(qreal x, qreal y, int delta) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             auto* win = checkWindow();
             auto gp = toGlobal(win, x, y);
             auto angleDelta = QPoint(0, delta);
@@ -567,7 +579,7 @@ public:
     }
 
     void pressKey(int key, Qt::KeyboardModifiers mods, QString const& text) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
         auto* win = checkWindow();
         QKeyEvent e(QEvent::KeyPress, key, mods, text);
         QCoreApplication::sendEvent(win, &e);
@@ -575,7 +587,7 @@ public:
     }
 
     void releaseKey(int key, Qt::KeyboardModifiers mods, QString const& text) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
         auto* win = checkWindow();
         QKeyEvent e(QEvent::KeyRelease, key, mods, text);
         QCoreApplication::sendEvent(win, &e);
@@ -583,7 +595,7 @@ public:
     }
 
     void clickKey(int key, Qt::KeyboardModifiers mods, QString const& text = QString{}) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
         pressKey(key, mods, text);
         releaseKey(key, mods, text);
         processEvents();
@@ -591,7 +603,7 @@ public:
     }
 
     void typeText(QString const& text) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
         for (auto const& ch : text) {
             int key = 0;
             QString txt(ch);
@@ -607,7 +619,7 @@ public:
 
     bool doScreenshot(QString const& path) {
         bool res;
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             res = grabWindowTo(checkWindow(), path);
         });
         return res;
@@ -626,7 +638,7 @@ public:
     }
 
     void replayFile(QString const& path, double speed) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             QFile f(path);
             if (!f.open(QIODevice::ReadOnly))
                 Raise("QML_Tester.replay: cannot open '{}'", path);
@@ -635,13 +647,13 @@ public:
     }
 
     void replayJson(QString const& jsonData, double speed) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             replayEventsOn(checkWindow(), parseEventsArray(jsonData.toUtf8(), "QML_Tester.replay_data"), speed);
         });
     }
 
     void processEvents() {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             QCoreApplication::processEvents(QEventLoop::AllEvents);
         });
     }
@@ -710,14 +722,14 @@ public:
 
     QVariant prop(QString name, std::optional<QString> sub) {
         QVariant res;
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             res = sub ? itemProperty(name, *sub) : itemProperty(name);
         });
         return res;
     }
 
     void set_prop(QString name, QVariant a, std::optional<QVariant> b) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             if (b) setItemProperty(name, a.toString(), *b);
             else setItemProperty(name, a);
         });
@@ -736,7 +748,7 @@ public:
     void replay_data(QString json, std::optional<double> speed) { replayJson(json, speed.value_or(1.0)); }
 
     void click_item(std::optional<QString> name) {
-        RunOnLoop(this, [&] {
+        RunOnLoop(_Inst, [&] {
             if (name) clickItem(*name); else clickItem();
         });
     }
@@ -761,7 +773,7 @@ public:
 // ---------------------------------------------------------------------------
 
 RADAPTER_API void gui::StartRecording(Instance* inst) {
-    auto* rec = inst->_GetPrivate()->guiRecordFilter.data();
+    auto* rec = static_cast<qml_test::RecordFilter*>(inst->_GetPrivate()->guiRecordFilter.data());
     if (!rec) rec = new qml_test::RecordFilter(inst);
     rec->start();
 }
@@ -769,13 +781,13 @@ RADAPTER_API void gui::StartRecording(Instance* inst) {
 // radapter.note(data) from QML: append a marker to the active --gui-record stream;
 // noop when no recording is running.
 RADAPTER_API void gui::RecordNote(Instance* inst, QVariant const& data) {
-    auto* rec = inst->_GetPrivate()->guiRecordFilter.data();
+    auto* rec = static_cast<qml_test::RecordFilter*>(inst->_GetPrivate()->guiRecordFilter.data());
     if (rec && rec->active)
         rec->addNote(data);
 }
 
 RADAPTER_API QVariantList gui::StopRecording(Instance* inst) {
-    auto* rec = inst->_GetPrivate()->guiRecordFilter.data();
+    auto* rec = static_cast<qml_test::RecordFilter*>(inst->_GetPrivate()->guiRecordFilter.data());
     if (!rec || !rec->active) return {};
     return rec->stop();
 }
