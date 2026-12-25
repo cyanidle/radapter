@@ -11,10 +11,7 @@
 #endif
 
 #include <QCoreApplication>
-#include <QDeadlineTimer>
-#include <QEventLoop>
 #include <QThread>
-#include <QTimer>
 
 #include <algorithm>
 #include <condition_variable>
@@ -72,12 +69,14 @@ struct FiberPool::Impl
     std::set<Fiber*> flying;
     std::mutex stopMutex;
 
+    bool waitingForIdle = false;
+
     void returnFiber(Fiber* fib) {
         if (parked.size() < pooledFibers)
             parked.push_back(fib);
         flying.erase(fib);
-        if (flying.empty())
-            emit self->idle();
+        if (flying.empty() && waitingForIdle)
+            inst->GetLoop()->Stop();
     }
 };
 
@@ -183,12 +182,22 @@ void FiberPool::Run(fut::MoveFunc<void(Fiber*)> closure)
 void FiberPool::Stop(unsigned timeout)
 {
     Q_ASSERT(Fiber::Current() == nullptr);
-    QDeadlineTimer deadline(timeout);
-    while (d->flying.size() && !deadline.hasExpired()) {
-        QEventLoop loop;
-        QTimer::singleShot(int(deadline.remainingTime()), &loop, &QEventLoop::quit);
-        connect(this, &FiberPool::idle, &loop, &QEventLoop::quit);
-        loop.exec();
+    auto* loop = d->inst->GetLoop();
+    if (d->waitingForIdle) {
+        Raise("FiberPool::Stop is not reentrant");
+    }
+    d->waitingForIdle = true;
+    defer reset([this]{ d->waitingForIdle = false; });
+    auto deadline = Loop::NowMs() + timeout;
+    while (!d->flying.empty()) {
+        auto now = Loop::NowMs();
+        if (now >= deadline) {
+            break;
+        }
+        auto wait = deadline - now;
+        auto timer = loop->StartTimer(wait, [loop]{ loop->Stop(); });
+        loop->Run();
+        loop->StopTimer(timer);
     }
     auto stragglers = std::move(d->flying);
     d->flying.clear();
@@ -207,11 +216,16 @@ void Fiber::Impl::await(fut::Future<void>& sig)
     }
     Instance* inst = pool->d->inst;
     sig.AtLastSync([f = rc::Strong<Fiber>(self), inst](fut::Result<void> res) mutable {
-        QMetaObject::invokeMethod(inst, [MV(f), exc = res.get_exception()]() mutable {
+        // Instance teardown destroys the loop before lua_close; a promise rejected
+        // by Lua GC at that point must not post, and the fiber goes with it
+        auto* loop = inst->GetLoop();
+        if (!loop)
+            return;
+        loop->Post([MV(f), exc = res.get_exception()]() mutable {
             if (!f->d->pool)
                 return;
             f->d->resume(std::move(exc));
-        }, Qt::QueuedConnection);
+        });
     });
     try {
         (*yield)();

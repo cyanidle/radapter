@@ -224,6 +224,7 @@ endif()
 
 target_link_libraries(radapter-sdk PUBLIC
     radapter-qt
+    radapter::uv
     rpcxx-future
     glua
     radapter-lua
@@ -318,6 +319,13 @@ add_executable(value_test tests/value.cpp)
 target_link_libraries(value_test PRIVATE radapter-sdk)
 add_test(NAME value COMMAND value_test)
 set_tests_properties(value PROPERTIES TIMEOUT 30)
+
+if (NOT WIN32)
+    add_executable(loop_test tests/loop.cpp)
+    target_link_libraries(loop_test PRIVATE radapter-sdk)
+    add_test(NAME loop COMMAND loop_test)
+    set_tests_properties(loop PROPERTIES TIMEOUT 30)
+endif()
 
 file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.lua")
 

@@ -4,6 +4,8 @@
 #include <QPointer>
 #include <vector>
 #include "builtin.hpp"
+#include "radapter/loop.hpp"
+#include <set>
 #include "tags.hpp"
 
 class QQuickItem;
@@ -15,7 +17,10 @@ class RecordFilter;
 struct radapter::Instance::Impl {
     Instance* self;
     lua_State* currentCaller = nullptr; // thread invoking a worker factory (may be a fiber's Lua thread)
+    std::unique_ptr<Loop> loop;
     std::unique_ptr<FiberPool> fibers;
+    std::set<Loop::Id> luaTimers;
+    Loop::Id shutdownTimer = 0;
     std::unique_ptr<TagRegistry> tagRegistry;
     QSet<Worker*> workers;
     LogLevel globalLevel = LogLevel::debug;

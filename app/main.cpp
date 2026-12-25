@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include <QThread>
 #include <QTimer>
+#include <QSocketNotifier>
 #include <QJsonDocument>
 #include <QFile>
 #include <QUrl>
@@ -9,6 +10,8 @@
 #include <qctrlsignalhandler.h>
 #include "radapter/radapter.hpp"
 #include "radapter/json.hpp"
+#include "radapter/loop.hpp"
+#include <uv.h>
 #include "argparse/argparse.hpp"
 
 #ifdef RADAPTER_GUI
@@ -52,6 +55,47 @@ static void reexec() {
 #endif
 }
 
+// Drives the instance's libuv loop from the Qt event loop while the remaining Qt
+// workers still need QCoreApplication. The backend fd wakes on uv events; a Qt
+// timer reproduces uv_backend_timeout for uv timers.
+class UvPump : public QObject {
+public:
+    UvPump(radapter::Loop* loop, QObject* parent) : QObject(parent), loop(loop) {
+        timer = new QTimer(this);
+        timer->setSingleShot(true);
+        QObject::connect(timer, &QTimer::timeout, this, [this]{ run(); });
+        int fd = uv_backend_fd(loop->Handle());
+        if (fd >= 0) {
+            auto* notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+            QObject::connect(notifier, &QSocketNotifier::activated, this, [this]{ run(); });
+        } else {
+            poll = true;
+        }
+        loop->SetWakeup([this]{ schedule(); });
+        schedule();
+    }
+private:
+    void run() {
+        loop->RunOnce();
+        schedule();
+    }
+    void schedule() {
+        if (poll) {
+            timer->start(10);
+            return;
+        }
+        int timeout = uv_backend_timeout(loop->Handle());
+        if (timeout < 0) {
+            timer->stop();
+        } else {
+            timer->start(timeout);
+        }
+    }
+    radapter::Loop* loop;
+    QTimer* timer = nullptr;
+    bool poll = false;
+};
+
 class Listener final : public QObject, public efsw::FileWatchListener {
     Q_OBJECT
 public:
@@ -94,6 +138,7 @@ public:
 
     AppState(const AppConfig* _config) : config(_config) {
         inst = new radapter::Instance(this);
+        new UvPump(inst->GetLoop(), this);
 
 #ifdef RADAPTER_GUI
         if (auto* gapp = qobject_cast<QGuiApplication*>(qApp); gapp && config->shutdownOnLastClosed) {

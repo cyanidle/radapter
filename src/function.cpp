@@ -7,7 +7,7 @@
 
 using namespace radapter;
 
-static Value callOn(lua_State* T, LuaFunction const& fn, vector<Value> const& args, bool result)
+static Value callOn(lua_State* T, LuaFunction const& fn, vector<Value> const& args, bool result, bool entry)
 {
     if (!lua_checkstack(T, int(args.size() + 2))) {
         Raise("Could not reserve stack for call");
@@ -32,7 +32,11 @@ static Value callOn(lua_State* T, LuaFunction const& fn, vector<Value> const& ar
         auto err = string(builtin::help::toSV(T, -1));
         lua_settop(T, base);
         if (auto f = Fiber::Current(); f && f->Unwinding()) {
-            throw ForcedShutdown{};
+            // only the fiber entry consumes the unwind; a nested call must let the
+            // "Forced shutdown" error reach the Lua frames above it (pcall/xpcall)
+            if (entry) {
+                throw ForcedShutdown{};
+            }
         }
         Raise("{}", err);
     }
@@ -83,12 +87,16 @@ void LuaFunction::CallOnFiber(vector<Value> args, fut::MoveFunc<void(std::string
         Raise("Attempt to call invalid lua function");
     }
     auto* inst = Instance::FromLua(_L);
-    inst->Fibers()->Run([self = *this, args = std::move(args), onError = std::move(onError)](Fiber* f) mutable {
+    bool entry = Fiber::Current() == nullptr;
+    inst->Fibers()->Run([self = *this, args = std::move(args), onError = std::move(onError), entry](Fiber* f) mutable {
         try {
-            callOn(f->LuaState(), self, args, false);
+            callOn(f->LuaState(), self, args, false, entry);
         } catch (ForcedShutdown const&) {
             throw;
         } catch (std::exception& e) {
+            if (auto* cur = Fiber::Current(); cur && cur->Unwinding()) {
+                throw;
+            }
             onError(e.what());
         }
     });
@@ -103,9 +111,10 @@ fut::Future<Value> LuaFunction::Call(vector<Value> args) const
         return res;
     }
     auto* inst = Instance::FromLua(_L);
-    inst->Fibers()->Run([self = *this, MV(promise), args = std::move(args)](Fiber* f) mutable {
+    bool entry = Fiber::Current() == nullptr;
+    inst->Fibers()->Run([self = *this, MV(promise), args = std::move(args), entry](Fiber* f) mutable {
         try {
-            promise(callOn(f->LuaState(), self, args, true));
+            promise(callOn(f->LuaState(), self, args, true, entry));
         } catch (...) {
             promise(std::current_exception());
         }
@@ -123,17 +132,17 @@ int builtin::api::SpawnNative(lua_State* L)
     auto fn = LuaFunction(L, 1);
     fut::Promise<Value> promise;
     auto fut = promise.GetFuture();
-    QMetaObject::invokeMethod(inst, [inst, fn, args = std::move(args), MV(promise)]() mutable {
+    inst->GetLoop()->Post([inst, fn, args = std::move(args), MV(promise)]() mutable {
         if (inst->_GetPrivate()->shutdown)
             return;
         inst->Fibers()->Run([fn, args = std::move(args), MV(promise)](Fiber* f) mutable {
             try {
-                promise(callOn(f->LuaState(), fn, args, true));
+                promise(callOn(f->LuaState(), fn, args, true, true));
             } catch (...) {
                 promise(std::current_exception());
             }
         });
-    }, Qt::QueuedConnection);
+    });
     PushValue(L, MakeLuaPromise(inst, fut));
     return 1;
 }
@@ -161,8 +170,9 @@ Value radapter::CallLuaSync(Instance* inst, LuaFunction const& fn, vector<Value>
 {
     Value result;
     bool done = false;
+    bool entry = Fiber::Current() == nullptr;
     inst->Fibers()->Run([&](Fiber* fiber) {
-        result = callOn(fiber->LuaState(), fn, args, true);
+        result = callOn(fiber->LuaState(), fn, args, true, entry);
         done = true;
     });
     if (!done) {

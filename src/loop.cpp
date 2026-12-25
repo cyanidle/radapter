@@ -1,0 +1,355 @@
+#include "radapter/loop.hpp"
+#include "radapter/logs.hpp"
+#include <uv.h>
+#include <algorithm>
+#include <chrono>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+
+namespace radapter {
+
+struct Loop::Impl {
+    uv_loop_t loop{};
+    std::thread::id thread;
+    Id nextId = 1;
+    std::unordered_map<Id, uv_timer_t*> timers;
+    std::unordered_map<Id, uv_poll_t*> polls;
+    std::unordered_map<Id, uv_signal_t*> sigHandles;
+    std::mutex postMutex;
+    std::deque<Fn> posted;
+    uv_async_t* async = nullptr;
+    Fn wakeup;
+    bool stopRequested = false;
+    bool inUvRun = false;
+    int callbackDepth = 0;
+
+    void notifyWakeup() {
+        if (wakeup) wakeup();
+    }
+
+    // posted callbacks never run inside uv_run: a callback may start a nested Loop::Run
+    void drainPosted() {
+        for (;;) {
+            std::deque<Loop::Fn> batch;
+            {
+                std::lock_guard lk(postMutex);
+                batch.swap(posted);
+            }
+            if (batch.empty()) return;
+            for (auto& fn: batch) {
+                if (fn) fn();
+            }
+        }
+    }
+
+    static void onAsync(uv_async_t*) {
+    }
+};
+
+namespace {
+
+struct CallbackScope {
+    Loop::Impl* owner;
+    explicit CallbackScope(Loop::Impl* o) : owner(o) { ++owner->callbackDepth; }
+    ~CallbackScope() { --owner->callbackDepth; }
+};
+
+struct TimerHandle {
+    uv_timer_t h{};
+    Loop::Impl* owner = nullptr;
+    Loop::Id id = 0;
+    Loop::Fn cb;
+    bool repeat = false;
+};
+
+struct PollHandle {
+    uv_poll_t h{};
+    Loop::Impl* owner = nullptr;
+    Loop::Id id = 0;
+    Loop::PollFn cb;
+    int fd = -1;
+};
+
+struct SignalHandle {
+    uv_signal_t h{};
+    Loop::Impl* owner = nullptr;
+    Loop::Id id = 0;
+    Loop::Fn cb;
+};
+
+void onTimerClosed(uv_handle_t* h) {
+    delete static_cast<TimerHandle*>(h->data);
+}
+
+void onPollClosed(uv_handle_t* h) {
+    delete static_cast<PollHandle*>(h->data);
+}
+
+void onSignalClosed(uv_handle_t* h) {
+    delete static_cast<SignalHandle*>(h->data);
+}
+
+void onTimer(uv_timer_t* t) {
+    auto* handle = static_cast<TimerHandle*>(reinterpret_cast<uv_handle_t*>(t)->data);
+    CallbackScope scope(handle->owner);
+    if (!handle->repeat) {
+        auto cb = std::move(handle->cb);
+        handle->owner->timers.erase(handle->id);
+        uv_timer_stop(t);
+        uv_close(reinterpret_cast<uv_handle_t*>(t), onTimerClosed);
+        if (cb) cb();
+        return;
+    }
+    if (handle->cb) handle->cb();
+}
+
+void onPoll(uv_poll_t* p, int status, int events) {
+    auto* handle = static_cast<PollHandle*>(reinterpret_cast<uv_handle_t*>(p)->data);
+    if (status < 0) {
+        return;
+    }
+    CallbackScope scope(handle->owner);
+    if (handle->cb) handle->cb(handle->fd, events);
+}
+
+void onSignal(uv_signal_t* s, int) {
+    auto* handle = static_cast<SignalHandle*>(reinterpret_cast<uv_handle_t*>(s)->data);
+    CallbackScope scope(handle->owner);
+    if (handle->cb) handle->cb();
+}
+
+}
+
+
+Loop::Loop()
+{
+    d = new Impl;
+    d->thread = std::this_thread::get_id();
+    if (int rc = uv_loop_init(&d->loop); rc < 0) {
+        delete d;
+        Raise("uv_loop_init failed: {}", uv_strerror(rc));
+    }
+    _loop = &d->loop;
+    auto* async = new uv_async_t;
+    async->data = d;
+    if (int rc = uv_async_init(&d->loop, async, Impl::onAsync); rc < 0) {
+        delete async;
+        uv_loop_close(&d->loop);
+        delete d;
+        Raise("uv_async_init failed: {}", uv_strerror(rc));
+    }
+    d->async = async;
+}
+
+Loop::~Loop()
+{
+    d->posted.clear();
+    for (auto& [id, t]: d->timers) {
+        if (!uv_is_closing(reinterpret_cast<uv_handle_t*>(t))) {
+            uv_close(reinterpret_cast<uv_handle_t*>(t), onTimerClosed);
+        }
+    }
+    for (auto& [id, p]: d->polls) {
+        if (!uv_is_closing(reinterpret_cast<uv_handle_t*>(p))) {
+            uv_close(reinterpret_cast<uv_handle_t*>(p), onPollClosed);
+        }
+    }
+    for (auto& [id, s]: d->sigHandles) {
+        if (!uv_is_closing(reinterpret_cast<uv_handle_t*>(s))) {
+            uv_close(reinterpret_cast<uv_handle_t*>(s), onSignalClosed);
+        }
+    }
+    d->timers.clear();
+    d->polls.clear();
+    d->sigHandles.clear();
+    uv_close(reinterpret_cast<uv_handle_t*>(d->async), [](uv_handle_t* h) {
+        delete reinterpret_cast<uv_async_t*>(h);
+    });
+    uv_run(&d->loop, UV_RUN_DEFAULT);
+    uv_loop_close(&d->loop);
+    delete d;
+}
+
+bool Loop::IsLoopThread() const
+{
+    return std::this_thread::get_id() == d->thread;
+}
+
+int Loop::Run()
+{
+    if (d->inUvRun || d->callbackDepth > 0) {
+        Raise("Loop::Run must not be called from inside a loop callback");
+    }
+    auto prevStop = std::exchange(d->stopRequested, false);
+    int rc = 1;
+    for (;;) {
+        d->drainPosted();
+        if (d->stopRequested) break;
+        d->inUvRun = true;
+        rc = uv_run(_loop, UV_RUN_ONCE);
+        d->inUvRun = false;
+        d->drainPosted();
+        if (d->stopRequested || rc == 0) break;
+    }
+    d->stopRequested = prevStop;
+    return rc;
+}
+
+void Loop::RunOnce()
+{
+    if (d->inUvRun || d->callbackDepth > 0) {
+        Raise("Loop::RunOnce must not be called from inside a loop callback");
+    }
+    d->inUvRun = true;
+    uv_run(_loop, UV_RUN_NOWAIT);
+    d->inUvRun = false;
+    d->drainPosted();
+}
+
+void Loop::Stop()
+{
+    d->stopRequested = true;
+    if (d->inUvRun) {
+        uv_stop(_loop);
+    }
+}
+
+Loop::Id Loop::StartTimer(uint64_t timeout_ms, Fn cb, bool repeat)
+{
+    auto* handle = new TimerHandle;
+    handle->owner = d;
+    handle->cb = std::move(cb);
+    handle->repeat = repeat;
+    int rc = uv_timer_init(_loop, &handle->h);
+    if (rc < 0) {
+        delete handle;
+        Raise("uv_timer_init failed: {}", uv_strerror(rc));
+    }
+    handle->h.data = handle;
+    handle->id = d->nextId++;
+    d->timers[handle->id] = &handle->h;
+    // libuv treats a 0 repeat interval as a one-shot timer
+    uint64_t repeat_ms = repeat ? std::max<uint64_t>(timeout_ms, 1) : 0;
+    rc = uv_timer_start(&handle->h, onTimer, timeout_ms, repeat_ms);
+    if (rc < 0) {
+        d->timers.erase(handle->id);
+        uv_close(reinterpret_cast<uv_handle_t*>(&handle->h), onTimerClosed);
+        Raise("uv_timer_start failed: {}", uv_strerror(rc));
+    }
+    d->notifyWakeup();
+    return handle->id;
+}
+
+void Loop::StopTimer(Id id)
+{
+    if (auto it = d->timers.find(id); it != d->timers.end()) {
+        auto* t = it->second;
+        d->timers.erase(it);
+        uv_timer_stop(t);
+        uv_close(reinterpret_cast<uv_handle_t*>(t), onTimerClosed);
+        d->notifyWakeup();
+    }
+}
+
+void Loop::Post(Fn cb)
+{
+    if (!cb) return;
+    {
+        std::lock_guard lk(d->postMutex);
+        d->posted.push_back(std::move(cb));
+    }
+    uv_async_send(d->async);
+}
+
+Loop::Id Loop::StartPoll(int fd, int events, PollFn cb)
+{
+    auto* handle = new PollHandle;
+    handle->owner = d;
+    handle->cb = std::move(cb);
+    handle->fd = fd;
+    int rc = uv_poll_init(_loop, &handle->h, fd);
+    if (rc < 0) {
+        delete handle;
+        Raise("uv_poll_init({}) failed: {}", fd, uv_strerror(rc));
+    }
+    handle->h.data = handle;
+    handle->id = d->nextId++;
+    d->polls[handle->id] = &handle->h;
+    rc = uv_poll_start(&handle->h, events, onPoll);
+    if (rc < 0) {
+        d->polls.erase(handle->id);
+        uv_close(reinterpret_cast<uv_handle_t*>(&handle->h), onPollClosed);
+        Raise("uv_poll_start({}) failed: {}", fd, uv_strerror(rc));
+    }
+    return handle->id;
+}
+
+void Loop::UpdatePoll(Id id, int events)
+{
+    auto it = d->polls.find(id);
+    if (it == d->polls.end()) {
+        Raise("UpdatePoll: unknown poll {}", id);
+    }
+    int rc = uv_poll_start(it->second, events, onPoll);
+    if (rc < 0) {
+        Raise("uv_poll_start failed: {}", uv_strerror(rc));
+    }
+}
+
+void Loop::StopPoll(Id id)
+{
+    if (auto it = d->polls.find(id); it != d->polls.end()) {
+        auto* p = it->second;
+        d->polls.erase(it);
+        uv_poll_stop(p);
+        uv_close(reinterpret_cast<uv_handle_t*>(p), onPollClosed);
+    }
+}
+
+Loop::Id Loop::StartSignal(int signum, Fn cb)
+{
+    auto* handle = new SignalHandle;
+    handle->owner = d;
+    handle->cb = std::move(cb);
+    int rc = uv_signal_init(_loop, &handle->h);
+    if (rc < 0) {
+        delete handle;
+        Raise("uv_signal_init failed: {}", uv_strerror(rc));
+    }
+    handle->h.data = handle;
+    handle->id = d->nextId++;
+    d->sigHandles[handle->id] = &handle->h;
+    rc = uv_signal_start(&handle->h, onSignal, signum);
+    if (rc < 0) {
+        d->sigHandles.erase(handle->id);
+        uv_close(reinterpret_cast<uv_handle_t*>(&handle->h), onSignalClosed);
+        Raise("uv_signal_start failed: {}", uv_strerror(rc));
+    }
+    return handle->id;
+}
+
+void Loop::StopSignal(Id id)
+{
+    if (auto it = d->sigHandles.find(id); it != d->sigHandles.end()) {
+        auto* s = it->second;
+        d->sigHandles.erase(it);
+        uv_signal_stop(s);
+        uv_close(reinterpret_cast<uv_handle_t*>(s), onSignalClosed);
+    }
+}
+
+void Loop::SetWakeup(Fn cb)
+{
+    d->wakeup = std::move(cb);
+}
+
+uint64_t Loop::NowMs()
+{
+    auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
+
+}

@@ -116,6 +116,7 @@ void RADAPTER_API PushFunction(lua_State* L, ExtraFunction func);
 
 class TagRegistry;
 class FiberPool;
+class Loop;
 
 class RADAPTER_API Instance : public QObject
 {
@@ -132,6 +133,7 @@ public:
     void RegisterFunc(const char* name, ExtraFunction func);
 
     FiberPool* Fibers();
+    Loop* GetLoop();
 
     void EnableGui();
     void EnableTags();

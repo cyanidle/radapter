@@ -42,8 +42,6 @@ public:
 
     // Must not be called from a Fiber
     void Stop(unsigned timeout);
-signals:
-    void idle();
 
 private:
     friend class Fiber;

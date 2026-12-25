@@ -2,9 +2,9 @@
 #include "radapter/async_helpers.hpp"
 #include <QVariant>
 #include <QCoreApplication>
+#include <QTimer>
 #include <clocale>
 #include <QMap>
-#include <QTimer>
 #include <qdatetime.h>
 #include <QDir>
 #include <QUrl>
@@ -128,6 +128,10 @@ static void emitDoneWhenIdle(Instance* inst)
     if (std::exchange(d->shutdownIdleArmed, true)) {
         return;
     }
+    if (d->shutdownTimer) {
+        d->loop->StopTimer(d->shutdownTimer);
+        d->shutdownTimer = 0;
+    }
     inst->Fibers()->Stop(d->shutdownTimeout);
     if (!std::exchange(d->shutdownDone, true)) {
         emit inst->ShutdownDone();
@@ -189,6 +193,7 @@ Instance::Instance(QObject *parent) :
     lua_register(L, "json_decode", builtin::protect<builtin::api::json_decode>);
     lua_register(L, "json_encode", builtin::protect<builtin::api::json_encode>);
 
+    d->loop = std::make_unique<Loop>();
     d->fibers = std::make_unique<FiberPool>(this);
     lua_register(L, "__await_native", builtin::protect<builtin::api::AwaitNative>);
     lua_register(L, "__spawn_native", builtin::protect<builtin::api::SpawnNative>);
@@ -234,7 +239,7 @@ Instance::Instance(QObject *parent) :
             if (d->workers.empty() && d->shutdown) {
                 // deferred: the fiber pool must not be stopped inside ~QObject, while a
                 // half-destroyed worker may still receive signals from its children
-                QTimer::singleShot(0, this, [this]{ emitDoneWhenIdle(this); });
+                d->loop->Post([this]{ emitDoneWhenIdle(this); });
             }
         });
         connect(w, &Worker::ShutdownDone, w, &QObject::deleteLater);
@@ -588,7 +593,7 @@ void Instance::Eval(string_view code, string_view chunk)
 void Instance::RequestReload()
 {
     // Defer so the calling Lua frame unwinds before the host tears this instance down.
-    QTimer::singleShot(0, this, [this]{ emit ReloadRequest(); });
+    d->loop->Post([this]{ emit ReloadRequest(); });
 }
 
 void Instance::Shutdown(unsigned int timeout)
@@ -607,19 +612,21 @@ void Instance::Shutdown(unsigned int timeout)
         }
     }
     d->shutdownHandlers.clear();
-    for (auto* t : findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly)) {
-        t->stop();
+    for (auto id: d->luaTimers) {
+        d->loop->StopTimer(id);
     }
+    d->luaTimers.clear();
     emit ShutdownRequest();
-    QTimer::singleShot(timeout, this, [this]{
+    d->shutdownTimer = d->loop->StartTimer(timeout, [this]{
+        d->shutdownTimer = 0;
         if (!std::exchange(d->shutdownDone, true)) {
             emit ShutdownDone();
         }
     });
     if (d->workers.empty()) {
-        QMetaObject::invokeMethod(this, [this]{
+        d->loop->Post([this]{
             emitDoneWhenIdle(this);
-        }, Qt::QueuedConnection);
+        });
     }
 }
 
@@ -643,6 +650,11 @@ FiberPool* Instance::Fibers()
     return d->fibers.get();
 }
 
+Loop* Instance::GetLoop()
+{
+    return d->loop.get();
+}
+
 Instance::~Instance()
 {
     d->shutdownHandlers.clear();
@@ -659,6 +671,8 @@ Instance::~Instance()
     // fibers hold refs to their Lua threads: release them before lua_close (the pool
     // unwinds whatever is still suspended, so nothing outlives the state)
     d->fibers.reset();
+    // pending loop callbacks and timers may hold Lua values
+    d->loop.reset();
     lua_close(_L);
     _L = nullptr;
 }

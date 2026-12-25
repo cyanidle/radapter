@@ -561,6 +561,13 @@ nested described structs all compose recursively.
   main stack. When adding a Lua-facing method that touches QML, wrap it in
   `RunOnLoop`; internal call chains run inline inside a queued op (not on a
   fiber), so nesting is harmless.
+- **Loop** (`include/radapter/loop.hpp`, `src/loop.cpp`): the instance's libuv loop.
+  Timers, polls, signal handlers and posted callbacks are addressed by id. **`uv_run` is
+  not reentrant — never pump it from inside a loop callback.** Callbacks of
+  timers/polls/signals run inside `uv_run`, so `Loop::Run`/`RunOnce` raise when called
+  from one; posted callbacks are drained *after* `uv_run` returns, so a posted callback
+  (e.g. the shutdown sequence) may call `Loop::Run` and wait for events. From a callback,
+  schedule the work with `Post()` or call `Loop::Stop()` and let the driver loop go on.
 - `LuaValue` / `LuaUserData` (`include/radapter/value.hpp`) are RAII handles to Lua
   registry refs. `LuaFunction` (`function.hpp`) wraps a callable Lua value: `Call(args)`
   (returns a `fut::Future`) and `CallNoWait(args, ctx)`.

@@ -5,7 +5,6 @@
 #include "instance_impl.hpp"
 #include "utils.hpp"
 #include <fmt/args.h>
-#include <QTimer>
 #include <QTemporaryFile>
 #include "QPointer"
 #include "builtin.hpp"
@@ -284,11 +283,38 @@ int builtin::api::Set(lua_State* L) {
     }
 }
 
+struct LuaTimer {
+    Instance* inst = nullptr;
+    Loop::Id id = 0;
+    int ref = LUA_NOREF;
+    bool single = false;
+};
+
+static void stopLuaTimer(lua_State* L, LuaTimer* t) {
+    if (t->id) {
+        // GC during lua_close runs after the loop is gone; its timers died with it
+        if (auto* loop = t->inst->GetLoop()) {
+            loop->StopTimer(t->id);
+            t->inst->_GetPrivate()->luaTimers.erase(t->id);
+        }
+        t->id = 0;
+    }
+    if (t->ref != LUA_NOREF) {
+        luaL_unref(L, LUA_REGISTRYINDEX, t->ref);
+        t->ref = LUA_NOREF;
+    }
+}
+
 static int stopTimer(lua_State* L) {
-    auto t = static_cast<QTimer*>(luaL_checkudata(L, 1, "_each_timer"));
-    t->stop();
-    luaL_unref(L, LUA_REGISTRYINDEX, t->objectName().toInt());
-    t->setObjectName("-2");
+    auto* t = static_cast<LuaTimer*>(luaL_checkudata(L, 1, "_each_timer"));
+    stopLuaTimer(L, t);
+    return 0;
+}
+
+static int gcTimer(lua_State* L) {
+    auto* t = static_cast<LuaTimer*>(luaL_checkudata(L, 1, "_each_timer"));
+    stopLuaTimer(L, t);
+    t->~LuaTimer();
     return 0;
 }
 
@@ -300,13 +326,15 @@ static int timer(lua_State* L, bool oneshot) {
     if (period < 0) {
         luaL_error(L, "each(): Negative period passed: %I", period);
     }
-    auto ud = lua_udata(L, sizeof(QTimer));
-    auto inst = Instance::FromLua(L);
-    auto t = new (ud) QTimer(inst);
+    auto* inst = Instance::FromLua(L);
+    auto* ud = lua_udata(L, sizeof(LuaTimer));
+    auto* t = new (ud) LuaTimer;
+    t->inst = inst;
+    t->single = oneshot;
     if (luaL_newmetatable(L, "_each_timer")) {
         luaL_Reg funcs[] = {
             {"Stop", stopTimer},
-            {"__gc", dtor_for<QTimer>},
+            {"__gc", gcTimer},
             {nullptr, nullptr},
         };
         lua_pushvalue(L, -1);
@@ -315,19 +343,25 @@ static int timer(lua_State* L, bool oneshot) {
     }
     lua_setmetatable(L, -2);
     lua_pushvalue(L, -1);
-    auto ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    t->ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (inst->_GetPrivate()->shutdown) {
+        return 1;
+    }
     auto func = LuaFunction(L, 2);
-    t->setObjectName(QString::number(ref));
-    t->setSingleShot(oneshot);
-    t->callOnTimeout([t, f = std::move(func)]() mutable {
+    auto* loop = inst->GetLoop();
+    auto id = loop->StartTimer(uint64_t(period), [inst, t, f = std::move(func)]() mutable {
         f.CallNoWait({}, "timers");
-        if (t->isSingleShot()) {
-            luaL_unref(f._L, LUA_REGISTRYINDEX, t->objectName().toInt());
-            t->setObjectName(QString::number(LUA_NOREF));
-            f = LuaFunction{};
+        if (t->single && t->id) {
+            inst->_GetPrivate()->luaTimers.erase(t->id);
+            if (t->ref != LUA_NOREF) {
+                luaL_unref(f._L, LUA_REGISTRYINDEX, t->ref);
+                t->ref = LUA_NOREF;
+            }
+            t->id = 0;
         }
-    });
-    t->start(int(lua_tointeger(L, 1)));
+    }, !oneshot);
+    t->id = id;
+    inst->_GetPrivate()->luaTimers.insert(id);
     return 1;
 }
 
