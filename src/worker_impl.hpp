@@ -2,27 +2,28 @@
 
 #include "radapter/worker.hpp"
 #include "glua/glua.hpp"
-#include <QPointer>
 
 namespace radapter {
 
 // object which represents worker inside lua
 struct WorkerImpl {
     lua_State* L;
-    QPointer<radapter::Worker> self{};
-    std::array<QMetaObject::Connection, 2> conns{};
+    WorkerHandle self{};
+    Signal<Value const&>::Connection msgConn{};
+    Signal<Value const&>::Connection eventConn{};
     Value currentSender = {};
     bool dropLogged = false;
     LuaValue listeners = {};
     LuaValue evListeners = {};
+    int workerSelfRef = LUA_NOREF;
 
     ~WorkerImpl() {
-        if (self) {
-            for (auto& conn: conns) {
-                if (conn)
-                    QObject::disconnect(conn);
+        if (auto* w = self.get()) {
+            w->sigSendMsg.disconnect(msgConn);
+            w->sigSendEvent.disconnect(eventConn);
+            if (w->_Impl == this) {
+                w->_Impl = nullptr;
             }
-            self->deleteLater();
         }
     }
 };

@@ -1,6 +1,7 @@
 #include "tags.hpp"
 #include "glua/glua.hpp"
 #include "instance_impl.hpp"
+#include <chrono>
 
 namespace radapter {
 
@@ -31,7 +32,7 @@ static bool startsWith(string const& s, string_view prefix) {
     return s.compare(0, prefix.size(), prefix.data(), prefix.size()) == 0;
 }
 
-TagRegistry::TagRegistry(Instance* inst) : QObject(inst), _inst(inst) {
+TagRegistry::TagRegistry(Instance* inst) : _inst(inst) {
     auto* L = inst->LuaState();
 
     lua_newtable(L);
@@ -49,7 +50,9 @@ TagRegistry::TagRegistry(Instance* inst) : QObject(inst), _inst(inst) {
     lua_setmetatable(L, -2);
     lua_pop(L, 1);
 
-    connect(inst, &Instance::WorkerCreated, this, &TagRegistry::onWorkerCreated);
+    _workerCreatedConn = inst->sigWorkerCreated.connect([this](Worker* w){
+        onWorkerCreated(w);
+    });
 }
 
 void TagRegistry::onWorkerCreated(Worker* w) {
@@ -84,10 +87,10 @@ TagRegistry::Tag const* TagRegistry::GetTag(string const& tagName) const {
     return it != _tags.end() ? &it->second : nullptr;
 }
 
-QStringList TagRegistry::TagNames() const {
-    QStringList res;
+vector<string> TagRegistry::TagNames() const {
+    vector<string> res;
     for (auto const& [name, tag] : _tags) {
-        res << QString::fromStdString(name);
+        res.push_back(name);
     }
     return res;
 }
@@ -166,7 +169,8 @@ void TagRegistry::updateTag(string const& tagName, Value const& value, Worker* s
         tag.field = startsWith(tagName, prefix) ? tagName.substr(prefix.size()) : tagName;
     }
     tag.value = value;
-    tag.ts = QDateTime::currentMSecsSinceEpoch();
+    tag.ts = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     tag.quality = Quality::Good;
     notifyTag(tagName, tag);
 }
@@ -188,8 +192,7 @@ void TagRegistry::notifyTag(string const& tagName, Tag const& tag) {
         callListeners(_inst, it->second, ev);         // tags.changed["name"]
     }
 
-    emit tagChanged(QString::fromStdString(tagName), ToQVariant(tag.value),
-                    QString(qualityStr(tag.quality)));
+    tagChanged(tagName, tag.value, string(qualityStr(tag.quality)));
 }
 
 LuaValue& TagRegistry::PerTagListeners(string const& tagName) {
@@ -257,7 +260,8 @@ static int tags_source(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    auto ref = tag->source->_luaSelfRef;
+    auto* w = tag->source.get();
+    auto ref = w ? w->_luaSelfRef : LUA_NOREF;
     if (ref == LUA_NOREF) {
         lua_pushnil(L);
         return 1;

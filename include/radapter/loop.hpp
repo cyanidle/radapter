@@ -2,7 +2,6 @@
 #define RADAPTER_LOOP_HPP
 
 #include "radapter/common.hpp"
-#include <QtGlobal>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -38,6 +37,8 @@ public:
 
     uv_loop_s* Handle() { return _loop; }
     bool IsLoopThread() const;
+    /// true when the calling thread owns a live Loop's event loop
+    static bool OnLoopThread();
 
     /// run until Stop()
     int Run();

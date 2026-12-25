@@ -5,8 +5,7 @@
 
 namespace radapter {
 
-class TagRegistry : public QObject {
-    Q_OBJECT
+class TagRegistry {
 public:
     enum class Quality : uint8_t { Good, CommFail };
     static constexpr const char* qualityStr(Quality q) noexcept {
@@ -15,9 +14,9 @@ public:
 
     struct Tag {
         Value value;
-        qint64 ts = 0;
+        int64_t ts = 0;
         Quality quality = Quality::CommFail;
-        QPointer<Worker> source;
+        WorkerHandle source;
         string field;
         std::vector<LuaFunction> subscribers;
     };
@@ -29,7 +28,7 @@ public:
 
     void Subscribe(string const& tagName, LuaFunction fn);
     Tag const* GetTag(string const& tagName) const;
-    QStringList TagNames() const;
+    vector<string> TagNames() const;
     void Advertise(Worker* w, vector<string> const& fields);
 
     // get-or-create the per-tag listener list behind tags.changed["name"]
@@ -39,11 +38,10 @@ public:
     void onWorkerMsg(Worker* w, Value const& msg);
     void onWorkerEvent(Worker* w, Value const& msg);
 
-signals:
-    void tagChanged(QString const& name, QVariant const& value, QString const& quality);
-
-public slots:
     void onWorkerCreated(Worker* w);
+
+    // name, value, quality — for the GUI's tags proxy
+    Signal<string const&, Value const&, string const&> tagChanged;
 
 private:
     void setWorkerQuality(Worker* w, Quality q);
@@ -53,6 +51,7 @@ private:
     Instance* _inst;
     std::map<string, Tag> _tags;
     std::map<string, LuaValue> _perTag; // per-tag changed-listener lists
+    Signal<Worker*>::Connection _workerCreatedConn;
 };
 
 } // namespace radapter

@@ -1,7 +1,7 @@
 #include "radapter/config.hpp"
+#include "radapter/worker.hpp"
 #include "builtin.hpp"
 #include "worker_impl.hpp"
-#include <quuid.h>
 
 using namespace radapter;
 
@@ -57,16 +57,17 @@ void radapter::Parse(vector<Value> &out, Value const &conf, const TraceFrame &fr
     out = conf.Items();
 }
 
-void radapter::Parse(QObject *&out, Value const &conf, const TraceFrame &frame)
+void radapter::Parse(WorkerHandle &out, Value const &conf, const TraceFrame &frame)
 {
     if (conf.IsNil()) {
-        out = nullptr;
+        out = WorkerHandle{};
         return;
     }
-    out = builtin::help::ToQObject(conf);
-    if (!out) {
-        Raise("{}: Could not convert to object from '{}'", frame, TypeNameOf(conf));
+    auto* w = builtin::help::ToWorker(conf);
+    if (!w) {
+        Raise("{}: Could not convert to worker from '{}'", frame, TypeNameOf(conf));
     }
+    out = WorkerHandle(w);
 }
 
 void radapter::Parse(LuaFunction &out, Value const &conf, const TraceFrame &frame)
@@ -75,16 +76,6 @@ void radapter::Parse(LuaFunction &out, Value const &conf, const TraceFrame &fram
         Raise("{}: Could not convert to 'function' from '{}'", frame, TypeNameOf(conf));
     }
     out = LuaFunction(conf);
-}
-
-void radapter::Parse(QUuid &out, Value const &conf, const TraceFrame &frame) {
-    if (!conf.IsString()) {
-        Raise("{}: Could not convert to 'uuid' from '{}'", frame, TypeNameOf(conf));
-    }
-    out = QUuid::fromString(QString::fromStdString(conf.get<string>()));
-    if (out.isNull()) {
-        Raise("{}: Invalid uuid: {}", frame, conf.get<string_view>());
-    }
 }
 
 void radapter::Dump(const bool& in, Value& out)
@@ -116,19 +107,14 @@ void radapter::Dump(const vector<Value>& in, Value& out)
     }
 }
 
-void radapter::Dump(QObject* in, Value& out)
+void radapter::Dump(WorkerHandle const& in, Value& out)
 {
-    out = builtin::help::FromQObject(out.Lua(), in);
+    out = builtin::help::FromWorker(out.Lua(), in.get());
 }
 
 void radapter::Dump(const LuaFunction& in, Value& out)
 {
     out = Value::From(out.Lua(), in);
-}
-
-void radapter::Dump(const QUuid& in, Value& out)
-{
-    out = Value::From(out.Lua(), string_view(in.toString(QUuid::WithoutBraces).toStdString()));
 }
 
 void radapter::PopulateSchema(bool &, Value &schema) {
@@ -151,14 +137,10 @@ void radapter::PopulateSchema(vector<Value> &, Value &schema) {
     schema = Value::From(schema.Lua(), string_view("any_list"));
 }
 
-void radapter::PopulateSchema(QObject *&, Value &schema) {
+void radapter::PopulateSchema(WorkerHandle &, Value &schema) {
     schema = Value::From(schema.Lua(), string_view("custom_object"));
 }
 
 void radapter::PopulateSchema(LuaFunction &, Value &schema) {
     schema = Value::From(schema.Lua(), string_view("function"));
-}
-
-void radapter::PopulateSchema(QUuid &, Value &schema) {
-    schema = Value::From(schema.Lua(), string_view("uuid"));
 }

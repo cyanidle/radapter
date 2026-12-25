@@ -1,7 +1,7 @@
 #ifndef RADAPTER_HTTP_HANDLER_HPP
 #define RADAPTER_HTTP_HANDLER_HPP
 
-#include <QtGlobal>
+#include "radapter/common.hpp"
 #include <map>
 #include <memory>
 #include <string>

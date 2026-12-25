@@ -1,6 +1,5 @@
 #pragma once
 #include "radapter/common.hpp"
-#include <qglobal.h>
 
 namespace radapter::detail {
 string RandomUuid();

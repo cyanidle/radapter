@@ -232,7 +232,7 @@ void radapter::BinaryWorker::ReceiveBinary(vector<uint8_t>& buffer)
 {
 	auto msgs = d->framesParser(this, buffer, d->protoParser);
 	for (auto& m : msgs) {
-		emit SendMsg(m);
+		SendMsg(m);
 	}
 }
 

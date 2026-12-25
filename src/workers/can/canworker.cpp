@@ -91,8 +91,6 @@ static uint32_t parseFrameId(Value const& value, bool& ok)
 
 class CanWorker final : public ICanWorker
 {
-    Q_OBJECT
-
     CanConfig config;
     std::shared_ptr<CanBackend> bus;
 public:
@@ -186,8 +184,8 @@ public:
         frame.fd = msg.can_fd.value;
         frame.brs = msg.bitrate_switch.value;
         SendFrame(frame);
-        emit SendEventField("written", Value::From(_Inst->_L, int64_t(1)));
-        emit SendEventField("flushed", Value::From(_Inst->_L, true));
+        SendEventField("written", Value::From(_Inst->_L, int64_t(1)));
+        SendEventField("flushed", Value::From(_Inst->_L, true));
     }
 private:
     void closeBus() {
@@ -201,16 +199,16 @@ private:
 
     void emitState(string_view state) {
         Info("State changed: {}", state);
-        emit SendEventField("state", Value::From(_Inst->_L, state));
+        SendEventField("state", Value::From(_Inst->_L, state));
     }
 
     void onError(string const& err) {
         Error("Error: {}", err);
-        emit SendEventField("error", Value::From(_Inst->_L, err));
+        SendEventField("error", Value::From(_Inst->_L, err));
     }
 
     void onFrame(BusFrame const& frame) {
-        emit gotFrame(frame);
+        sigGotFrame(frame);
         auto* L = _Inst->_L;
         auto msg = Value::Map(L);
         msg.Set("extended_id", Value::From(L, frame.extended));
@@ -222,7 +220,7 @@ private:
         msg.Set("frame_id", Value::From(L, uint32_t(frame.id)));
         auto payload = frame.payload.empty() ? Bytes() : Bytes(frame.payload.data(), frame.payload.size());
         msg.Set("payload", Value::From(L, payload));
-        emit SendMsg(msg);
+        SendMsg(msg);
     }
 };
 
@@ -238,6 +236,3 @@ void workers::can(Instance* inst)
 }
 
 }
-
-
-#include "canworker.moc"

@@ -497,7 +497,7 @@ public:
     void OnMsg(Value const& msg) override {
         if (!msg.IsValid()) return;
         request("POST", {}, msg, Value{})
-            .CatchSync([this, ref = QPointer(this)](std::exception& e){
+            .CatchSync([this, ref = Handle()](std::exception& e){
                 if (!ref) return;
                 Error("request failed: {}", e.what());
             });

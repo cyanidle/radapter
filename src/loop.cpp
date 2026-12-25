@@ -11,6 +11,10 @@
 
 namespace radapter {
 
+namespace {
+thread_local int loopThreadDepth = 0;
+}
+
 struct Loop::Impl {
     uv_loop_t loop{};
     std::thread::id thread;
@@ -153,6 +157,7 @@ Loop::Loop()
         Raise("uv_loop_init failed: {}", uv_strerror(rc));
     }
     _loop = &d->loop;
+    ++loopThreadDepth;
     auto* async = new uv_async_t;
     async->data = d;
     if (int rc = uv_async_init(&d->loop, async, Impl::onAsync); rc < 0) {
@@ -191,11 +196,17 @@ Loop::~Loop()
     uv_run(&d->loop, UV_RUN_DEFAULT);
     uv_loop_close(&d->loop);
     delete d;
+    --loopThreadDepth;
 }
 
 bool Loop::IsLoopThread() const
 {
     return std::this_thread::get_id() == d->thread;
+}
+
+bool Loop::OnLoopThread()
+{
+    return loopThreadDepth > 0;
 }
 
 int Loop::Run()

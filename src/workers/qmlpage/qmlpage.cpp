@@ -92,7 +92,7 @@ public:
             return Text(theme, "text/css; charset=utf-8");
         }
         if (path == "/qmlcore/runtime.js") {
-            return Text(qmlcore::RuntimeSource(), "application/javascript");
+            return Text(QString::fromStdString(qmlcore::RuntimeSource()), "application/javascript");
         }
         return Text(QStringLiteral("not found: ") + QString::fromStdString(path) + "\n", "text/plain", 404);
     }
@@ -174,8 +174,6 @@ private:
 };
 
 class QmlPage final : public Worker {
-    Q_OBJECT
-
     QmlPageConfig config;
     QString component;
     QString appJs;
@@ -188,7 +186,7 @@ public:
     {
         config = std::move(conf);
         component = QFileInfo(QString::fromStdString(config.url)).baseName();
-        appJs = qmlcore::CompilePage(QString::fromStdString(config.url));
+        appJs = QString::fromStdString(qmlcore::CompilePage(config.url));
         Info("page {} compiled ({} bytes of JS)", component.toStdString(), appJs.size());
         if (!config.theme.value.empty()) {
             QFile css(QString::fromStdString(config.theme));
@@ -227,5 +225,3 @@ void radapter::builtin::workers::qmlpage(radapter::Instance* inst) {
     });
     inst->RegisterSchema<qmlpage::QmlPageConfig>("QmlPage");
 }
-
-#include "qmlpage.moc"

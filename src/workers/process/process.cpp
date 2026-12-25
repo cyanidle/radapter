@@ -147,7 +147,7 @@ class ProcessWorker : public BinaryWorker {
             return;
         }
         if (!config.binary) {
-            emit SendMsgField("stdout", Value::From(_Inst->_L, data));
+            SendMsgField("stdout", Value::From(_Inst->_L, data));
         } else {
             st->binBuf.insert(st->binBuf.end(), data.begin(), data.end());
             ReceiveBinary(st->binBuf);
@@ -160,7 +160,7 @@ class ProcessWorker : public BinaryWorker {
             return;
         }
         if (!data.empty()) {
-            emit SendEventField("stderr", Value::From(_Inst->_L, data));
+            SendEventField("stderr", Value::From(_Inst->_L, data));
         }
     }
 
@@ -196,7 +196,7 @@ class ProcessWorker : public BinaryWorker {
             ev.Set("exit_code", Value::From(L, st->exitStatus));
             Info("finished (exit code {})", st->exitStatus);
         }
-        emit SendEvent(ev);
+        SendEvent(ev);
     }
 
     void writeStdin(string_view data) {
@@ -293,7 +293,7 @@ class ProcessWorker : public BinaryWorker {
                 st->proc->Close();
                 st->proc = nullptr;
             }
-            emit SendEventField("error", Value::From(_Inst->_L, string_view("FailedToStart")));
+            SendEventField("error", Value::From(_Inst->_L, string_view("FailedToStart")));
             return;
         }
         st->running = true;
@@ -311,7 +311,7 @@ class ProcessWorker : public BinaryWorker {
                 return;
             }
             self->Info("started (pid {})", pid);
-            emit self->SendEventField("started", Value::From(self->_Inst->_L, int64_t(pid)));
+            self->SendEventField("started", Value::From(self->_Inst->_L, int64_t(pid)));
             s->started = true;
             if (s->exitKnown) {
                 self->maybeFinish();

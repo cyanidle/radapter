@@ -2,9 +2,8 @@
 
 #include <fmt/color.h>
 
-#include <QDir>
-
 #include <cctype>
+#include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -63,7 +62,10 @@ std::string_view trim(std::string_view s)
 std::string const& cwd()
 {
     // Leaked on purpose: a late log (during teardown) must not touch a destroyed static.
-    static std::string const* dir = new std::string(QDir::currentPath().toUtf8().toStdString());
+    static std::string const* dir = new std::string([]{
+        std::error_code ec;
+        return std::filesystem::current_path(ec).string();
+    }());
     return *dir;
 }
 

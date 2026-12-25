@@ -1,26 +1,38 @@
+#include <efsw/efsw.hpp>
+#include "radapter/radapter.hpp"
+#include "radapter/json.hpp"
+#include "radapter/loop.hpp"
+#include "argparse/argparse.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <utility>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+#ifdef RADAPTER_GUI
 #include <QCoreApplication>
-#include <QThread>
+#include <QApplication>
+#include <QGuiApplication>
 #include <QTimer>
 #include <QSocketNotifier>
 #include <QJsonDocument>
 #include <QFile>
-#include <QUrl>
-#include <QElapsedTimer>
-#include <efsw/efsw.hpp>
-#include <qctrlsignalhandler.h>
-#include "radapter/radapter.hpp"
-#include "radapter/json.hpp"
-#include "radapter/loop.hpp"
 #include <uv.h>
-#include "argparse/argparse.hpp"
-
-#ifdef RADAPTER_GUI
-#include <QGuiApplication>
-#include <QApplication>
-#endif
-
-#ifdef Q_OS_UNIX
-#include <unistd.h>
 #endif
 
 using namespace efsw;
@@ -41,11 +53,25 @@ static bool g_reloading = false;
 static bool g_exited = false;
 static int g_exit_code = 0;
 
+static std::string executablePath() {
+#ifdef _WIN32
+    char buf[MAX_PATH * 4];
+    auto n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
+    return n ? std::string(buf, n) : std::string();
+#else
+    std::error_code ec;
+    auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::string() : p.string();
+#endif
+}
+
 // Replace the running process image with a fresh launch of the (possibly
 // rebuilt) executable. POSIX only; returns only on failure.
 static void reexec() {
-#ifdef Q_OS_UNIX
-    auto exe = QCoreApplication::applicationFilePath().toStdString();
+#ifdef _WIN32
+    std::cerr << "# Re-exec is not supported on this platform" << std::endl;
+#else
+    auto exe = executablePath();
     std::vector<char*> a;
     for (auto& s : g_argv) a.push_back(const_cast<char*>(s.c_str()));
     a.push_back(nullptr);
@@ -55,18 +81,20 @@ static void reexec() {
 #endif
 }
 
+#ifdef RADAPTER_GUI
 // Drives the instance's libuv loop from the Qt event loop while the remaining Qt
 // workers still need QCoreApplication. The backend fd wakes on uv events; a Qt
 // timer reproduces uv_backend_timeout for uv timers.
 class UvPump : public QObject {
 public:
-    UvPump(radapter::Loop* loop, QObject* parent) : QObject(parent), loop(loop) {
+    void attach(radapter::Loop* l) {
+        loop = l;
         timer = new QTimer(this);
         timer->setSingleShot(true);
         QObject::connect(timer, &QTimer::timeout, this, [this]{ run(); });
         int fd = uv_backend_fd(loop->Handle());
         if (fd >= 0) {
-            auto* notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+            notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
             QObject::connect(notifier, &QSocketNotifier::activated, this, [this]{ run(); });
         } else {
             poll = true;
@@ -74,12 +102,30 @@ public:
         loop->SetWakeup([this]{ schedule(); });
         schedule();
     }
+    void detach() {
+        if (!loop) {
+            return;
+        }
+        loop->SetWakeup({});
+        delete timer;
+        timer = nullptr;
+        delete notifier;
+        notifier = nullptr;
+        loop = nullptr;
+        poll = false;
+    }
 private:
     void run() {
+        if (!loop) {
+            return;
+        }
         loop->RunOnce();
         schedule();
     }
     void schedule() {
+        if (!loop || !timer) {
+            return;
+        }
         if (poll) {
             timer->start(10);
             return;
@@ -91,82 +137,101 @@ private:
             timer->start(timeout);
         }
     }
-    radapter::Loop* loop;
+    radapter::Loop* loop = nullptr;
     QTimer* timer = nullptr;
+    QSocketNotifier* notifier = nullptr;
     bool poll = false;
 };
+#endif
 
-class Listener final : public QObject, public efsw::FileWatchListener {
-    Q_OBJECT
+class Listener final : public efsw::FileWatchListener {
 public:
-    QElapsedTimer elapsed;
     void handleFileAction(
         WatchID, const std::string&,
         const std::string&, Action act,
         std::string) final
     {
-        if (act == Action::Modified && elapsed.hasExpired(500)) {
-            elapsed.restart();
-            QMetaObject::invokeMethod(this, [this]{
-                emit FileChanged();
-            });
+        if (act != Action::Modified) {
+            return;
         }
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard lk(mx);
+        if (!first && now - last < std::chrono::milliseconds(500)) {
+            return;
+        }
+        first = false;
+        last = now;
+        if (!loop || !cb) {
+            return;
+        }
+        loop->Post([fn = cb]{ fn(); });
     }
-    Listener() {
-        elapsed.start();
+    void attach(radapter::Loop* l, std::function<void()> fn) {
+        std::lock_guard lk(mx);
+        loop = l;
+        cb = std::move(fn);
+        first = true;
     }
-signals:
-    void FileChanged();
+    void detach() {
+        std::lock_guard lk(mx);
+        loop = nullptr;
+        cb = nullptr;
+    }
+private:
+    std::mutex mx;
+    radapter::Loop* loop = nullptr;
+    std::function<void()> cb;
+    std::chrono::steady_clock::time_point last{};
+    bool first = true;
 };
 
 struct AppConfig {
     argparse::ArgumentParser& cli;
     Strings& lua_args;
     Strings& exprs;
-    QCtrlSignalHandler* sigs;
     Listener* listener;
     bool shutdownOnLastClosed;
 };
 
-class AppState : public QObject {
-    Q_OBJECT
+class AppState {
 public:
-    radapter::Instance* inst;
+    std::unique_ptr<radapter::Instance> inst;
     const AppConfig* config;
+    Listener* listener;
     bool sigint = false;
     bool sigterm = false;
+    bool wantReload = false;
+    bool execOnReload = false;
+    std::function<void()> onStopped;
+#ifdef RADAPTER_GUI
+    QObject qtContext;
+#endif
 
-    AppState(const AppConfig* _config) : config(_config) {
-        inst = new radapter::Instance(this);
-        new UvPump(inst->GetLoop(), this);
+    AppState(const AppConfig* _config) : config(_config), listener(_config->listener) {
+        inst = std::make_unique<radapter::Instance>();
+        auto* loop = inst->GetLoop();
+        inst->sigShutdownDone.connect([this]{
+            inst->GetLoop()->Stop();
+            if (auto fn = std::exchange(onStopped, {})) {
+                fn();
+            }
+        });
+        loop->StartSignal(SIGINT, [this, loop]{
+            sigint = true;
+            loop->Post([this]{ shutdown(); });
+        });
+        loop->StartSignal(SIGTERM, [this, loop]{
+            sigterm = true;
+            loop->Post([this]{ shutdown(); });
+        });
 
 #ifdef RADAPTER_GUI
         if (auto* gapp = qobject_cast<QGuiApplication*>(qApp); gapp && config->shutdownOnLastClosed) {
-            connect(gapp, &QGuiApplication::lastWindowClosed, inst, [inst=inst]{
+            QObject::connect(gapp, &QGuiApplication::lastWindowClosed, &qtContext, [inst=inst.get()]{
                 inst->Shutdown();
             });
         }
 #endif
-
-        QObject::connect(inst, &radapter::Instance::ShutdownDone, this, &QObject::deleteLater);
-
-        QObject::connect(inst, &radapter::Instance::ShutdownDone, [inst=inst]{
-            if (!g_reloading)
-            {
-                g_exited = true;
-                g_exit_code = inst->ExitCode();
-                qApp->exit(g_exit_code);
-            }
-        });
-
-        QObject::connect(config->sigs, &QCtrlSignalHandler::sigInt, this, [this]{
-            sigint = true;
-            shutdown();
-        });
-        QObject::connect(config->sigs, &QCtrlSignalHandler::sigTerm, this, [this]{
-            sigterm = true;
-            shutdown();
-        });
 
 #ifdef RADAPTER_GUI
         if (qobject_cast<QGuiApplication*>(qApp)) {
@@ -177,28 +242,30 @@ public:
         // --gui-record: start recording before user code runs (so windows created
         // during eval are captured) and save on any exit path.
         if constexpr (radapter::GUI) {
+#ifdef RADAPTER_GUI
             if (auto recPath = config->cli.present<std::string>("gui-record")) {
                 auto path = QString::fromStdString(*recPath);
-                radapter::gui::StartRecording(inst);
+                radapter::gui::StartRecording(inst.get());
                 std::cerr << "# --gui-record: recording to " << *recPath << std::endl;
 
                 auto saveRec = [this, path, saved = std::make_shared<bool>(false)] {
                     if (*saved) return;
                     *saved = true;
                     try {
-                        auto evs = radapter::gui::StopRecording(inst);
+                        auto evs = radapter::gui::StopRecording(inst.get());
                         auto data = QJsonDocument::fromVariant(evs).toJson(QJsonDocument::Indented);
                         QFile f(path);
                         if (!f.open(QIODevice::WriteOnly))
-                            radapter::Raise("QML_Tester: cannot write '{}'", path);
+                            radapter::Raise("QML_Tester: cannot write '{}'", path.toStdString());
                         f.write(data);
                     } catch (std::exception& e) {
                         std::cerr << "# --gui-record: save error: " << e.what() << std::endl;
                     }
                 };
-                QObject::connect(inst, &radapter::Instance::ShutdownRequest, saveRec);
-                QObject::connect(qApp, &QCoreApplication::aboutToQuit, saveRec);
+                inst->sigShutdownRequest.connect(saveRec);
+                QObject::connect(qApp, &QCoreApplication::aboutToQuit, &qtContext, saveRec);
             }
+#endif
         }
 
         if (config->cli["tags"] == true) {
@@ -253,9 +320,9 @@ end
         }
 
         if (auto f = config->cli.present("file")) {
-            auto scheme = QUrl(QString::fromStdString(*f)).scheme();
-            if (scheme == "http" || scheme == "https") {
-                inst->EvalHttp(QString::fromStdString(*f));
+            bool http = f->rfind("http://", 0) == 0 || f->rfind("https://", 0) == 0;
+            if (http) {
+                inst->EvalHttp(*f);
             } else {
                 inst->EvalFile(radapter::fs::u8path(*f));
             }
@@ -264,9 +331,10 @@ end
         // --gui-replay: once the event loop is running and windows exist, replay the
         // recorded events then exit. The single-shot fires after eval, inside the loop.
         if constexpr (radapter::GUI) {
+#ifdef RADAPTER_GUI
             if (auto replayPath = config->cli.present<std::string>("gui-replay")) {
                 auto path = QString::fromStdString(*replayPath);
-                QTimer::singleShot(1000, qApp, [this, path] {
+                loop->StartTimer(1000, [this, path]{
                     try {
                         radapter::gui::ReplayFile(path, 1.0);
                     } catch (std::exception& e) {
@@ -275,33 +343,37 @@ end
                     inst->Shutdown();
                 });
             }
-        }
-
-        if (config->listener) {
-            QObject::connect(config->listener, &Listener::FileChanged, this, [this] {
-                if (g_reloading)
-                    return;
-                g_reloading = true;
-                if (!reload())
-                    g_reloading = false;
-            });
+#endif
         }
 
         // Lua reload() performs the same hot reload as -w, on demand and regardless of
         // whether a watcher is configured. RequestReload already deferred us out of the
         // Lua frame, but Shutdown still tears down this instance, so guard reentrancy.
-        QObject::connect(inst, &radapter::Instance::ReloadRequest, this, [this] {
-            if (g_reloading)
-                return;
-            g_reloading = true;
-            if (!reload())
-                g_reloading = false;
-        });
+        inst->sigReloadRequest.connect([this]{ requestReload(); });
+
+        if (listener) {
+            listener->attach(loop, [this]{ requestReload(); });
+        }
+    }
+
+    ~AppState() {
+        if (listener) {
+            listener->detach();
+        }
+    }
+
+    void requestReload() {
+        if (g_reloading) {
+            return;
+        }
+        g_reloading = true;
+        if (!reload()) {
+            g_reloading = false;
+        }
     }
 
     void shutdown() {
         inst->Shutdown(sigterm ? 500 : 5000);
-        return;
     }
 
     bool reload() {
@@ -313,35 +385,19 @@ end
                 return false;
             }
         }
-        bool execMode = config->cli["reload-exec"] == true;
-        std::cerr << (execMode ? "# Restart..." : "# Hot reload...") << std::endl;
-        QObject::connect(inst, &QObject::destroyed, [config = config, execMode]{
-            if (execMode)
-                reexec();   // on success the image is replaced and never returns
-            try {
-                new AppState{config};
-                if (config->listener)
-                    config->listener->elapsed.restart();
-                std::cerr << "# Hot reload done." << std::endl;
-            } catch (std::exception& e) {
-                std::cerr << "# Hot reload error: " << e.what() << std::endl;
-                qApp->exit(1);
-            }
-            // release the guard only after queued build side-effect events drain
-            QTimer::singleShot(0, qApp, []{ g_reloading = false; });
-        });
+        execOnReload = config->cli["reload-exec"] == true;
+        std::cerr << (execOnReload ? "# Restart..." : "# Hot reload...") << std::endl;
+        wantReload = true;
         inst->Shutdown();
         return true;
     }
-
-    ~AppState() {}
 };
 
 int main (int argc, char **argv) try {
     g_argv.assign(argv, argv + argc);
-    std::unique_ptr<QCoreApplication> app;
     bool shutdownOnLastClosed = false;
 #ifdef RADAPTER_GUI
+    std::unique_ptr<QCoreApplication> app;
     for (auto it = argv; it != argv + argc; ++it) {
         if (strncmp(*it, "--gui", 5) == 0) {
             auto gapp = new QApplication(argc, argv);
@@ -351,6 +407,7 @@ int main (int argc, char **argv) try {
         }
     }
 #endif
+#ifdef RADAPTER_GUI
     if (!app) {
         app.reset(new QCoreApplication(argc, argv));
     }
@@ -363,6 +420,12 @@ int main (int argc, char **argv) try {
     for (auto a: app->arguments()) {
         args.push_back(a.toStdString());
     }
+#else
+    std::vector<std::string> args;
+    for (int i = 0; i < argc; ++i) {
+        args.emplace_back(argv[i]);
+    }
+#endif
 
     std::vector<std::string> exprs;
     std::vector<std::string> watch_dirs;
@@ -473,10 +536,6 @@ int main (int argc, char **argv) try {
         }
 #endif
 
-    auto sigs = QCtrlSignalHandler::instance();
-    sigs->registerForSignal(QCtrlSignalHandler::SigInt);
-    sigs->registerForSignal(QCtrlSignalHandler::SigTerm);
-
     std::optional<Listener> listener;
     std::optional<FileWatcher> watcher;
 
@@ -493,27 +552,103 @@ int main (int argc, char **argv) try {
         }
     }
 
-    AppConfig cfg{cli, lua_args, exprs, sigs, listener ? &*listener : nullptr, shutdownOnLastClosed};
+    AppConfig cfg{cli, lua_args, exprs, listener ? &*listener : nullptr, shutdownOnLastClosed};
 
-    new AppState{&cfg};
-
-    QObject::connect(qApp, &QCoreApplication::aboutToQuit, []{
-        std::cerr << "# About to quit" << std::endl;
-    });
+#ifdef RADAPTER_GUI
+    if (qobject_cast<QGuiApplication*>(app.get())) {
+        UvPump pump;
+        std::unique_ptr<AppState> state;
+        std::function<bool()> startState;
+        startState = [&]() -> bool {
+            try {
+                state = std::make_unique<AppState>(&cfg);
+            } catch (std::exception& e) {
+                std::cerr << (g_reloading ? "# Hot reload error: " : "Critical: ") << e.what() << std::endl;
+                g_reloading = false;
+                state.reset();
+                return false;
+            }
+            pump.attach(state->inst->GetLoop());
+            // teardown must not run inside the uv callback that emitted ShutdownDone:
+            // defer it to the Qt event loop
+            state->onStopped = [&]{
+                QTimer::singleShot(0, app.get(), [&]{
+                    bool exec = state->execOnReload;
+                    bool reload = state->wantReload;
+                    int code = state->inst->ExitCode();
+                    pump.detach();
+                    state.reset();
+                    g_reloading = false;
+                    if (exec) {
+                        reexec();
+                    }
+                    if (!reload) {
+                        g_exited = true;
+                        g_exit_code = code;
+                        app->exit(code);
+                        return;
+                    }
+                    if (!startState()) {
+                        g_exited = true;
+                        g_exit_code = 1;
+                        app->exit(1);
+                        return;
+                    }
+                    std::cerr << "# Hot reload done." << std::endl;
+                });
+            };
+            return true;
+        };
+        if (!startState()) {
+            return 1;
+        }
+        if (watcher) {
+            watcher->watch();
+        }
+        QObject::connect(qApp, &QCoreApplication::aboutToQuit, &state->qtContext, []{
+            std::cerr << "# About to quit" << std::endl;
+        });
+        int rc = g_exited ? g_exit_code : app->exec();
+        // quit() returns from exec() before the final deferred deletes are
+        // dispatched; flush them while the QCoreApplication is still alive
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (state) {
+            pump.detach();
+            state.reset();
+        }
+        return rc;
+    }
+#endif
 
     if (watcher) {
         watcher->watch();
     }
-
-    int rc = g_exited ? g_exit_code : app->exec();
-    // quit() returns from exec() before the final deleteLater (AppState ->
-    // Instance) is ever dispatched; flush it while the QCoreApplication is
-    // still alive or the whole instance graph is leaked at exit
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    return rc;
+    for (;;) {
+        std::unique_ptr<AppState> state;
+        try {
+            state = std::make_unique<AppState>(&cfg);
+        } catch (std::exception& e) {
+            std::cerr << (g_reloading ? "# Hot reload error: " : "Critical: ") << e.what() << std::endl;
+            return 1;
+        }
+        state->inst->GetLoop()->Run();
+        bool exec = state->execOnReload;
+        bool reload = state->wantReload;
+        int code = state->inst->ExitCode();
+        state.reset();
+        g_reloading = false;
+        if (exec) {
+            reexec();
+        }
+        if (!reload) {
+            g_exited = true;
+            g_exit_code = code;
+            break;
+        }
+        std::cerr << "# Hot reload done." << std::endl;
+    }
+    return g_exit_code;
 } catch (std::exception& exc) {
     std::cerr << "Critical: " << exc.what() << std::endl;
     return 1;
 }
-
-#include "main.moc"

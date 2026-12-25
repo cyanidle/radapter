@@ -157,7 +157,7 @@ class Server : public Worker {
         self->Info("new client {}", conn->id);
         auto ev = Value::Map(self->_Inst->_L);
         ev.Set("connected", Value::From(self->_Inst->_L, conn->id));
-        emit self->SendEvent(ev);
+        self->SendEvent(ev);
     }
 
     void readConn(std::shared_ptr<Conn> const& conn) {
@@ -169,9 +169,9 @@ class Server : public Worker {
                     auto L = _Inst->_L;
                     auto wrapped = Value::Map(L);
                     wrapped.Set(id, v);
-                    emit SendMsg(wrapped);
+                    SendMsg(wrapped);
                 } else {
-                    emit SendMsg(v);
+                    SendMsg(v);
                 }
             },
             [this](string_view e) { Error("receive parse error: {}", e); });
@@ -190,7 +190,7 @@ class Server : public Worker {
         Warn("client disconnected {}", conn->id);
         auto ev = Value::Map(_Inst->_L);
         ev.Set("disconnected", Value::From(_Inst->_L, conn->id));
-        emit SendEvent(ev);
+        SendEvent(ev);
         conn->h->Close();
         conn->h = nullptr;
     }
@@ -404,7 +404,7 @@ class Client : public Worker {
         Info("state: {}", state);
         auto ev = Value::Map(_Inst->_L);
         ev.Set("state", Value::From(_Inst->_L, state));
-        emit SendEvent(ev);
+        SendEvent(ev);
     }
 
     void closeHandle() {
@@ -447,7 +447,7 @@ class Client : public Worker {
     void readData(std::shared_ptr<ConnState> const& s) {
         auto L = _Inst->_L;
         wire::DrainFrames(s->buf, config.protocol.value, config.compression, L,
-            [this](Value const& v) { emit SendMsg(v); },
+            [this](Value const& v) { SendMsg(v); },
             [this](string_view e) { Error("receive parse error: {}", e); });
     }
 

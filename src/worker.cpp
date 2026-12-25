@@ -1,6 +1,5 @@
 #include "radapter/worker.hpp"
 #include "radapter/async_helpers.hpp"
-#include <QTimer>
 #include "instance_impl.hpp"
 #include "glua/glua.hpp"
 #include "worker_impl.hpp"
@@ -42,30 +41,25 @@ static string luaOrigin(lua_State* L) {
     return "<CPP>";
 }
 
+WorkerHandle::WorkerHandle(Worker* w) :
+    token(w ? w->_token : nullptr)
+{
+}
+
 Worker::Worker(Instance *parent, const char *category) :
     Worker(parent, WorkerConfig{}, category)
 {
 }
 
 Worker::Worker(Instance *parent, WorkerConfig const& conf, const char *category) :
-    QObject(parent),
     _Category(conf.category && !conf.category->empty() ? *conf.category : category)
 {
     _Inst = parent;
-    auto* L = parent->_L;
-    connect(this, &Worker::SendEventField, [this, L](string key, Value const& data){
-        auto msg = Value::Map(L);
-        msg.Set(key, data);
-        emit SendEvent(msg);
-    });
-    connect(this, &Worker::SendMsgField, [this, L](string key, Value const& data){
-        auto msg = Value::Map(L);
-        msg.Set(key, data);
-        emit SendMsg(msg);
-    });
+    _token = std::make_shared<WorkerToken>();
+    _token->ptr.store(this, std::memory_order_release);
 
     auto taken = [parent](string const& n) {
-        return parent->findChild<Worker*>(QString::fromStdString(n), Qt::FindDirectChildrenOnly) != nullptr;
+        return parent->GetWorker(n) != nullptr;
     };
     string name = conf.name.value_or(string{});
     bool autoNamed = conf.generated_name;
@@ -90,12 +84,16 @@ Worker::Worker(Instance *parent, WorkerConfig const& conf, const char *category)
         name = candidate;
     }
     _Name = name;
-    setObjectName(QString::fromStdString(name));
     _LogCat = _Name == _Category ? _Category : _Category + "/" + _Name;
     auto& catLen = parent->_GetPrivate()->logCatLen;
     if (_LogCat.size() > catLen) catLen = unsigned(_LogCat.size());
     auto* caller = parent->_GetPrivate()->currentCaller;
     _Origin = luaOrigin(caller ? caller : parent->_L);
+    // connected only once construction cannot fail anymore: a throwing constructor
+    // does not run ~Worker, so an early connection would stay dangling
+    _shutdownConn = parent->sigShutdownRequest.connect([this]{ Destroy(); });
+    sigShutdownDone.connect([this]{ _Inst->_scheduleWorkerDelete(this); });
+    parent->_GetPrivate()->workers.insert(this);
 }
 
 bool Worker::TagsEnabled() const {
@@ -123,30 +121,65 @@ Value Worker::CurrentSender()
     return _Impl ? _Impl->currentSender : Value{};
 }
 
+void Worker::SendMsg(Value const& msg) {
+    sigSendMsg(msg);
+}
+
+void Worker::SendMsgField(string key, Value const& data) {
+    auto msg = Value::Map(_Inst->_L);
+    msg.Set(key, data);
+    sigSendMsg(msg);
+}
+
+void Worker::SendEvent(Value const& msg) {
+    sigSendEvent(msg);
+}
+
+void Worker::SendEventField(string key, Value const& data) {
+    auto msg = Value::Map(_Inst->_L);
+    msg.Set(key, data);
+    sigSendEvent(msg);
+}
+
+void Worker::ShutdownDone() {
+    sigShutdownDone();
+}
+
+WorkerHandle Worker::Handle() const {
+    return WorkerHandle(const_cast<Worker*>(this));
+}
+
 void Worker::Destroy() {
-    emit ShutdownDone();
+    ShutdownDone();
 }
 
 fut::Future<void> Worker::shutdown() {
     fut::SharedPromise<void> promise;
     auto future = promise.GetFuture();
     // complete once the worker is actually gone: Destroy() emits ShutdownDone
-    // (possibly deferred for async cleanup), which schedules deleteLater, whose
-    // destroyed() resolves the promise. So await(worker:shutdown()) guarantees
+    // (possibly deferred for async cleanup), which schedules the delete, whose
+    // completion resolves the promise. So await(worker:shutdown()) guarantees
     // the worker has been freed, not merely stopped.
-    connect(this, &Worker::ShutdownDone, this, &QObject::deleteLater, Qt::UniqueConnection);
-    connect(this, &QObject::destroyed, this, [promise] {
-        // resolve on the next tick, not inside ~QObject: the continuation may
-        // resume a coroutine or trigger more shutdowns, which must not run while
-        // this worker is mid-destruction (it would reenter teardown and crash)
-        QTimer::singleShot(0, [promise] { promise(); });
-    });
+    _deleteWaiters.push_back(promise);
     Destroy();
     return future;
 }
 
 Worker::~Worker()
 {
+    if (_Inst) {
+        _Inst->sigShutdownRequest.disconnect(_shutdownConn);
+        if (_luaSelfRef != LUA_NOREF && _Inst->_L) {
+            luaL_unref(_Inst->_L, LUA_REGISTRYINDEX, _luaSelfRef);
+        }
+        _luaSelfRef = LUA_NOREF;
+    }
+    if (_token) {
+        _token->ptr.store(nullptr, std::memory_order_release);
+    }
+    if (_Inst) {
+        _Inst->_workerDestroyed(this);
+    }
 }
 
 struct FactoryContext {
@@ -172,7 +205,7 @@ static int worker_destroy(lua_State* L) {
         Raise("worker not usable");
     }
     w->Destroy();
-    w->deleteLater();
+    w->_Inst->_scheduleWorkerDelete(w);
     w = nullptr;
     return 0;
 }
@@ -257,7 +290,7 @@ static int worker_index(lua_State* L) {
     return 1;
 }
 
-static void worker_notify(WorkerImpl* impl, Value const& msg, int workerSelfRef, bool is_event) {
+static void worker_notify(WorkerImpl* impl, Value const& msg, bool is_event) {
     if (!msg.IsValid()) return;
     auto* w = impl->self.data();
     if (!w) {
@@ -271,11 +304,11 @@ static void worker_notify(WorkerImpl* impl, Value const& msg, int workerSelfRef,
         else          reg->onWorkerMsg(w, msg);
     }
     auto listeners = is_event ? impl->evListeners : impl->listeners;
-    LuaValue workerObj(listeners._L, RegistryRef, workerSelfRef);
+    LuaValue workerObj(listeners._L, RegistryRef, impl->workerSelfRef);
     try {
         LuaFunction::Global(w->_Inst->_L, "call_all")
             .CallOnFiber({listeners, msg, workerObj},
-                [w = QPointer(w)](std::string_view err) {
+                [w = WorkerHandle(w)](std::string_view err) {
                     if (w)
                         w->Error("Could not notify listeners: {}", err);
                 });
@@ -317,20 +350,18 @@ static void push_worker(lua_State* L, Instance* inst, const char* clsname, Worke
     lua_pushvalue(L, -1); // prevent gc, while actual worker is alive
     auto workerSelfRef = luaL_ref(L, LUA_REGISTRYINDEX);
     w->_luaSelfRef = workerSelfRef;
-    QObject::connect(w, &QObject::destroyed, w, [=]{
-        luaL_unref(mainL, LUA_REGISTRYINDEX, workerSelfRef);
-    });
+    impl->workerSelfRef = workerSelfRef;
 
     lua_createtable(L, 0, 0); //subs
     impl->listeners = LuaValue(L, ConsumeTop);
     lua_createtable(L, 0, 0); //evSubs
     impl->evListeners = LuaValue(L, ConsumeTop);
 
-    impl->conns[0] = QObject::connect(w, &Worker::SendEvent, w, [=](Value const& msg){
-        worker_notify(impl, msg, workerSelfRef, true);
+    impl->eventConn = w->sigSendEvent.connect([=](Value const& msg){
+        worker_notify(impl, msg, true);
     });
-    impl->conns[1] = QObject::connect(w, &Worker::SendMsg, w, [=](Value const& msg){
-        worker_notify(impl, msg, workerSelfRef, false);
+    impl->msgConn = w->sigSendMsg.connect([=](Value const& msg){
+        worker_notify(impl, msg, false);
     });
 
     if (luaL_newmetatable(L, clsname)) {
@@ -378,7 +409,7 @@ static void push_worker(lua_State* L, Instance* inst, const char* clsname, Worke
     lua_setmetatable(L, -2);
     lua_insert(L, -2);
     lua_pop(L, 1);
-    emit inst->WorkerCreated(w);
+    inst->WorkerCreated(w);
 }
 
 static int workerFactory(lua_State* L) {

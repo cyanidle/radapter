@@ -5,16 +5,17 @@
 #include "instance_impl.hpp"
 #include "utils.hpp"
 #include <fmt/args.h>
-#include <QTemporaryFile>
-#include "QPointer"
 #include "builtin.hpp"
 #include "glua/glua.hpp"
-#include <QMetaObject>
-#include <QPluginLoader>
-#include <QCoreApplication>
-#include <QDir>
-#include <QStringDecoder>
 #include <exception>
+#include <fstream>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 using namespace radapter;
 using namespace glua;
@@ -469,92 +470,34 @@ vector<Value> builtin::help::toArgs(lua_State* L, int start = 1) {
     return args;
 }
 
-QVariant radapter::ToQVariant(Value const& v) {
-    if (!v.IsValid()) {
-        return {};
-    }
-    auto* L = v.Lua();
-    if (!lua_checkstack(L, 1)) {
-        Raise("ToQVariant: no Lua stack space");
-    }
-    v.Push(L);
-    auto res = builtin::help::toQVar(L, -1);
-    lua_pop(L, 1);
-    return res;
-}
-
-Value radapter::FromQVariant(lua_State* L, QVariant const& v) {
-    if (!lua_checkstack(L, 2)) {
-        Raise("FromQVariant: no Lua stack space");
-    }
-    glua::Push(L, v);
-    return Value(L, ConsumeTop);
-}
-
-static void pushQStr(lua_State* L, QString const& str) {
-    auto std = str.toStdString();
-    lua_pushlstring(L, std.data(), std.size());
-}
-
-using QObjPtr = QPointer<QObject>;
-DESCRIBE("_radapter::QObjPtr", QObjPtr, void) {}
-
-static int qobjToString(lua_State* L) {
-    auto& ptr = glua::CheckUData<QObjPtr>(L, 1);
-    auto* o = ptr.data();
-    if (!o) {
-        lua_pushliteral(L, "QObject(destroyed)");
-    } else if (auto name = o->objectName(); !name.isEmpty()) {
-        lua_pushfstring(L, "%s(%p, \"%s\")", o->metaObject()->className(), (void*)o, name.toUtf8().constData());
-    } else {
-        lua_pushfstring(L, "%s(%p)", o->metaObject()->className(), (void*)o);
-    }
-    return 1;
-}
-
-static void pushQObj(lua_State* L, QObject* q) {
-    glua::Push(L, QObjPtr{q});
-    lua_getmetatable(L, -1);
-    lua_getfield(L, -1, "__tostring");
-    auto missing = lua_isnil(L, -1);
-    lua_pop(L, 1);
-    if (missing) {
-        lua_pushcfunction(L, builtin::protect<qobjToString>);
-        lua_setfield(L, -2, "__tostring");
-    }
-    lua_pop(L, 1);
-}
-
-Value builtin::help::FromQObject(lua_State* L, QObject* o) {
-    if (!o) {
+Value builtin::help::FromWorker(lua_State* L, Worker* w) {
+    if (!w || w->_luaSelfRef == LUA_NOREF) {
         return Value::From(L, nullptr);
     }
-    pushQObj(L, o);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, w->_luaSelfRef);
     return Value(L, ConsumeTop);
 }
 
-QObject* builtin::help::ToQObject(Value const& v) {
+Worker* builtin::help::ToWorker(Value const& v) {
     if (!v.IsValid() || v.IsNil()) {
         return nullptr;
     }
     auto* L = v.Lua();
     if (!lua_checkstack(L, 3)) {
-        Raise("ToQObject: no Lua stack space");
+        Raise("ToWorker: no Lua stack space");
     }
     v.Push(L);
     auto idx = lua_gettop(L);
-    QObject* res = nullptr;
     auto isWorker = lua_getmetatable(L, idx);
     if (isWorker) {
         lua_getfield(L, -1, "__marker");
         isWorker = lua_type(L, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(L, -1) == &workers::Marker;
         lua_pop(L, 2);
     }
+    Worker* res = nullptr;
     if (isWorker) {
         auto* impl = static_cast<WorkerImpl*>(lua_touserdata(L, idx));
         res = impl->self.data();
-    } else if (auto qptr = glua::TestUData<QObjPtr>(L, idx)) {
-        res = qptr->data();
     }
     lua_pop(L, 1);
     return res;
@@ -578,106 +521,6 @@ void radapter::PushFunction(lua_State* L, ExtraFunction func) {
     lua_pushcclosure(L, builtin::protect<wrapFunc>, 1);
 }
 
-void glua::Push(lua_State* L, QVariant const& val) {
-    auto t = val.metaType().id();
-    switch (t) {
-    case QMetaType::QVariantMap: {
-        lua_checkstack(L, 3); //key, val, table
-        auto map = val.toMap();
-        lua_createtable(L, 0, int(map.size()));
-        for (auto it = map.keyValueBegin(); it != map.keyValueEnd(); ++it) {
-            pushQStr(L, it->first);
-            Push(L, it->second);
-            lua_settable(L, -3);
-        }
-        break;
-    }
-    case QMetaType::QVariantList: {
-        lua_checkstack(L, 2); //val, table
-        auto arr = val.toList();
-        lua_createtable(L, int(arr.size()), 0);
-        int i = 1;
-        for (auto& v: arr) {
-            Push(L, v);
-            lua_rawseti(L, -2, i++);
-        }
-        break;
-    }
-    case QMetaType::Bool: {
-        lua_pushboolean(L, val.toBool());
-        break;
-    }
-    case QMetaType::QChar: {
-        pushQStr(L, QString(val.toChar()));
-        break;
-    }
-    case QMetaType::SChar:
-    case QMetaType::Short:
-    case QMetaType::Int: {
-        lua_pushinteger(L, val.toInt());
-        break;
-    }
-    case QMetaType::UChar:
-    case QMetaType::UShort:
-    case QMetaType::UInt: {
-        lua_pushinteger(L, val.toUInt());
-        break;
-    }
-    case QMetaType::LongLong: {
-        lua_pushinteger(L, val.toLongLong());
-        break;
-    }
-    case QMetaType::ULongLong: {
-        auto v = val.toULongLong();
-        if (v > size_t((std::numeric_limits<lua_Integer>::max)())) {
-            lua_pushnumber(L, double(v));
-        } else {
-            lua_pushinteger(L, lua_Integer(v));
-        }
-        break;
-    }
-    case QMetaType::Float: {
-        lua_pushnumber(L, double(val.toFloat()));
-        break;
-    }
-    case QMetaType::Double: {
-        lua_pushnumber(L, val.toDouble());
-        break;
-    }
-    case QMetaType::QString: {
-        pushQStr(L, val.toString());
-        break;
-    }
-    case QMetaType::QByteArray: {
-        auto ba = val.toByteArray();
-        builtin::help::pushBytes(L, Bytes(ba.constData(), size_t(ba.size())));
-        break;
-    }
-    case QMetaType::QStringList: {
-        lua_checkstack(L, 1); //val
-        auto arr = val.toStringList();
-        lua_createtable(L, int(arr.size()), 0);
-        int i = 1;
-        for (auto& v: arr) {
-            pushQStr(L, v);
-            lua_rawseti(L, -2, i++);
-        }
-        break;
-    }
-    default:
-        if (auto f = val.value<LuaFunction>()) {
-            f.Push(L);
-        } else if (auto v = val.value<LuaValue>()) {
-            v.Push(L);
-        } else if (auto q = val.value<QObject*>()) {
-            pushQObj(L, q);
-        } else {
-            lua_pushnil(L);
-        }
-        break;
-    }
-}
-
 string_view builtin::help::Sep(lua_State* L, int idx, int argNum, const char* fname) {
     if (idx > lua_gettop(L) || lua_type(L, idx) == LUA_TNIL) {
         return ":";
@@ -690,141 +533,6 @@ string_view builtin::help::Sep(lua_State* L, int idx, int argNum, const char* fn
     return sep;
 }
 
-QVariant builtin::help::toStrOrBinary(lua_State* L, int idx) {
-    size_t len;
-    auto s = luaL_tolstring(L, idx, &len);
-    lua_pop(L, 1);
-    QStringDecoder utf8("UTF-8");
-    QString res = utf8(QByteArrayView(s, static_cast<qsizetype>(len)));
-    if (!utf8.hasError()) {
-        return res;
-    }
-    return QByteArray(s, static_cast<int>(len));
-}
-
-QVariant builtin::help::toQVar(lua_State* L, int idx) {
-#ifndef NDEBUG
-    auto was = lua_gettop(L);
-    defer check([&]{
-        // an exception unwinds past this point with the stack abandoned, and the
-        // Lua error it turns into discards that stack anyway
-        assert((std::uncaught_exceptions() > 0 || lua_gettop(L) == was)
-            && "toQVar unbalanced stack!");
-    });
-#endif
-    int t = lua_type(L, idx);
-    switch (t) {
-    case LUA_TTABLE: {
-        if (!lua_checkstack(L, 3)) // nil + key + val
-            return {};
-        lua_pushvalue(L, idx);
-        lua_rawgeti(L, -1, 1);
-        if (lua_type(L, -1) == LUA_TNIL) {
-            lua_pop(L, 1);
-            //object
-            QVariantMap map;
-            iterateTable(L, [&]{
-                auto key = -2;
-                QString k;
-                switch (lua_type(L, key)) {
-                case LUA_TSTRING: {
-                    k = toStrOrBinary(L, key).value<QString>();
-                    break;
-                }
-                case LUA_TNUMBER: {
-#ifdef RADAPTER_JIT
-                    lua_Integer i;
-                    lua_Number n;
-                    if (is_int(L, key, i, n)) {
-                        k = QString::number(i);
-                    } else {
-                        k = QString::number(n);
-                    }
-#else
-                        if (lua_isinteger(L, key)) {
-                            k = QString::number(lua_tointeger(L, key));
-                        } else {
-                            k = QString::number(lua_tonumber(L, key));
-                        }
-#endif
-                    break;
-                }
-                default: return;
-                }
-                auto v = toQVar(L);
-                map.insert(k, std::move(v));
-            });
-            lua_pop(L, 1);
-            return map;
-        } else {
-            //array
-            QVariantList arr;
-            arr.push_back(toQVar(L, -1));
-            lua_pop(L, 1);
-            for (int i = 2; lua_rawgeti(L, -1, i), lua_type(L, -1) != LUA_TNIL; ++i) {
-                arr.push_back(toQVar(L, -1));
-                lua_pop(L, 1);
-            }
-            lua_pop(L, 2); //pop temp top and last iter nil
-            return arr;
-        }
-    }
-    case LUA_TSTRING: {
-        return toStrOrBinary(L, idx);
-    }
-    case LUA_TBOOLEAN: {
-        return bool(lua_toboolean(L, idx));
-    }
-    case LUA_TNUMBER: {
-#ifdef RADAPTER_JIT
-        lua_Integer i;
-        lua_Number n;
-        if (is_int(L, idx, i, n)) {
-            return qlonglong(i);
-        } else {
-            return n;
-        }
-#else
-        if (lua_isinteger(L, idx)) {
-            return lua_tointeger(L, idx);
-        } else {
-            return lua_tonumber(L, idx);
-        }
-#endif
-    }
-    case LUA_TFUNCTION: {
-        return QVariant::fromValue(LuaFunction(L, idx));
-    }
-    case LUA_TUSERDATA: {
-        if (auto b = testBytes(L, idx)) {
-            return QByteArray(reinterpret_cast<char const*>(b->data()), qsizetype(b->size()));
-        }
-        auto isWorker = lua_getmetatable(L, idx);
-        if (isWorker) {
-            lua_getfield(L, -1, "__marker");
-            isWorker = lua_type(L, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(L, -1) == &workers::Marker;
-            lua_pop(L, 2);
-        }
-        if (isWorker) {
-            auto* impl = static_cast<WorkerImpl*>(lua_touserdata(L, idx));
-            if (auto* w = impl->self.data()) {
-                return QVariant::fromValue(w);
-            } else {
-                return {};
-            }
-        } else if (auto qptr = glua::TestUData<QObjPtr>(L, idx)) {
-            auto object = qptr->data();
-            if (!object) return {};
-            return QVariant::fromValue(object);
-        } else {
-            return QVariant::fromValue(LuaUserData(L, idx));
-        }
-    }
-    default:
-        return {};
-    }
-}
-
 #ifdef RADAPTER_STATIC
 
 int builtin::api::LoadPlugin(lua_State *L)
@@ -834,48 +542,197 @@ int builtin::api::LoadPlugin(lua_State *L)
 
 #else
 
+static thread_local string pluginError;
+
+void radapter::PluginError(string msg) {
+    pluginError = std::move(msg);
+}
+
+string radapter::PluginTakeError() {
+    return std::exchange(pluginError, string{});
+}
+
+namespace {
+
+string trimView(string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.remove_suffix(1);
+    }
+    return string(s);
+}
+
+string exeDirPath() {
+#ifdef _WIN32
+    char buf[MAX_PATH * 4];
+    auto n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
+    if (n == 0) return ".";
+    return fs::path(string(buf, n)).parent_path().string();
+#else
+    std::error_code ec;
+    auto p = fs::read_symlink("/proc/self/exe", ec);
+    if (ec) return ".";
+    return p.parent_path().string();
+#endif
+}
+
+vector<string> configuredPluginDirs(string const& exeDir)
+{
+    vector<string> dirs;
+    // qt.conf next to the executable: [Paths] Plugins=<dir>
+    std::ifstream conf(fs::path(exeDir) / "qt.conf");
+    string line;
+    while (std::getline(conf, line)) {
+        auto eq = line.find('=');
+        if (eq == string::npos) continue;
+        if (trimView(string_view(line).substr(0, eq)) != "Plugins") continue;
+        auto val = trimView(string_view(line).substr(eq + 1));
+        if (val.empty()) continue;
+        fs::path p(val);
+        if (p.is_relative()) {
+            p = fs::path(exeDir) / p;
+        }
+        dirs.push_back(p.lexically_normal().string());
+    }
+    if (auto* env = std::getenv("QT_PLUGIN_PATH")) {
+        string_view all = env;
+#ifdef _WIN32
+        constexpr string_view separators = ";";
+#else
+        constexpr string_view separators = ":";
+#endif
+        size_t pos = 0;
+        while (pos <= all.size()) {
+            auto sep = all.find_first_of(separators, pos);
+            auto part = all.substr(pos, sep == string_view::npos ? string_view::npos : sep - pos);
+            if (!part.empty()) {
+                dirs.push_back(string(part));
+            }
+            if (sep == string_view::npos) break;
+            pos = sep + 1;
+        }
+    }
+    return dirs;
+}
+
+#ifdef _WIN32
+constexpr char const* libPrefix = "";
+constexpr char const* libSuffix = ".dll";
+
+void* openLib(string const& path, string& err) {
+    auto* h = LoadLibraryA(path.c_str());
+    if (!h) {
+        err = fmt::format("LoadLibrary failed: error {}", DWORD(GetLastError()));
+    }
+    return h;
+}
+
+void* libSymbol(void* handle, char const* name) {
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
+}
+#else
+constexpr char const* libPrefix = "lib";
+constexpr char const* libSuffix = ".so";
+
+void* openLib(string const& path, string& err) {
+    auto* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        auto* e = dlerror();
+        err = e ? string(e) : string("dlopen failed");
+    }
+    return h;
+}
+
+void* libSymbol(void* handle, char const* name) {
+    return dlsym(handle, name);
+}
+#endif
+
+string canonicalKey(string const& path) {
+    std::error_code ec;
+    auto full = fs::weakly_canonical(path, ec);
+    return ec ? path : full.string();
+}
+
+}
+
 int builtin::api::LoadPlugin(lua_State *L)
 {
     size_t len;
     auto* _path = luaL_checklstring(L, 1, &len);
-    auto path = QString::fromUtf8(_path, int(len));
+    string path(_path, len);
     auto args = help::toArgs(L, 2);
     auto* self = Instance::FromLua(L);
-    auto already_loaded = self->findChildren<QPluginLoader*>(QString(), Qt::FindDirectChildrenOnly);
-    QStringList candidates{path};
-    if (!path.isEmpty() && QDir::isRelativePath(path)
-        && !path.contains('/') && !path.contains('\\')) {
-        const QDir exeDir(QCoreApplication::applicationDirPath());
-        candidates << QDir(QStringLiteral("/usr/lib/radapter/plugins")).filePath(path)
-                   << exeDir.filePath(path)
-                   << exeDir.filePath(QStringLiteral("plugins/") + path);
+    auto* d = self->_GetPrivate();
+    vector<string> candidates{path};
+    if (!path.empty() && path.find('/') == string::npos && path.find('\\') == string::npos) {
+        auto exeDir = exeDirPath();
+        for (auto const& dir: configuredPluginDirs(exeDir)) {
+            candidates.push_back((fs::path(dir) / path).string());
+        }
+        candidates.push_back((fs::path("/usr/lib/radapter/plugins") / path).string());
+        candidates.push_back((fs::path(exeDir) / path).string());
+        candidates.push_back((fs::path(exeDir) / "plugins" / path).string());
     }
-    auto* loader = new QPluginLoader(self);
-    try {
-        QStringList errors;
-        for (const auto& candidate : candidates) {
-            loader->setFileName(candidate);
-            if (loader->load()) break;
-            errors << QStringLiteral("%1 => %2").arg(candidate, loader->errorString());
+    struct Attempt {
+        string file;
+        string shown;
+        string error;
+    };
+    vector<Attempt> attempts;
+    for (auto const& candidate: candidates) {
+        Attempt att{candidate, candidate, {}};
+        fs::path p(candidate);
+        if (p.filename().string().find('.') == string::npos) {
+            att.file = (p.parent_path() / (string(libPrefix) + p.filename().string() + libSuffix)).string();
         }
-        if (!loader->isLoaded()) {
-            Raise("Could not load {} => {}", path, errors.join(QStringLiteral("\n")));
-        }
-        for (auto* l: already_loaded) {
-            if (l->instance() == loader->instance())
-                Raise("Plugin: {} already loaded", l->fileName());
-        }
-        auto* inst = loader->instance();
-        auto* plug = qobject_cast<WorkerPlugin*>(inst);
-        if (!plug) {
-            Raise("Loaded plugin does not implement: {}", qobject_interface_iid<WorkerPlugin*>());
-        }
-        plug->Initialize(self, args);
-        return 0;
-    } catch (...) {
-        delete loader;
-        throw;
+        attempts.push_back(att);
     }
+    // a plugin is already loaded when any of its file names resolves to a loaded one
+    for (auto const& att: attempts) {
+        if (d->loadedPlugins.count(canonicalKey(att.file))) {
+            Raise("Plugin: {} already loaded", att.shown);
+        }
+    }
+    void* handle = nullptr;
+    string loaded;
+    string key;
+    vector<string> errors;
+    for (auto& att: attempts) {
+        string err;
+        handle = openLib(att.file, err);
+        if (!handle) {
+            errors.push_back(fmt::format("{} => {}", att.shown, err));
+            continue;
+        }
+        loaded = att.shown;
+        key = canonicalKey(att.file);
+        break;
+    }
+    if (!handle) {
+        Raise("Could not load {} => {}", path, fmt::join(errors, "\n"));
+    }
+    // never dlclose a handle here: the dynamic loader may have returned an
+    // already-loaded library (same soname), and unloading it would run that
+    // library's destructors under the running process
+    using Entry = int(*)(Instance*, Value const*, size_t);
+    auto entry = reinterpret_cast<Entry>(libSymbol(handle, "radapter_plugin_entry"));
+    if (!entry) {
+        Raise("Could not load {} => {} does not export radapter_plugin_entry", path, loaded);
+    }
+    PluginTakeError();
+    int rc = entry(self, args.data(), args.size());
+    if (rc != 0) {
+        auto msg = PluginTakeError();
+        if (rc == RadapterPluginVersionMismatch) {
+            Raise("Could not load {} => {}", path, msg.empty() ? string("version mismatch") : msg);
+        }
+        Raise("Could not load {} => {}", path, msg.empty() ? string("plugin failed to initialize") : msg);
+    }
+    d->loadedPlugins.insert(key);
+    return 0;
 }
 
 namespace radapter::builtin::workers

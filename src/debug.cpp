@@ -1,10 +1,5 @@
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
-#include <QTcpServer>
-#include <QTcpSocket>
-#include <qfileinfo.h>
-#include <qthread.h>
-#include <QAbstractEventDispatcher>
 #include "instance_impl.hpp"
 
 void radapter::Instance::DebuggerConnect(DebuggerOpts opts)

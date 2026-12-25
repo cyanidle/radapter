@@ -1,12 +1,14 @@
 #ifndef RADAPTER_COMMON_HPP
 #define RADAPTER_COMMON_HPP
 
-#include <QtGlobal>
 #include <filesystem>
 #include <map>
-#include <vector>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 #include "radapter_info.hpp"
+#include "radapter/export.hpp"
 
 namespace radapter {
 

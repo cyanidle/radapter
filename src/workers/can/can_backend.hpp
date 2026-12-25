@@ -2,6 +2,7 @@
 
 #include "canframe.hpp"
 #include "radapter/common.hpp"
+#include "radapter/worker.hpp"
 #include <functional>
 #include <memory>
 
@@ -51,7 +52,6 @@ vector<string> CanBackendPlugins();
 
 class ICanWorker : public Worker
 {
-    Q_OBJECT
 public:
     using Worker::Worker;
 
@@ -59,12 +59,10 @@ public:
     virtual void SendFrame(BusFrame const& frame) = 0;
     virtual void SetFilters(vector<FilterSpec> const& filters) = 0;
     virtual vector<FilterSpec> const& Filters() const = 0;
-signals:
-    void gotFrame(BusFrame const& frame);
+
+    Signal<BusFrame const&> sigGotFrame;
 };
 
 }
 
 }
-
-Q_DECLARE_METATYPE(radapter::can::BusFrame)

@@ -156,7 +156,7 @@ private:
     }
 
     [[noreturn]] void fail(QString const& message) const {
-        Raise("{}:{}: {}", file, tok.line, message.toStdString());
+        Raise("{}:{}: {}", file.toStdString(), tok.line, message.toStdString());
     }
 
     void expect(QString const& punct) {
@@ -843,7 +843,7 @@ private:
 
 }
 
-QString Compile(QString const& source, QString const& name)
+static QString compileImpl(QString const& source, QString const& name)
 {
     auto file = name.isEmpty() ? QStringLiteral("<qml>") : name;
     Parser parser(source, file);
@@ -855,7 +855,7 @@ QString Compile(QString const& source, QString const& name)
     return emitter.generateDef(name.isEmpty() ? root.type : name, root);
 }
 
-QString RuntimeSource()
+static QString runtimeSourceImpl()
 {
     QFile file(":/qmlcore/runtime.js");
     if (!file.open(QIODevice::ReadOnly)) {
@@ -898,7 +898,7 @@ public:
             Raise("qmlcore: cannot read {}", path.toStdString());
         }
         auto source = QString::fromUtf8(file.readAll());
-        modules << Compile(source, entryName.isEmpty() ? info.baseName() : entryName);
+        modules << compileImpl(source, entryName.isEmpty() ? info.baseName() : entryName);
         for (auto& dir: importedDirs(source)) addDir(dir, info.dir());
     }
 
@@ -919,7 +919,7 @@ private:
 
 }
 
-QString CompilePage(QString const& path)
+static QString compilePageImpl(QString const& path)
 {
     PageCompiler compiler;
     auto info = QFileInfo(path);
@@ -927,5 +927,19 @@ QString CompilePage(QString const& path)
     return compiler.result();
 }
 
+string Compile(string const& source, string const& name)
+{
+    return compileImpl(QString::fromStdString(source), QString::fromStdString(name)).toStdString();
+}
+
+string RuntimeSource()
+{
+    return runtimeSourceImpl().toStdString();
+}
+
+string CompilePage(string const& path)
+{
+    return compilePageImpl(QString::fromStdString(path)).toStdString();
+}
 
 }

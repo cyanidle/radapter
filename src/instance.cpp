@@ -1,20 +1,17 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
-#include <QVariant>
-#include <QCoreApplication>
-#include <QTimer>
+#include <QFile>
 #include <clocale>
-#include <QMap>
-#include <qdatetime.h>
-#include <QDir>
-#include <QUrl>
-#include <QNetworkAccessManager>
-#include <QNetworkRequest>
-#include <QNetworkReply>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <curl/curl.h>
+#include <thread>
 #include "fmt/compile.h"
 #include "glua/glua.hpp"
 #include "instance_impl.hpp"
 #include "pretty.hpp"
+#include "url.hpp"
 
 static void init_qrc() {
     Q_INIT_RESOURCE(radapter);
@@ -42,8 +39,7 @@ int Instance::Impl::onShutdown(lua_State* L) {
 // workers["unique-name"] -> the worker object with that name, or nil
 static int workers_index(lua_State* L) {
     auto* inst = Instance::FromLua(L);
-    auto name = QString::fromUtf8(luaL_checkstring(L, 2));
-    auto* w = inst->findChild<Worker*>(name, Qt::FindDirectChildrenOnly);
+    auto* w = inst->GetWorker(string_view(luaL_checkstring(L, 2)));
     if (!w || w->_luaSelfRef == LUA_NOREF) {
         lua_pushnil(L);
         return 1;
@@ -134,21 +130,18 @@ static void emitDoneWhenIdle(Instance* inst)
     }
     inst->Fibers()->Stop(d->shutdownTimeout);
     if (!std::exchange(d->shutdownDone, true)) {
-        emit inst->ShutdownDone();
+        inst->ShutdownDone();
     }
 }
 
-Instance::Instance(QObject *parent) :
-    QObject(parent),
+Instance::Instance() :
     d(new Impl)
 {
     d->self = this;
-    // Lua converts numbers through the C library (snprintf/strtod), and Qt's
-    // QCoreApplication constructor runs setlocale(LC_ALL, "") from the env —
-    // under a comma LC_NUMERIC tostring(0.5) becomes "0,5" and leaks into
-    // every protocol string a script builds. Lua's reference semantics are
-    // the C locale; pin LC_NUMERIC back to it (Qt's own formatting reads the
-    // env directly and is not affected).
+    // Lua converts numbers through the C library (snprintf/strtod), so a comma
+    // LC_NUMERIC from the environment would turn tostring(0.5) into "0,5" and leak
+    // into every protocol string a script builds. Lua's reference semantics are the
+    // C locale; pin LC_NUMERIC to it.
     setlocale(LC_NUMERIC, "C");
     auto L = _L = luaL_newstate();
     init_qrc();
@@ -194,6 +187,7 @@ Instance::Instance(QObject *parent) :
     lua_register(L, "json_encode", builtin::protect<builtin::api::json_encode>);
 
     d->loop = std::make_unique<Loop>();
+    d->httpAlive->loop = d->loop.get();
     d->fibers = std::make_unique<FiberPool>(this);
     lua_register(L, "__await_native", builtin::protect<builtin::api::AwaitNative>);
     lua_register(L, "__spawn_native", builtin::protect<builtin::api::SpawnNative>);
@@ -228,22 +222,6 @@ Instance::Instance(QObject *parent) :
     set_preload(L, "socket.core", luaopen_socket_core);
     set_preload(L, "socket", builtin::protect<load_embedded_module>);
 
-    connect(this, &Instance::WorkerCreated, this, [this](Worker* w){
-        d->workers.insert(w);
-        connect(this, &Instance::ShutdownRequest, w, &Worker::Destroy);
-        connect(w, &QObject::destroyed, this, [this, w]{
-            auto it = d->workers.find(w);
-            if (it != d->workers.end()) {
-                d->workers.erase(it);
-            }
-            if (d->workers.empty() && d->shutdown) {
-                // deferred: the fiber pool must not be stopped inside ~QObject, while a
-                // half-destroyed worker may still receive signals from its children
-                d->loop->Post([this]{ emitDoneWhenIdle(this); });
-            }
-        });
-        connect(w, &Worker::ShutdownDone, w, &QObject::deleteLater);
-    });
     for (size_t i{}; i < builtin::workers::count; ++i) {
         builtin::workers::all[i](this);
     }
@@ -264,7 +242,7 @@ Instance::Instance(QObject *parent) :
 static string load_builtin(QString name) {
     QFile f(name);
     if (!f.open(QIODevice::ReadOnly)) {
-        Raise("Could not open builtin file: {}", name);
+        Raise("Could not open builtin file: {}", name.toStdString());
     }
     string s(size_t(f.size()), ' ');
     f.read(s.data(), f.size());
@@ -323,14 +301,19 @@ Value Instance::GetSchemas(vector<string> const& only)
     return res;
 }
 
-QSet<Worker *> Instance::GetWorkers()
+vector<Worker*> Instance::GetWorkers()
 {
-    return d->workers;
+    return vector<Worker*>(d->workers.begin(), d->workers.end());
 }
 
-Worker *Instance::GetWorker(QString const& name)
+Worker* Instance::GetWorker(string_view name)
 {
-    return findChild<Worker*>(name, Qt::FindDirectChildrenOnly);
+    for (auto* w: d->workers) {
+        if (w->_Name == name) {
+            return w;
+        }
+    }
+    return nullptr;
 }
 
 std::runtime_error detail::doErr(fmt::string_view fmt, fmt::format_args args)
@@ -357,7 +340,7 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
     if (!describe::enum_to_name(lvl, name)) {
         name = "<inval>";
     }
-    auto dt = QDateTime::currentDateTime();
+    auto dt = std::chrono::system_clock::now();
     auto c = string_view(cat);
     if (c.size() > d->logCatLen) {
         d->logCatLen = unsigned(c.size());
@@ -371,7 +354,20 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
         pretty = std::move(*styled);
         shown = pretty;
     }
-    auto const stamp = dt.toString(Qt::ISODateWithMs);
+    char stampBuf[40];
+    auto tt = std::chrono::system_clock::to_time_t(dt);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(dt.time_since_epoch()).count() % 1000;
+    if (ms < 0) ms += 1000;
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &tt);
+#else
+    localtime_r(&tt, &tm);
+#endif
+    std::snprintf(stampBuf, sizeof(stampBuf), "%04d-%02d-%02dT%02d:%02d:%02d.%03lld",
+        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+        static_cast<long long>(ms));
+    string_view stamp = stampBuf;
     fmt::print(stderr,
         FMT_COMPILE("{}|{}|{:>{}}| {}\n"),
         fmt::styled(stamp, MetadataStyle(color)),
@@ -386,7 +382,7 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
         LuaFunction handler(L, ConsumeTop);
         auto record = Value::Map(L);
         record.Set("level", Value::From(L, string_view(name)));
-        record.Set("timestamp", Value::From(L, dt.toSecsSinceEpoch()));
+        record.Set("timestamp", Value::From(L, static_cast<int64_t>(tt)));
         record.Set("msg", Value::From(L, string_view(msg)));
         record.Set("category", Value::From(L, string_view(cat)));
         d->insideLogHandler = true;
@@ -406,33 +402,60 @@ void Instance::RegisterSchema(const char *name, ExtraSchema schemaGen)
     d->schemas[name] = schemaGen;
 }
 
-static fut::Future<QByteArray> httpGet(QUrl const& url, int timeoutMs = 30000)
+struct FetchState {
+    string body;
+    string err;
+    long status = 0;
+};
+
+static size_t fetchWrite(char* ptr, size_t size, size_t nmemb, void* userdata)
 {
-    static QNetworkAccessManager manager;
-    fut::Promise<QByteArray> prom;
+    auto* st = static_cast<FetchState*>(userdata);
+    st->body.append(ptr, size * nmemb);
+    return size * nmemb;
+}
+
+static fut::Future<string> httpGet(Instance* inst, string const& url, int timeoutMs = 30000)
+{
+    auto alive = inst->_GetPrivate()->httpAlive;
+    fut::Promise<string> prom;
     auto fut = prom.GetFuture();
-    QNetworkRequest req(url);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                     QNetworkRequest::NoLessSafeRedirectPolicy);
-    QNetworkReply* reply = manager.get(req);
-    auto* timer = new QTimer(reply); // dies with the reply
-    timer->setSingleShot(true);
-    QObject::connect(timer, &QTimer::timeout, reply, &QNetworkReply::abort);
-    QObject::connect(reply, &QNetworkReply::finished, reply,
-                     [prom = std::move(prom), reply] {
-        if (reply->error() == QNetworkReply::NoError) {
-            int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (status >= 200 && status < 300) {
-                prom(reply->readAll());
-            } else {
-                prom(std::runtime_error(fmt::format("HTTP {}", status)));
-            }
+    std::thread([alive, prom = std::move(prom), url, timeoutMs]() mutable {
+        FetchState st;
+        CURL* easy = curl_easy_init();
+        if (!easy) {
+            st.err = "curl_easy_init failed";
         } else {
-            prom(std::runtime_error(reply->errorString().toStdString()));
+            char errbuf[CURL_ERROR_SIZE]{};
+            curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
+            curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, long(timeoutMs));
+            curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, errbuf);
+            curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &fetchWrite);
+            curl_easy_setopt(easy, CURLOPT_WRITEDATA, &st);
+            auto rc = curl_easy_perform(easy);
+            if (rc != CURLE_OK) {
+                st.err = errbuf[0] ? string(errbuf) : string(curl_easy_strerror(rc));
+            } else {
+                curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &st.status);
+            }
+            curl_easy_cleanup(easy);
         }
-        reply->deleteLater();
-    });
-    timer->start(timeoutMs);
+        std::lock_guard lk(alive->mx);
+        if (!alive->alive) {
+            return;
+        }
+        alive->loop->Post([prom = std::move(prom), st = std::move(st)]() mutable {
+            if (!st.err.empty()) {
+                prom(std::runtime_error(st.err));
+            } else if (st.status < 200 || st.status >= 300) {
+                prom(std::runtime_error(fmt::format("HTTP {}", st.status)));
+            } else {
+                prom(std::move(st.body));
+            }
+        });
+    }).detach();
     return fut;
 }
 
@@ -442,30 +465,31 @@ static fut::Future<QByteArray> httpGet(QUrl const& url, int timeoutMs = 30000)
 static int httpSearcher(lua_State* L)
 {
     auto* inst = Instance::FromLua(L);
-    QString base = inst->_GetPrivate()->scriptBaseUrl;
-    if (base.isEmpty()) {
+    auto const& base = inst->_GetPrivate()->scriptBaseUrl;
+    if (base.empty()) {
         lua_pushstring(L, "\n\tno http base url");
         return 1;
     }
-    QString rel = QString::fromUtf8(luaL_checkstring(L, 1));
-    rel.replace('.', '/');
+    string rel = luaL_checkstring(L, 1);
+    for (auto& c: rel) {
+        if (c == '.') c = '/';
+    }
     rel += ".lua";
-    QUrl url = QUrl(base).resolved(QUrl(rel));
+    auto url = Url::Resolve(Url(base), rel).String();
 
-    QByteArray body;
+    string body;
     try {
-        auto fut = httpGet(url);
+        auto fut = httpGet(inst, url);
         body = Await(std::move(fut));
     } catch (std::exception& e) {
-        lua_pushfstring(L, "\n\tno http '%s' (%s)",
-                        url.toString().toUtf8().constData(), e.what());
+        lua_pushfstring(L, "\n\tno http '%s' (%s)", url.c_str(), e.what());
         return 1;
     }
-    auto chunk = ("@" + url.toString()).toUtf8();
-    if (luaL_loadbufferx(L, body.constData(), size_t(body.size()), chunk.constData(), "t") != LUA_OK) {
+    auto chunk = "@" + url;
+    if (luaL_loadbufferx(L, body.data(), body.size(), chunk.c_str(), "t") != LUA_OK) {
         return lua_error(L);
     }
-    lua_pushstring(L, url.toString().toUtf8().constData()); // loader arg (module "filename")
+    lua_pushstring(L, url.c_str()); // loader arg (module "filename")
     return 2;
 }
 
@@ -505,15 +529,15 @@ static void runChunkOnFiber(lua_State* L, string what)
     });
 }
 
-void Instance::EvalHttp(QString const& url)
+void Instance::EvalHttp(string const& url)
 {
     Fibers()->Run([this, url](Fiber*) {
-        QByteArray body;
+        string body;
         try {
-            auto fut = httpGet(QUrl(url));
+            auto fut = httpGet(this, url);
             body = Await(std::move(fut));
         } catch (std::exception& e) {
-            Error("radapter", "Could not fetch script {}: {}", url.toStdString(), e.what());
+            Error("radapter", "Could not fetch script {}: {}", url, e.what());
             Shutdown();
             return;
         }
@@ -521,14 +545,14 @@ void Instance::EvalHttp(QString const& url)
         d->scriptBaseUrl = url;
         installHttpSearcher(L);
 
-        QUrl dir = QUrl(url).resolved(QUrl("."));
-        RegisterGlobal("SCRIPT_PATH", Value::From(L, string_view(url.toStdString())));
-        RegisterGlobal("SCRIPT_DIR", Value::From(L, string_view(dir.toString().toStdString())));
+        auto dir = Url::Resolve(Url(url), ".").String();
+        RegisterGlobal("SCRIPT_PATH", Value::From(L, string_view(url)));
+        RegisterGlobal("SCRIPT_DIR", Value::From(L, string_view(dir)));
 
         try {
-            auto chunk = ("@" + url).toStdString();
-            if (luaL_loadbufferx(L, body.constData(), size_t(body.size()), chunk.c_str(), "t") != LUA_OK) {
-                Raise("Error loading {}: {}", url.toStdString(), builtin::help::toSV(L));
+            auto chunk = "@" + url;
+            if (luaL_loadbufferx(L, body.data(), body.size(), chunk.c_str(), "t") != LUA_OK) {
+                Raise("Error loading {}: {}", url, builtin::help::toSV(L));
             }
             runChunkOnFiber(L, std::move(chunk));
         } catch (std::exception& e) {
@@ -593,7 +617,7 @@ void Instance::Eval(string_view code, string_view chunk)
 void Instance::RequestReload()
 {
     // Defer so the calling Lua frame unwinds before the host tears this instance down.
-    d->loop->Post([this]{ emit ReloadRequest(); });
+    d->loop->Post([this]{ ReloadRequest(); });
 }
 
 void Instance::Shutdown(unsigned int timeout)
@@ -616,11 +640,11 @@ void Instance::Shutdown(unsigned int timeout)
         d->loop->StopTimer(id);
     }
     d->luaTimers.clear();
-    emit ShutdownRequest();
+    ShutdownRequest();
     d->shutdownTimer = d->loop->StartTimer(timeout, [this]{
         d->shutdownTimer = 0;
         if (!std::exchange(d->shutdownDone, true)) {
-            emit ShutdownDone();
+            ShutdownDone();
         }
     });
     if (d->workers.empty()) {
@@ -655,17 +679,56 @@ Loop* Instance::GetLoop()
     return d->loop.get();
 }
 
+void Instance::_scheduleWorkerDelete(Worker* w)
+{
+    if (!w || std::exchange(w->_deleteScheduled, true)) {
+        return;
+    }
+    // a posted delete runs after the current callback returns, like deleteLater did;
+    // a worker that outlives this (instance teardown) is deleted by ~Instance
+    d->loop->Post([this, w]{
+        auto waiters = std::move(w->_deleteWaiters);
+        w->_deleteWaiters.clear();
+        delete w;
+        if (!waiters.empty()) {
+            // resolve on the next tick: the continuation may resume a fiber or
+            // trigger more shutdowns, which must not run while a worker is mid-deletion
+            d->loop->Post([waiters = std::move(waiters)]() mutable {
+                for (auto& p: waiters) {
+                    p();
+                }
+            });
+        }
+    });
+}
+
+void Instance::_workerDestroyed(Worker* w)
+{
+    d->workers.erase(w);
+    if (d->workers.empty() && d->shutdown && d->loop) {
+        // deferred: the fiber pool must not be stopped inside ~Worker, while a
+        // half-destroyed worker may still receive signals from its children
+        d->loop->Post([this]{ emitDoneWhenIdle(this); });
+    }
+}
+
 Instance::~Instance()
 {
+    {
+        std::lock_guard lk(d->httpAlive->mx);
+        d->httpAlive->alive = false;
+    }
     d->shutdownHandlers.clear();
     // queued entries (e.g. spawn) hold Lua handles and promises that settle into
     // Lua when they are destroyed; drop them here while the state and the fiber
     // pool are still alive
     d->loop->ClearPosted();
-    QCoreApplication::removePostedEvents(this);
     auto temp = d->workers; // modified due to deletion of each entry
-    qDeleteAll(temp);
+    for (auto* w: temp) {
+        delete w;
+    }
     luaL_unref(_L, LUA_REGISTRYINDEX, d->luaLogHandler);
+    d->luaLogHandler = LUA_NOREF;
     // the tag registry holds LuaFunctions whose destructors luaL_unref into L, so it
     // must be torn down before lua_close (else it unrefs into a freed state -> crash)
     d->tagRegistry.reset();
@@ -691,12 +754,9 @@ void Instance::RegisterFunc(const char* name, ExtraFunction func)
     lua_setglobal(_L, name);
 }
 
-#ifndef RADAPTER_GUI
-constexpr auto unavail_fmt = "{}: available only in GUI builds";
-RADAPTER_API void gui::StartRecording(Instance*) {Raise(unavail_fmt, __func__);}
-RADAPTER_API QVariantList gui::StopRecording(Instance*) {Raise(unavail_fmt, __func__);}
-RADAPTER_API void gui::ReplayFile(QString const&, double) {Raise(unavail_fmt, __func__);}
-RADAPTER_API void gui::RecordNote(radapter::Instance*, QVariant const&) {Raise(unavail_fmt, __func__);}
-#endif
+int Instance::PluginCompatabilityVersion() const
+{
+    return VerMinor;
+}
 
 }

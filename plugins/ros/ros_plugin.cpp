@@ -267,7 +267,7 @@ public:
                         QMetaObject::invokeMethod(this, [this, topic, var = std::move(var), h]{
                             if (h)
                                 h->CallNoWait({var}, "ros");
-                            emit SendMsgField(topic.toStdString(), FromQVariant(_Inst->_L, var));
+                            SendMsgField(topic.toStdString(), FromQVariant(_Inst->_L, var));
                         }, Qt::QueuedConnection);
                     } catch (std::exception& e) {
                         std::string msg = e.what();

@@ -266,7 +266,7 @@ public:
     GuiModel* dataModel() const { return model; }
     TagsProxy* tagsProxy() const { return tags; }
     QQmlPropertyMap* qualityProxy() const { return quality; }
-    void emitModelChange(QVariant const& payload) { emit SendMsg(FromQVariant(_Inst->_L, payload)); }
+    void emitModelChange(QVariant const& payload) { SendMsg(FromQVariant(_Inst->_L, payload)); }
 };
 
 QVariant GuiModel::wrapPath(QVariant payload) const {

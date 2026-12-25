@@ -6,7 +6,6 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
-#include <QObject>
 #include "describe/describe.hpp"
 #include "radapter/common.hpp"
 #include "logs.hpp"
@@ -19,6 +18,8 @@
 #define RAD_ENUM(x) MEMBER(#x, _::x)
 
 namespace radapter {
+
+class WorkerHandle;
 
 template<typename T>
 struct WithDefault {
@@ -55,8 +56,6 @@ template<typename T>
 using if_enum = std::enable_if_t<describe::is_described_enum_v<T>, int>;
 template<typename T>
 using if_numeric = std::enable_if_t<std::is_arithmetic_v<T>, int>;
-template<typename T>
-using if_custom_object = std::enable_if_t<std::is_base_of_v<QObject, T>, int>;
 
 /// Parse
 
@@ -65,23 +64,8 @@ void RADAPTER_API Parse(string& out, Value const& conf, const TraceFrame &frame 
 void RADAPTER_API Parse(Bytes& out, Value const& conf, const TraceFrame &frame = {});
 void RADAPTER_API Parse(Value& out, Value const& conf, const TraceFrame &frame = {});
 void RADAPTER_API Parse(vector<Value>& out, Value const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QObject*& out, Value const& conf, const TraceFrame &frame = {});
+void RADAPTER_API Parse(WorkerHandle& out, Value const& conf, const TraceFrame &frame = {});
 void RADAPTER_API Parse(LuaFunction& out, Value const& conf, const TraceFrame &frame = {});
-void RADAPTER_API Parse(QUuid& out, Value const& conf, const TraceFrame &frame = {});
-
-template<typename T, if_custom_object<T> = 1>
-void Parse(T*& out, Value const& conf, TraceFrame const& frame = {}) {
-    QObject* o = nullptr;
-    Parse(o, conf, frame);
-    if (auto c = qobject_cast<T*>(o)) {
-        out = c;
-    } else {
-        Raise("{}: could not cast {} => {}",
-                  frame,
-                  o ? o->metaObject()->className() : "<nil>",
-                  T::staticMetaObject.className());
-    }
-}
 
 template<typename T, if_enum<T> = 1>
 void Parse(T& out, Value const& conf, TraceFrame const& frame = {}) {
@@ -214,9 +198,8 @@ void RADAPTER_API Dump(const string&, Value& out);
 void RADAPTER_API Dump(const Bytes&, Value& out);
 void RADAPTER_API Dump(const Value&, Value& out);
 void RADAPTER_API Dump(const vector<Value>&, Value& out);
-void RADAPTER_API Dump(QObject*, Value& out);
+void RADAPTER_API Dump(const WorkerHandle&, Value& out);
 void RADAPTER_API Dump(const LuaFunction&, Value& out);
-void RADAPTER_API Dump(const QUuid&, Value& out);
 
 template<typename T, if_enum<T> = 1>
 void Dump(T in, Value& out) {
@@ -329,14 +312,8 @@ void RADAPTER_API PopulateSchema(string&, Value& schema);
 void RADAPTER_API PopulateSchema(Bytes&, Value& schema);
 void RADAPTER_API PopulateSchema(Value&, Value& schema);
 void RADAPTER_API PopulateSchema(vector<Value>&, Value& schema);
-void RADAPTER_API PopulateSchema(QObject*&, Value& schema);
+void RADAPTER_API PopulateSchema(WorkerHandle&, Value& schema);
 void RADAPTER_API PopulateSchema(LuaFunction&, Value& schema);
-void RADAPTER_API PopulateSchema(QUuid&, Value& schema);
-
-template<typename T, if_custom_object<T> = 1>
-void PopulateSchema(T*&, Value& schema) {
-    schema = Value::From(schema.Lua(), T::staticMetaObject.className());
-}
 
 template<typename T, if_enum<T> = 1>
 void PopulateSchema(T&, Value& schema) {

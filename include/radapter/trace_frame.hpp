@@ -4,7 +4,7 @@
 #include <fmt/base.h>
 #include <string_view>
 #include <string>
-#include <QtGlobal>
+#include "radapter/common.hpp"
 
 namespace radapter
 {

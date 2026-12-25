@@ -3,12 +3,18 @@
 
 #include "logs.hpp"
 #include "radapter/config.hpp"
-#include <QtPlugin>
-#include <qobject.h>
+#include "radapter/signal.hpp"
+#include <atomic>
+#include <memory>
+#include <vector>
 
 struct lua_State;
 
-namespace fut { template<typename T> struct Future; }
+namespace fut
+{
+template<typename T> struct Future;
+template<typename T> struct SharedPromise;
+}
 
 namespace radapter
 {
@@ -16,7 +22,6 @@ namespace radapter
 struct WorkerImpl;
 class Instance;
 class Worker;
-
 
 using ExtraMethod = Value(*)(Worker*, vector<Value> const&);
 using ExtraMethods = std::map<string, ExtraMethod>;
@@ -42,11 +47,29 @@ C& EnsureName(C& conf, string_view def) {
     return conf;
 }
 
-class RADAPTER_API Worker : public QObject {
-    Q_OBJECT
+struct WorkerToken {
+    std::atomic<Worker*> ptr{nullptr};
+};
+
+class RADAPTER_API WorkerHandle {
 public:
-    Instance* _Inst;
-    WorkerImpl* _Impl;
+    WorkerHandle() = default;
+    WorkerHandle(Worker* w);
+    Worker* get() const { return token ? token->ptr.load(std::memory_order_acquire) : nullptr; }
+    Worker* data() const { return get(); }
+    explicit operator bool() const { return get() != nullptr; }
+    Worker* operator->() const { return get(); }
+    Worker& operator*() const { return *get(); }
+    bool operator==(Worker const* w) const { return get() == w; }
+    bool operator!=(Worker const* w) const { return get() != w; }
+private:
+    std::shared_ptr<WorkerToken> token;
+};
+
+class RADAPTER_API Worker {
+public:
+    Instance* _Inst = nullptr;
+    WorkerImpl* _Impl = nullptr;
     string _Name;
     string _Category;
     string _LogCat;
@@ -88,39 +111,55 @@ public:
     virtual void Destroy();
 
     // Asynchronously shut this worker down: triggers Destroy() and completes when
-    // the worker emits ShutdownDone (which a worker may defer for async cleanup).
+    // the worker has been deleted (which a worker may defer for async cleanup).
     fut::Future<void> shutdown();
 
-    virtual ~Worker();
-protected:
-    Value CurrentSender();
-signals:
-    void ShutdownDone();
     void SendMsg(Value const& msg);
     void SendMsgField(string key, Value const& msg);
     void SendEvent(Value const& msg);
     void SendEventField(string key, Value const& data);
+    void ShutdownDone();
+
+    Signal<Value const&> sigSendMsg;
+    Signal<Value const&> sigSendEvent;
+    Signal<> sigShutdownDone;
+
+    WorkerHandle Handle() const;
+    std::shared_ptr<WorkerToken> _token;
+    bool _deleteScheduled = false;
+    std::vector<fut::SharedPromise<void>> _deleteWaiters;
+    Signal<>::Connection _shutdownConn;
+
+    virtual ~Worker();
+protected:
+    Value CurrentSender();
 };
 
-struct RADAPTER_API WorkerPlugin {
-    virtual ~WorkerPlugin() = default;
-    virtual void Initialize(Instance* target, vector<Value> args) = 0;
-};
+void RADAPTER_API PluginError(string msg);
+string RADAPTER_API PluginTakeError();
 
 }
 
-#define RadapterWorkerPlugin_iid "radapter.plugins.Worker/1.1"
-Q_DECLARE_INTERFACE(radapter::WorkerPlugin, RadapterWorkerPlugin_iid)
+#define RadapterPluginVersionMismatch 1
+#define RadapterPluginFailed 2
 
 #define RADAPTER_PLUGIN(plugin, iid) \
-    class plugin##_RadPluginImpl final : public QObject, public radapter::WorkerPlugin \
-    {  \
-        Q_OBJECT  \
-        Q_PLUGIN_METADATA(IID iid) \
-        Q_INTERFACES(radapter::WorkerPlugin)  \
-    public:  \
-        void Initialize(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> args) override;\
-    }; \
-void plugin##_RadPluginImpl::Initialize(radapter::Instance* radapter, std::vector<radapter::Value> args)
+static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
+extern "C" RADAPTER_API int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
+{ \
+    if (inst->PluginCompatabilityVersion() != radapter::VerMinor) { \
+        radapter::PluginError("built for a different radapter version"); \
+        return RadapterPluginVersionMismatch; \
+    } \
+    try { \
+        std::vector<radapter::Value> list(args, args + argc); \
+        plugin##_radapterPluginInit(inst, list); \
+        return 0; \
+    } catch (std::exception& e) { \
+        radapter::PluginError(e.what()); \
+        return RadapterPluginFailed; \
+    } \
+} \
+static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
 
 #endif //RADAPTER_WORKER_H

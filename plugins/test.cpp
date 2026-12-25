@@ -2,7 +2,7 @@
 #include "radapter/worker.hpp"
 #include "radapter/config.hpp"
 #include "radapter/json.hpp"
-#include <qtimer.h>
+#include "radapter/loop.hpp"
 
 using namespace radapter;
 
@@ -15,26 +15,22 @@ RAD_DESCRIBE(TestPluginConfig) {
 }
 
 class TestPlugin final : public radapter::Worker {
-    Q_OBJECT
-
     TestPluginConfig config;
 public:
     TestPlugin(TestPluginConfig config, Instance* inst) :
         Worker(inst, "test_plugin"),
         config(config)
     {
-        auto timer = new QTimer(this);
-        timer->callOnTimeout(this, [this]{
+        inst->GetLoop()->StartTimer(uint64_t(config.delay.value), [this]{
             auto* L = _Inst->_L;
             auto msg = Value::Map(L);
             msg.Set("from_plugin", Value::From(L, string_view("Hello!")));
-            emit SendMsg(msg);
-        });
-        timer->start(config.delay.value);
+            SendMsg(msg);
+        }, true);
     }
     void OnMsg(Value const& msg) override {
         Info("Msg: {}", msg.IsValid() ? JsonOf(msg) : string("nil"));
-        emit SendEventField("msg", Value::From(_Inst->_L, string_view("received")));
+        SendEventField("msg", Value::From(_Inst->_L, string_view("received")));
     }
 };
 
@@ -46,5 +42,3 @@ RADAPTER_PLUGIN(Test, "radapter.plugins.Test") {
     radapter->RegisterGlobal("test_plugin_args", list);
     radapter->RegisterWorker<TestPlugin>("TestPlugin");
 }
-
-#include "test.moc"

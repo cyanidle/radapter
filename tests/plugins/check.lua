@@ -22,6 +22,9 @@ else
         for _, dir in ipairs { "/usr/lib/radapter/plugins", exe_dir, exe_dir .. "/plugins" } do
             assert(err:find(dir .. "/" .. name .. " => ", 1, true), err)
         end
+    elseif mode == "invalid" then
+        -- found a real library that is not a radapter plugin
+        assert(err:find("does not export radapter_plugin_entry", 1, true), err)
     elseif mode == "explicit_missing" then
         assert(not err:find("/usr/lib/radapter/plugins/", 1, true), err)
         assert(not err:find(exe_dir .. "/plugins/", 1, true), err)

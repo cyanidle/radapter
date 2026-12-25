@@ -35,7 +35,6 @@ int argInt(vector<Value> const& args, size_t idx, int def) {
 }
 
 class BenchWorker final : public Worker {
-    Q_OBJECT
     Value retained;
 public:
     BenchWorker(BenchConfig conf, Instance* inst) :
@@ -54,7 +53,7 @@ public:
 
     Value Echo(vector<Value> const& args) {
         if (!args.empty()) {
-            emit SendMsg(args[0]);
+            SendMsg(args[0]);
         }
         return {};
     }
@@ -71,7 +70,7 @@ public:
     Value DeepCached(vector<Value> const&) { return retained; }
 
     Value EchoCached(vector<Value> const&) {
-        emit SendMsg(retained);
+        SendMsg(retained);
         return {};
     }
 };
@@ -91,5 +90,3 @@ RADAPTER_PLUGIN(Bench, "radapter.bench.plugin") {
     });
     radapter->RegisterSchema("Bench", SchemaFor<BenchConfig>);
 }
-
-#include "bench_plugin.moc"

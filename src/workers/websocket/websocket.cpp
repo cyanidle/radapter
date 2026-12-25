@@ -401,9 +401,9 @@ public:
         if (config.per_client) {
             auto wrapped = Value::Map(_Inst->_L);
             wrapped.Set(peer->addr, *payload);
-            Q_EMIT SendMsg(wrapped);
+            SendMsg(wrapped);
         } else {
-            Q_EMIT SendMsg(*payload);
+            SendMsg(*payload);
         }
     }
 
@@ -447,7 +447,7 @@ private:
         auto L = _Inst->_L;
         auto ev = Value::Map(L);
         ev.Set(key, Value::From(L, string_view(value)));
-        Q_EMIT SendEvent(ev);
+        SendEvent(ev);
     }
 };
 
@@ -524,7 +524,7 @@ public:
             Error("Error receiving from {}: {}", config.url, err);
             return;
         }
-        Q_EMIT SendMsg(*payload);
+        SendMsg(*payload);
     }
 
     bool onWritable(lws* w) {
@@ -607,7 +607,7 @@ private:
         auto L = _Inst->_L;
         auto ev = Value::Map(L);
         ev.Set("state", Value::From(L, string_view(state)));
-        Q_EMIT SendEvent(ev);
+        SendEvent(ev);
     }
 
     void shutdown() {

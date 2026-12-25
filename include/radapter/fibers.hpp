@@ -1,9 +1,6 @@
 #pragma once
 
-#include <QVariant>
-#include <QString>
-#include <QObject>
-#include <QThread>
+#include "radapter/export.hpp"
 #include <atomic>
 #include <cstddef>
 #include <exception>
@@ -27,13 +24,11 @@ namespace radapter
 class Instance;
 class Fiber;
 
-struct RADAPTER_API FiberPool : QObject
+struct RADAPTER_API FiberPool
 {
-    Q_OBJECT
-
 public:
     FiberPool(Instance* inst, size_t pooledFibers = 8, size_t stackSize = 4 * 1024 * 1024);
-    ~FiberPool() override;
+    ~FiberPool();
 
     FiberPool(FiberPool const&) = delete;
     FiberPool& operator=(FiberPool const&) = delete;

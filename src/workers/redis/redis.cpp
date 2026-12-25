@@ -218,7 +218,7 @@ public:
                 Unflatten(unflat, flat);
                 Value diff = Value::Map(_Inst->_L);
                 if (MergePatch(state, unflat, &diff)) {
-                    emit SendMsg(diff);
+                    SendMsg(diff);
                 }
             })
             .CatchSync([this](std::exception& e) {
@@ -454,7 +454,7 @@ public:
             }
             Value unflat = Value::Map(_Inst->_L);
             Unflatten(unflat, values);
-            emit SendMsg(unflat);
+            SendMsg(unflat);
         }
         saveLastId();
     }

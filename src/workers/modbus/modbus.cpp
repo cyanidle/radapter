@@ -87,10 +87,10 @@ public:
         connected = state;
         if (state) {
             startPolling();
-            emit SendEvent(connectionEvent("ConnectedState"));
+            SendEvent(connectionEvent("ConnectedState"));
         } else {
             stopPolling();
-            emit SendEvent(connectionEvent("UnconnectedState"));
+            SendEvent(connectionEvent("UnconnectedState"));
         }
     }
 
@@ -165,7 +165,7 @@ public:
         if (!diff.empty()) {
             Value unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(unflat);
+            SendMsg(unflat);
         }
     }
 
@@ -248,7 +248,7 @@ public:
             FlatValue diff{{reg->key, v}};
             Value unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(unflat);
+            SendMsg(unflat);
         }
         inFlight.erase(reg->key);
     }

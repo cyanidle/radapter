@@ -48,7 +48,7 @@ class StdioWorker final : public BinaryWorker
             // the event channel so a child can self-terminate when its parent goes away.
             Info("stdin closed");
             stopWatch();
-            emit SendEventField("closed", Value::From(_Inst->_L, true));
+            SendEventField("closed", Value::From(_Inst->_L, true));
         } else {
 #ifndef _WIN32
             if (errno == EAGAIN || errno == EWOULDBLOCK) {

@@ -47,9 +47,9 @@ check(explicit_missing "./search_subdir" "")
 check(explicit_missing "absent/search_subdir" "")
 check(explicit_missing "${TEST_DIR}/cwd/search_subdir" "")
 
-# A real library without Qt plugin metadata must retain its Qt diagnostic.
+# A real library that is not a radapter plugin must be reported as such.
 configure_file("${SDK}" "${TEST_DIR}/bin/plugins/${PREFIX}search_invalid${SUFFIX}" COPYONLY)
-check(missing search_invalid "")
+check(invalid search_invalid "")
 
 # qt.conf and QT_PLUGIN_PATH must still win over the new fallback directories.
 copy_plugin("${TEST_DIR}/bin/plugins" "search_env")

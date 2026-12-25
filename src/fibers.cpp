@@ -10,10 +10,8 @@
 #pragma GCC diagnostic pop
 #endif
 
-#include <QCoreApplication>
-#include <QThread>
-
 #include <algorithm>
+#include <cassert>
 #include <condition_variable>
 #include <exception>
 #include <memory>
@@ -106,7 +104,7 @@ void Fiber::Impl::operator()(push_type& yield)
     while (yield) {
         yield();
         busy = true;
-        Q_ASSERT(exc == nullptr);
+        assert(exc == nullptr);
         try {
             auto entry = std::move(closure);
             entry(self);
@@ -181,7 +179,7 @@ void FiberPool::Run(fut::MoveFunc<void(Fiber*)> closure)
 
 void FiberPool::Stop(unsigned timeout)
 {
-    Q_ASSERT(Fiber::Current() == nullptr);
+    assert(Fiber::Current() == nullptr);
     auto* loop = d->inst->GetLoop();
     if (d->waitingForIdle) {
         Raise("FiberPool::Stop is not reentrant");
@@ -281,8 +279,7 @@ Fiber* Fiber::Current()
 
 static void awaitBlocking(fut::Future<void>& signal)
 {
-    auto* app = QCoreApplication::instance();
-    if (app && QThread::currentThread() == app->thread()) {
+    if (Loop::OnLoopThread()) {
         Raise("await() without a fiber on the event loop thread would deadlock");
     }
     std::mutex mx;

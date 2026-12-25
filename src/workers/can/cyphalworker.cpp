@@ -2,6 +2,7 @@
 #include "cyphal_helpers.h"
 #include <chrono>
 #include <cstdlib>
+#include <list>
 #include "json_view/alloc.hpp"
 #include "radapter/loop.hpp"
 #include "utils.hpp"
@@ -88,7 +89,7 @@ RAD_DESCRIBE(CyphalNodeInfo)
 
 struct CyphalConfig : WorkerConfig
 {
-    QObject* can;
+    WorkerHandle can;
     CanardNodeID node_id;
     WithDefault<int> heartbeat_period = 1000;
     WithDefault<int> tx_timeout = 200;
@@ -131,12 +132,12 @@ RAD_DESCRIBE(RequestParams)
 
 class CyphalWorker final: public Worker
 {
-    Q_OBJECT
 private:
     CyphalConfig config;
     CanardInstance canard;
     CanardTxQueue tx;
-    QPointer<ICanWorker> can;
+    WorkerHandle can;
+    Signal<BusFrame const&>::Connection frameConn;
     std::chrono::steady_clock::time_point start;
     Loop::Id heartbeatTimer = 0;
     Loop::Id checkerTimer = 0;
@@ -187,14 +188,15 @@ public:
         config = std::move(conf);
         if (conf.node_id > CANARD_NODE_ID_MAX)
             Raise("Node id is too big: {} (max: {})", conf.node_id, CANARD_NODE_ID_MAX);
-        can = qobject_cast<ICanWorker*>(config.can);
+        can = config.can;
+        if (!canWorker())
+            Raise("Cyphal 'can' must be a CAN worker");
         canard = canardInit(CANARD_WRAP(memAllocate), CANARD_WRAP(memFree));
         canard.user_reference = this;
         canard.node_id = config.node_id;
-        is_fd = can->CanFd();
+        is_fd = canWorker()->CanFd();
         tx = canardTxInit(config.tx_cap, is_fd ? CANARD_MTU_CAN_FD : CANARD_MTU_CAN_CLASSIC);
         auto* loop = _Inst->GetLoop();
-        connect(can, &ICanWorker::gotFrame, this, &CyphalWorker::on_frame);
         for (auto& [name, topic]: config.publish.value) {
             const CanardMessageDynamic* dyn = lookup_canard_type(topic.type);
             if (!dyn) {
@@ -203,7 +205,7 @@ public:
             pubs[name] = PubMeta{dyn, topic.port};
         }
 
-        auto filterList = can->Filters();
+        auto filterList = canWorker()->Filters();
         auto add_filter = [&](CanardFilter current) {
             FilterSpec filter;
             filter.id = current.extended_can_id;
@@ -267,7 +269,12 @@ public:
             }
         }
         add_filter(canardMakeFilterForServices(config.node_id));
-        can->SetFilters(filterList);
+        canWorker()->SetFilters(filterList);
+        // connected only once construction cannot fail anymore: a throwing
+        // constructor does not run ~CyphalWorker to disconnect it
+        frameConn = canWorker()->sigGotFrame.connect([this](BusFrame const& frame){
+            on_frame(frame);
+        });
 
         start = std::chrono::steady_clock::now();
         checkerTimer = loop->StartTimer(500, [this] {
@@ -280,6 +287,16 @@ public:
 
     ~CyphalWorker() override {
         stopTimers();
+        if (frameConn) {
+            if (auto* c = canWorker()) {
+                c->sigGotFrame.disconnect(frameConn);
+            }
+            frameConn = {};
+        }
+    }
+
+    ICanWorker* canWorker() const {
+        return dynamic_cast<ICanWorker*>(can.get());
     }
 
     void Destroy() override {
@@ -443,7 +460,7 @@ private:
             return;
         }
         defer reset([this]{ in_process_tx = false; });
-        auto* ican = can.data();
+        auto* ican = canWorker();
         if (!ican) {
             Error("Could not send frame: can is dead");
             return;
@@ -527,8 +544,8 @@ private:
             auto* service = static_cast<Service*>(sub);
             auto meta = transfer.metadata;
             Value req = service->req_dyn->deserialize(_Inst->_L, reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
-            service->handler.Call(vector<Value>{std::move(req)}).AtLastSync([ref = QPointer(this), service, meta](fut::Result<Value> res){
-                auto self = ref.data();
+            service->handler.Call(vector<Value>{std::move(req)}).AtLastSync([ref = Handle(), service, meta](fut::Result<Value> res){
+                auto* self = static_cast<CyphalWorker*>(ref.get());
                 if (!self)
                     return;
                 self->handleLocalResp(meta, service, res);
@@ -536,7 +553,7 @@ private:
         } else {
             auto* rx_sub = static_cast<RxSub*>(sub);
             Value msg = rx_sub->dyn->deserialize(_Inst->_L, reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
-            emit SendMsgField(rx_sub->name, msg);
+            SendMsgField(rx_sub->name, msg);
         }
     } catch (std::exception& e) {
         Error("Could not receive frame: {}", e.what());
@@ -583,5 +600,3 @@ void cyphal(Instance* inst)
 }
 
 }
-
-#include "cyphalworker.moc"

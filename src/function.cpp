@@ -2,8 +2,6 @@
 #include "radapter/async_helpers.hpp"
 #include "builtin.hpp"
 #include "instance_impl.hpp"
-#include <QMetaObject>
-#include <QThread>
 
 using namespace radapter;
 
@@ -147,22 +145,23 @@ int builtin::api::SpawnNative(lua_State* L)
     return 1;
 }
 
-void radapter::RunOnLoop(QObject* ctx, fut::MoveFunc<void()> body)
+void radapter::RunOnLoop(Instance* inst, fut::MoveFunc<void()> body)
 {
-    if (!Fiber::Current() && QThread::currentThread() == ctx->thread()) {
+    auto* loop = inst->GetLoop();
+    if (!Fiber::Current() && loop->IsLoopThread()) {
         body();
         return;
     }
     fut::Promise<void> prom;
     auto fut = prom.GetFuture();
-    QMetaObject::invokeMethod(ctx, [body = std::move(body), MV(prom)] () mutable {
+    loop->Post([body = std::move(body), MV(prom)] () mutable {
         try {
             body();
             prom();
         } catch (...) {
             prom(std::current_exception());
         }
-    }, Qt::QueuedConnection);
+    });
     Await(std::move(fut));
 }
 

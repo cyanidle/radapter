@@ -151,7 +151,7 @@ DESCRIBE("modbus::TcpDevice", TcpDevice, void) {
 
 struct WorkerConfig : ::radapter::WorkerConfig {
     RegistersMap registers;
-    quint16 slave_id;
+    uint16_t slave_id;
 };
 DESCRIBE("modbus::WorkerConfig", WorkerConfig, void) {
     PARENT(::radapter::WorkerConfig);

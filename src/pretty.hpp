@@ -1,7 +1,6 @@
 #pragma once
 #include "radapter/common.hpp"
 #include <radapter/logs.hpp>
-#include <QtGlobal>
 
 #include <fmt/color.h>
 

@@ -2,8 +2,8 @@
 #define RADAPTER_LOGS_HPP
 
 #include <fmt/core.h>
-#include <QString>
 #include "describe/describe.hpp"
+#include "radapter/export.hpp"
 
 namespace radapter {
 
@@ -44,12 +44,5 @@ template<typename...Args>
 }
 
 }
-
-template<> struct fmt::formatter<QString> : fmt::formatter<const char*>  {
-    template<typename Ctx>
-    auto format(QString const& s, Ctx& ctx) const {
-        return fmt::formatter<const char*>::format(qUtf8Printable(s), ctx);
-    }
-};
 
 #endif //RADAPTER_LOGS_HPP

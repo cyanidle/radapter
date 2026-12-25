@@ -4,7 +4,6 @@
 #include <future/future.hpp>
 #include <future/multi_future.hpp>
 #include <optional>
-#include <QPointer>
 
 #include "radapter/radapter.hpp"
 #include "radapter/worker.hpp"
@@ -19,9 +18,12 @@ namespace detail {
 
 template<typename T>
 Value ToLuaValue(lua_State* L, T const& v) {
+#ifdef RADAPTER_GUI
     if constexpr (std::is_same_v<std::decay_t<T>, QVariant>) {
         return FromQVariant(L, v);
-    } else if constexpr (std::is_same_v<std::decay_t<T>, Value>) {
+    } else
+#endif
+    if constexpr (std::is_same_v<std::decay_t<T>, Value>) {
         return v;
     } else {
         Value out{L};
@@ -34,9 +36,9 @@ Value ToLuaValue(lua_State* L, T const& v) {
 
 template<typename T>
 void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::string ctx = {}) {
-    // QPointer: the future may resolve as/after the worker is destroyed (e.g.
-    // Worker::shutdown resolves on destroyed), so never deref a dead worker.
-    fut.AtLastSync([worker = QPointer(worker), cb = std::move(func), ctx = std::move(ctx)](Result<T> res) mutable noexcept {
+    // WorkerHandle: the future may resolve as/after the worker is destroyed (e.g.
+    // Worker::shutdown resolves on deletion), so never deref a dead worker.
+    fut.AtLastSync([worker = WorkerHandle(worker), cb = std::move(func), ctx = std::move(ctx)](Result<T> res) mutable noexcept {
         if (!cb) {
             if (!res && worker) worker->Error("Unhandled error (invalid callback): {}");
             return;
@@ -61,7 +63,7 @@ void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::
 namespace detail {
 
 template<typename T>
-Value MakeLuaPromiseOn(lua_State* L, QPointer<Worker> worker, std::string cbCtx, Future<T>& future) {
+Value MakeLuaPromiseOn(lua_State* L, WorkerHandle worker, std::string cbCtx, Future<T>& future) {
     MultiFuture<T> multi{std::move(future)};
     lua_getfield(L, LUA_REGISTRYINDEX, "radapter_promise_mt");
     if (!lua_istable(L, -1)) {
@@ -77,7 +79,7 @@ Value MakeLuaPromiseOn(lua_State* L, QPointer<Worker> worker, std::string cbCtx,
             }
             auto cb = LuaFunction(args[0]);
             auto fut = multi.GetFuture();
-            ResolveLuaCallback(worker.data(), fut, cb, cbCtx);
+            ResolveLuaCallback(worker.get(), fut, cb, cbCtx);
             return {};
         }));
     lua_setfield(L, -2, "_subscribe");
@@ -91,16 +93,16 @@ Value MakeLuaPromiseOn(lua_State* L, QPointer<Worker> worker, std::string cbCtx,
 
 template<typename T>
 Value MakeLuaPromise(Worker* worker, Future<T>& future) {
-    return detail::MakeLuaPromiseOn(worker->LuaState(), QPointer<Worker>(worker), {}, future);
+    return detail::MakeLuaPromiseOn(worker->LuaState(), WorkerHandle(worker), {}, future);
 }
 
 /// Same as above, for futures that belong to no worker (e.g. spawn).
 template<typename T>
 Value MakeLuaPromise(Instance* instance, Future<T>& future) {
-    return detail::MakeLuaPromiseOn(instance->LuaState(), QPointer<Worker>{}, "spawn callback", future);
+    return detail::MakeLuaPromiseOn(instance->LuaState(), WorkerHandle{}, "spawn callback", future);
 }
 
-void RunOnLoop(QObject* ctx, fut::MoveFunc<void()> body);
+void RunOnLoop(Instance* inst, fut::MoveFunc<void()> body);
 
 /// Call `fn` on a fresh fiber and WAIT for it, returning its result. Must run on
 /// the instance's loop thread outside a fiber (an HTTP/worker event handler): a

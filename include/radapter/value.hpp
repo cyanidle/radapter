@@ -3,7 +3,6 @@
 #pragma once
 
 #include "radapter/common.hpp"
-#include <QMetaType>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -297,10 +296,5 @@ private:
 };
 
 }
-
-Q_DECLARE_METATYPE(radapter::LuaValue)
-Q_DECLARE_TYPEINFO(radapter::LuaValue, Q_RELOCATABLE_TYPE);
-Q_DECLARE_METATYPE(radapter::LuaUserData)
-Q_DECLARE_TYPEINFO(radapter::LuaUserData, Q_RELOCATABLE_TYPE);
 
 #endif //RADAPTER_VALUE

@@ -5,8 +5,16 @@
 #include "radapter/qmlcore.hpp"
 #include <cstdio>
 #include <stdexcept>
+#include <utility>
 
 static int failures = 0;
+
+struct Text {
+    std::string s;
+    bool contains(char const* part) const { return s.find(part) != std::string::npos; }
+};
+
+static Text wrap(std::string s) { return Text{std::move(s)}; }
 
 static void check(bool ok, char const* what) {
     if (!ok) {
@@ -19,7 +27,7 @@ int main() {
     using radapter::qmlcore::Compile;
     using radapter::qmlcore::RuntimeSource;
 
-    auto js = Compile(R"(
+    auto js = wrap(Compile(R"(
 import QtQuick;
 
 Item {
@@ -37,7 +45,7 @@ Item {
         Text { text: " PoC marker"; }
     }
 }
-)", "PoCPanel");
+)", "PoCPanel"));
 
     check(js.contains("__qc.def(\"PoCPanel\", function(__qc, parent)"), "module name");
     check(js.contains("__qc.el(\"Item\", parent)"), "root element");
@@ -73,14 +81,14 @@ Item {
 
     // … while a ternary at the value's top level is fine (its ':' is not a
     // property name).
-    auto ternary = Compile("Item { property int first: 1; property bool on: first > 0 ? true : false; }",
-                           "ternary.qml");
+    auto ternary = wrap(Compile("Item { property int first: 1; property bool on: first > 0 ? true : false; }",
+                           "ternary.qml"));
     check(ternary.contains("?"), "a top-level ternary compiles");
 
 
     // The shared-UI slice: anchors, dotted names, a repeater delegate, ids and
     // the deferral of Component.onCompleted.
-    auto shared = Compile(R"(
+    auto shared = wrap(Compile(R"(
 import QtQuick;
 
 Item {
@@ -114,7 +122,7 @@ Item {
 
     Component.onCompleted: { panel.targetMax = 1.0; }
 }
-)", "Shared");
+)", "Shared"));
 
     check(shared.contains("\"anchors.fill\", \"parent\""), "parent anchors are markers");
     check(shared.contains("\"anchors.top\", \"column.bottom\""),
@@ -131,7 +139,7 @@ Item {
 
     // An unqualified call to another method of the same component: QML resolves
     // it in the component's scope, JS must reach it through the root node.
-    auto methods = Compile(R"(
+    auto methods = wrap(Compile(R"(
 import QtQuick;
 
 Item {
@@ -140,26 +148,26 @@ Item {
     function clampToStep(v) { return v; }
     function applyValue(next) { value = clampToStep(next); }
 }
-)", "Methods");
+)", "Methods"));
     check(methods.contains("root[\"clampToStep\"](next)"),
           "a call to a sibling method goes through the root node");
     check(!methods.contains("clampToStep(next)"),
           "no bare call to a sibling method survives");
 
     // … unless the block declares the name itself: a local shadows the method.
-    auto localFn = Compile(R"(
+    auto localFn = wrap(Compile(R"(
 import QtQuick;
 
 Item {
     function f() { return 0; }
     function g() { var f = function() { return 1; }; return f(); }
 }
-)", "LocalFn");
+)", "LocalFn"));
     check(!localFn.contains("root[\"f\"]()"), "a local function shadows the component's method");
 
     // A `{ … }` property initializer is a block expression with its own return,
     // as in Qt Quick: wrapping it in `return (…)` is a syntax error on the page
-    auto block = Compile(R"(
+    auto block = wrap(Compile(R"(
 import QtQuick;
 
 Item {
@@ -173,14 +181,14 @@ Item {
         }
     }
 }
-)", "Block");
+)", "Block"));
     check(block.contains("__qc.bind(child1, \"text\", function() {"),
           "a block binding becomes the function body");
     check(!block.contains("return ({var"), "a block binding is not wrapped as a value");
 
     // A `function(...) { … }` value is a literal: its body closes it, so a
     // property may follow without a ';' (native QML allows exactly that)
-    auto funValue = Compile(R"(
+    auto funValue = wrap(Compile(R"(
 import QtQuick;
 
 Item {
@@ -191,12 +199,12 @@ Item {
         y: 2;
     }
 }
-)", "FunValue");
+)", "FunValue"));
     check(funValue.contains("__qc.bind(child2, \"x\", function() { return (function()"),
           "a function literal is a value like any other");
     check(funValue.contains("__qc.bind(child2, \"y\""), "a property after a function value parses");
 
-    auto runtime = RuntimeSource();
+    auto runtime = wrap(RuntimeSource());
     check(runtime.contains("__qc"), "runtime source is embedded");
     check(runtime.contains("initTimer") && runtime.contains("syncTimer"),
           "the runtime drives a Timer like the native one");
@@ -234,6 +242,6 @@ Item {
     if (failures) {
         return 1;
     }
-    std::printf("qmlcore: ok (%d bytes compiled)\n", int(js.size()));
+    std::printf("qmlcore: ok (%d bytes compiled)\n", int(js.s.size()));
     return 0;
 }

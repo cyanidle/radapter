@@ -1,7 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/json.hpp"
+#include "radapter/loop.hpp"
 #include "builtin.hpp"
-#include <QTimer>
 
 namespace radapter {
 
@@ -16,24 +16,39 @@ RAD_DESCRIBE(TestConfig) {
 }
 
 class TestWorker : public Worker {
-    Q_OBJECT
 public:
     TestConfig conf;
     unsigned current = 0;
+    Loop::Id timer = 0;
+
     TestWorker(TestConfig config, Instance* parent) :
         Worker(parent, config, "test")
     {
         conf = std::move(config);
-        auto timer = new QTimer(this);
-        timer->callOnTimeout(this, [this]{
-            emit SendMsg(Value::From(_Inst->_L, current++));
-        });
-        timer->start(conf.delay.value);
+        timer = parent->GetLoop()->StartTimer(uint64_t(conf.delay.value), [this]{
+            SendMsg(Value::From(_Inst->_L, current++));
+        }, true);
+    }
+
+    void stopTimer() {
+        if (timer) {
+            _Inst->GetLoop()->StopTimer(timer);
+            timer = 0;
+        }
+    }
+
+    void Destroy() override {
+        stopTimer();
+        Worker::Destroy();
+    }
+
+    ~TestWorker() override {
+        stopTimer();
     }
 
     void OnMsg(Value const& msg) override {
         auto sender = CurrentSender();
-        if (auto* w = dynamic_cast<Worker*>(builtin::help::ToQObject(sender))) {
+        if (auto* w = builtin::help::ToWorker(sender)) {
             assert(w == this);
         }
         Info("Msg => '{}'", msg.IsValid() ? JsonOf(msg) : string("nil"));
@@ -55,6 +70,3 @@ void builtin::workers::test(Instance* inst) {
 }
 
 }
-
-
-#include "test_worker.moc"

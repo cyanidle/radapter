@@ -127,7 +127,7 @@ public:
         if (!diff.empty()) {
             Value unflat;
             Unflatten(unflat, diff);
-            emit SendMsg(unflat);
+            SendMsg(unflat);
         }
     }
 

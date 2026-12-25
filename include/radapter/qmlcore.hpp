@@ -1,7 +1,7 @@
 #ifndef RADAPTER_QMLCORE_HPP
 #define RADAPTER_QMLCORE_HPP
 
-#include <QString>
+#include "radapter/common.hpp"
 
 //! A QML-to-JS compiler and runtime for the engine's own pages.
 //!
@@ -17,18 +17,18 @@ namespace radapter::qmlcore
 //! Compile one QML component of the shared subset into a JS factory module:
 //!   __qc.def("<name>", function(__qc, node) { ... return node; });
 //! Raises with "name:line: message" on a syntax error.
-QString RADAPTER_API Compile(QString const& source, QString const& name);
+string RADAPTER_API Compile(string const& source, string const& name);
 
 //! Compile a page: the entry file plus every component reachable through its
 //! `import "<dir>"` lines (recursively), each file compiled into its own
 //! factory named after the file. That is what lets a page reuse the shared
 //! `ui/` sources — the same files the desktop windows import.
-QString RADAPTER_API CompilePage(QString const& path);
+string RADAPTER_API CompilePage(string const& path);
 
 //! The JS runtime the compiled modules need: the component registry, node
 //! properties, bindings, signals and the radapter view bridge (`qmlcore/runtime.js`
 //! in Qt resources). Served next to the compiled module.
-QString RADAPTER_API RuntimeSource();
+string RADAPTER_API RuntimeSource();
 
 }
 

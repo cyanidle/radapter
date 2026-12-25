@@ -40,7 +40,4 @@ using ExtraFunctionPtr = std::shared_ptr<ExtraFunction>;
 
 }
 
-Q_DECLARE_METATYPE(radapter::LuaFunction)
-Q_DECLARE_TYPEINFO(radapter::LuaFunction, Q_RELOCATABLE_TYPE);
-
 #endif //RADAPTER_LUA_FUNC_HPP
