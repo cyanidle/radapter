@@ -992,6 +992,11 @@ function app_info() end
 ---@class SerialParams : BinaryParams
 ---@field port string
 ---@field baud number
+---@field data_bits integer? 5..8 (default 8)
+---@field parity "no"|"even"|"odd"|"space"|"mark"? (default "no")
+---@field stop_bits "1"|"1.5"|"2"? (default "1")
+---@field flow_control "no"|"hardware"|"software"? (default "no")
+---@field open_mode "read"|"r"|"write"|"w"|"read_write"|"rw"? (default "read_write")
 
 
 ---@class SerialWorker : Worker

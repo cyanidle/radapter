@@ -358,7 +358,7 @@ foreach(test_file ${RADAPTER_TESTS})
         # Qt's virtualcan bus is machine-wide, so these tests must not run concurrently
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30 RESOURCE_LOCK can_virtual_bus)
     endif()
-    if(test_name STREQUAL "modbus_rtu")
+    if(test_name MATCHES "^modbus_rtu$|^serial$")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 20)
     endif()
 endforeach()

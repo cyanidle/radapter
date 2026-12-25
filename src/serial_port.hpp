@@ -13,9 +13,13 @@ public:
         string path;
         unsigned baud = 115200;
         unsigned data_bits = 8;
-        /// QSerialPort::Parity numbering: 0 none, 2 even, 3 odd, 4 space, 5 mark
+        /// 0 none, 2 even, 3 odd, 4 space, 5 mark
         unsigned parity = 0;
         unsigned stop_bits = 1;
+        /// 0 none, 1 hardware (RTS/CTS), 2 software (XON/XOFF)
+        unsigned flow = 0;
+        bool read = true;
+        bool write = true;
     };
     using DataFn = std::function<void(char const* data, size_t len)>;
     using ErrorFn = std::function<void(string const& error)>;
@@ -26,7 +30,10 @@ public:
     SerialPort& operator=(SerialPort const&) = delete;
 
     void Start(DataFn onData, ErrorFn onError);
-    void Write(vector<uint8_t> data);
+    void Write(string_view data);
+    void Write(vector<uint8_t> const& data) {
+        Write(string_view(reinterpret_cast<char const*>(data.data()), data.size()));
+    }
     void Close();
 
 private:

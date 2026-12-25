@@ -2,23 +2,284 @@
 
 #ifdef _WIN32
 
+#include "radapter/loop.hpp"
 #include "radapter/logs.hpp"
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 namespace radapter {
 
-struct SerialPort::Impl {};
+namespace {
 
-SerialPort::SerialPort(Loop*, Options const&) {
-    Raise("serial port is not supported on Windows");
+string winError(DWORD err) {
+    char buf[256] = {};
+    auto n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                            nullptr, err, 0, buf, sizeof(buf), nullptr);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) {
+        --n;
+    }
+    return fmt::format("{} (error {})", string_view(buf, n), err);
 }
 
-SerialPort::~SerialPort() = default;
+string devicePath(string const& path) {
+    if (path.rfind("\\\\.\\", 0) == 0) {
+        return path;
+    }
+    if (path.size() >= 2 && path[1] == ':') {
+        return path;
+    }
+    return "\\\\.\\" + path;
+}
 
-void SerialPort::Start(DataFn, ErrorFn) {}
+HANDLE openSerial(SerialPort::Options const& opts) {
+    if (opts.data_bits < 5 || opts.data_bits > 8) {
+        Raise("unsupported data bits {}", opts.data_bits);
+    }
+    DWORD access = 0;
+    if (opts.read) access |= GENERIC_READ;
+    if (opts.write) access |= GENERIC_WRITE;
+    if (!access) {
+        Raise("serial port '{}': neither reading nor writing is enabled", opts.path);
+    }
+    HANDLE h = CreateFileA(devicePath(opts.path).c_str(), access, 0, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        Raise("could not open '{}': {}", opts.path, winError(GetLastError()));
+    }
+    auto fail = [&](string const& msg, DWORD err) {
+        ::CloseHandle(h);
+        Raise("{} '{}': {}", msg, opts.path, winError(err));
+    };
+    DCB dcb{};
+    dcb.DCBlength = sizeof(dcb);
+    if (!GetCommState(h, &dcb)) {
+        fail("GetCommState", GetLastError());
+    }
+    dcb.BaudRate = opts.baud;
+    dcb.ByteSize = BYTE(opts.data_bits);
+    dcb.fBinary = TRUE;
+    dcb.fParity = opts.parity != 0;
+    switch (opts.parity) {
+    case 0: dcb.Parity = NOPARITY; break;
+    case 2: dcb.Parity = EVENPARITY; break;
+    case 3: dcb.Parity = ODDPARITY; break;
+    case 4: dcb.Parity = SPACEPARITY; break;
+    case 5: dcb.Parity = MARKPARITY; break;
+    default: fail("unsupported parity", ERROR_INVALID_PARAMETER);
+    }
+    switch (opts.stop_bits) {
+    case 1: dcb.StopBits = ONESTOPBIT; break;
+    case 2: dcb.StopBits = TWOSTOPBITS; break;
+    default: fail("unsupported stop bits", ERROR_INVALID_PARAMETER);
+    }
+    dcb.fAbortOnError = FALSE;
+    switch (opts.flow) {
+    case 0:
+        dcb.fOutxCtsFlow = FALSE;
+        dcb.fRtsControl = RTS_CONTROL_DISABLE;
+        dcb.fOutX = FALSE;
+        dcb.fInX = FALSE;
+        break;
+    case 1:
+        dcb.fOutxCtsFlow = TRUE;
+        dcb.fRtsControl = RTS_CONTROL_HANDSHAKE;
+        dcb.fOutX = FALSE;
+        dcb.fInX = FALSE;
+        break;
+    case 2:
+        dcb.fOutxCtsFlow = FALSE;
+        dcb.fRtsControl = RTS_CONTROL_DISABLE;
+        dcb.fOutX = TRUE;
+        dcb.fInX = TRUE;
+        break;
+    default: fail("unsupported flow control", ERROR_INVALID_PARAMETER);
+    }
+    if (!SetCommState(h, &dcb)) {
+        fail("SetCommState", GetLastError());
+    }
+    COMMTIMEOUTS to{};
+    to.ReadIntervalTimeout = 20;
+    to.ReadTotalTimeoutConstant = 20;
+    to.WriteTotalTimeoutConstant = 2000;
+    if (!SetCommTimeouts(h, &to)) {
+        fail("SetCommTimeouts", GetLastError());
+    }
+    PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+    return h;
+}
 
-void SerialPort::Write(vector<uint8_t>) {}
+}
 
-void SerialPort::Close() {}
+struct SerialPort::Impl : std::enable_shared_from_this<SerialPort::Impl> {
+    Loop* loop = nullptr;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    DataFn onData;
+    ErrorFn onError;
+    bool canRead = true;
+    bool canWrite = true;
+    std::atomic<bool> closed{false};
+    std::thread reader;
+    std::thread writer;
+    std::mutex queueMutex;
+    std::condition_variable queueCv;
+    std::deque<string> queue;
+
+    void postFail(string msg) {
+        auto self = shared_from_this();
+        loop->Post([self, msg = std::move(msg)] {
+            if (!self->closed) self->fail(msg);
+        });
+    }
+
+    void writeLoop() {
+        for (;;) {
+            string data;
+            {
+                std::unique_lock lk(queueMutex);
+                queueCv.wait(lk, [this] { return closed.load() || !queue.empty(); });
+                if (closed) {
+                    return;
+                }
+                data = std::move(queue.front());
+                queue.pop_front();
+            }
+            size_t off = 0;
+            while (off < data.size() && !closed) {
+                DWORD n = 0;
+                if (!WriteFile(handle, data.data() + off, DWORD(data.size() - off), &n, nullptr)) {
+                    DWORD err = GetLastError();
+                    if (closed || err == ERROR_OPERATION_ABORTED) {
+                        return;
+                    }
+                    postFail(fmt::format("serial write failed: {}", winError(err)));
+                    return;
+                }
+                if (!n) {
+                    postFail("serial write failed");
+                    return;
+                }
+                off += n;
+            }
+        }
+    }
+
+    void readLoop() {
+        char buf[4096];
+        while (!closed) {
+            DWORD n = 0;
+            if (!ReadFile(handle, buf, sizeof(buf), &n, nullptr)) {
+                DWORD err = GetLastError();
+                if (err == ERROR_OPERATION_ABORTED || closed) {
+                    return;
+                }
+                string msg = fmt::format("serial read failed: {}", winError(err));
+                auto self = shared_from_this();
+                loop->Post([self, msg = std::move(msg)] {
+                    if (!self->closed) self->fail(msg);
+                });
+                return;
+            }
+            if (n == 0) {
+                continue;
+            }
+            string data(buf, n);
+            auto self = shared_from_this();
+            loop->Post([self, data = std::move(data)] {
+                if (!self->closed && self->onData) self->onData(data.data(), data.size());
+            });
+        }
+    }
+
+    void close() {
+        if (closed.exchange(true)) {
+            return;
+        }
+        queueCv.notify_all();
+        if (handle != INVALID_HANDLE_VALUE) {
+            CancelIoEx(handle, nullptr);
+        }
+        if (reader.joinable()) {
+            reader.join();
+        }
+        if (writer.joinable()) {
+            writer.join();
+        }
+        if (handle != INVALID_HANDLE_VALUE) {
+            ::CloseHandle(handle);
+            handle = INVALID_HANDLE_VALUE;
+        }
+        {
+            std::lock_guard lk(queueMutex);
+            queue.clear();
+        }
+        onData = {};
+        onError = {};
+    }
+
+    void fail(string const& msg) {
+        auto cb = std::move(onError);
+        close();
+        if (cb) {
+            cb(msg);
+        }
+    }
+};
+
+SerialPort::SerialPort(Loop* loop, Options const& opts) : impl(std::make_shared<Impl>()) {
+    impl->loop = loop;
+    impl->canRead = opts.read;
+    impl->canWrite = opts.write;
+    impl->handle = openSerial(opts);
+}
+
+SerialPort::~SerialPort() {
+    Close();
+}
+
+void SerialPort::Start(DataFn onData, ErrorFn onError) {
+    auto self = impl;
+    if (self->closed) {
+        return;
+    }
+    self->onData = std::move(onData);
+    self->onError = std::move(onError);
+    if (self->canRead && !self->reader.joinable()) {
+        self->reader = std::thread([self] {
+            self->readLoop();
+        });
+    }
+    if (self->canWrite && !self->writer.joinable()) {
+        self->writer = std::thread([self] {
+            self->writeLoop();
+        });
+    }
+}
+
+void SerialPort::Write(string_view data) {
+    auto self = impl;
+    if (self->closed) {
+        return;
+    }
+    if (!self->canWrite) {
+        Raise("serial port is not open for writing");
+    }
+    {
+        std::lock_guard lk(self->queueMutex);
+        self->queue.emplace_back(data.data(), data.size());
+    }
+    self->queueCv.notify_one();
+}
+
+void SerialPort::Close() {
+    if (impl) {
+        impl->close();
+    }
+}
 
 }
 
@@ -63,7 +324,11 @@ int serialSpeed(unsigned baud) {
 }
 
 int openSerial(SerialPort::Options const& opts) {
-    int fd = ::open(opts.path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    int mode = opts.read ? (opts.write ? O_RDWR : O_RDONLY) : (opts.write ? O_WRONLY : 0);
+    if (!mode) {
+        Raise("serial port '{}': neither reading nor writing is enabled", opts.path);
+    }
+    int fd = ::open(opts.path.c_str(), mode | O_NOCTTY | O_NONBLOCK);
     if (fd < 0) {
         Raise("could not open '{}': {}", opts.path, std::strerror(errno));
     }
@@ -111,8 +376,20 @@ int openSerial(SerialPort::Options const& opts) {
         Raise("unsupported stop bits {}", opts.stop_bits);
     }
     tty.c_cflag |= CLOCAL | CREAD;
-    tty.c_cflag &= ~CRTSCTS;
-    tty.c_iflag &= ~(IXON | IXOFF | IXANY);
+    if (opts.flow == 1) {
+        tty.c_cflag |= CRTSCTS;
+        tty.c_iflag &= ~(IXON | IXOFF | IXANY);
+    } else if (opts.flow == 2) {
+        tty.c_cflag &= ~CRTSCTS;
+        tty.c_iflag &= ~IXANY;
+        tty.c_iflag |= IXON | IXOFF;
+    } else if (opts.flow == 0) {
+        tty.c_cflag &= ~CRTSCTS;
+        tty.c_iflag &= ~(IXON | IXOFF | IXANY);
+    } else {
+        ::close(fd);
+        Raise("unsupported flow control {}", opts.flow);
+    }
     tty.c_lflag = 0;
     tty.c_oflag = 0;
     tty.c_cc[VMIN] = 0;
@@ -135,12 +412,24 @@ struct SerialPort::Impl : std::enable_shared_from_this<SerialPort::Impl> {
     string pending;
     DataFn onData;
     ErrorFn onError;
+    bool canRead = true;
+    bool canWrite = true;
     bool closed = false;
 
     void updatePoll() {
+        int events = 0;
+        if (canRead) events |= Loop::Read;
+        if (canWrite && !pending.empty()) events |= Loop::Write;
         if (pollId) {
-            loop->UpdatePoll(pollId, Loop::Read | (pending.empty() ? 0 : Loop::Write));
+            loop->UpdatePoll(pollId, events);
+            return;
         }
+        if (!events) {
+            return;
+        }
+        pollId = loop->StartPoll(fd, events, [self = shared_from_this()](int, int status, int revents) {
+            self->handlePoll(status, revents);
+        });
     }
 
     void flush() {
@@ -240,6 +529,8 @@ struct SerialPort::Impl : std::enable_shared_from_this<SerialPort::Impl> {
 
 SerialPort::SerialPort(Loop* loop, Options const& opts) : impl(std::make_shared<Impl>()) {
     impl->loop = loop;
+    impl->canRead = opts.read;
+    impl->canWrite = opts.write;
     impl->fd = openSerial(opts);
 }
 
@@ -254,21 +545,18 @@ void SerialPort::Start(DataFn onData, ErrorFn onError) {
     }
     self->onData = std::move(onData);
     self->onError = std::move(onError);
-    if (self->pollId) {
-        return;
-    }
-    self->pollId = self->loop->StartPoll(self->fd, Loop::Read | (self->pending.empty() ? 0 : Loop::Write),
-        [self](int, int status, int revents) {
-            self->handlePoll(status, revents);
-        });
+    self->updatePoll();
 }
 
-void SerialPort::Write(vector<uint8_t> data) {
+void SerialPort::Write(string_view data) {
     auto self = impl;
     if (self->closed) {
         return;
     }
-    self->pending.append(reinterpret_cast<char const*>(data.data()), data.size());
+    if (!self->canWrite) {
+        Raise("serial port is not open for writing");
+    }
+    self->pending.append(data.data(), data.size());
     self->flush();
 }
 

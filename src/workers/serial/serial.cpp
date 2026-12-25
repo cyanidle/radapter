@@ -1,105 +1,152 @@
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
 #include "workers/binary_worker.hpp"
-#include <QSerialPort>
-#include <QSerialPortInfo>
-
-using SerialParity = QSerialPort::Parity;
-
-RAD_DESCRIBE(SerialParity) {
-	MEMBER("no", _::NoParity);
-	MEMBER("even", _::EvenParity);
-	MEMBER("odd", _::OddParity);
-	MEMBER("space", _::SpaceParity);
-	MEMBER("mark", _::MarkParity);
-}
-
-
-using SerialStopBits = QSerialPort::StopBits;
-
-RAD_DESCRIBE(SerialStopBits) {
-	MEMBER("1", _::OneStop);
-	MEMBER("1.5", _::OneAndHalfStop);
-	MEMBER("2", _::TwoStop);
-}
-
-using SerialFlowControl = QSerialPort::FlowControl;
-
-RAD_DESCRIBE(SerialFlowControl) {
-	MEMBER("no", _::NoFlowControl);
-	MEMBER("hardware", _::HardwareControl);
-	MEMBER("software", _::SoftwareControl);
-}
-
-using SerialOpenMode = QIODevice::OpenModeFlag;
-
-RAD_DESCRIBE(SerialOpenMode) {
-	MEMBER("read", _::ReadOnly);
-	MEMBER("r", _::ReadOnly);
-	MEMBER("write", _::WriteOnly);
-	MEMBER("w", _::WriteOnly);
-	MEMBER("read_write", _::ReadWrite);
-	MEMBER("rw", _::ReadWrite);
-}
+#include "serial_port.hpp"
+#include <memory>
 
 namespace radapter::serial
 {
 
+enum class SerialParity {
+    no,
+    even,
+    odd,
+    space,
+    mark,
+};
+
+RAD_DESCRIBE(SerialParity) {
+    MEMBER("no", _::no);
+    MEMBER("even", _::even);
+    MEMBER("odd", _::odd);
+    MEMBER("space", _::space);
+    MEMBER("mark", _::mark);
+}
+
+enum class SerialStopBits {
+    one,
+    one_and_half,
+    two,
+};
+
+RAD_DESCRIBE(SerialStopBits) {
+    MEMBER("1", _::one);
+    MEMBER("1.5", _::one_and_half);
+    MEMBER("2", _::two);
+}
+
+enum class SerialFlowControl {
+    no,
+    hardware,
+    software,
+};
+
+RAD_DESCRIBE(SerialFlowControl) {
+    MEMBER("no", _::no);
+    MEMBER("hardware", _::hardware);
+    MEMBER("software", _::software);
+}
+
+enum class SerialOpenMode {
+    read,
+    write,
+    read_write,
+};
+
+RAD_DESCRIBE(SerialOpenMode) {
+    MEMBER("read", _::read);
+    MEMBER("r", _::read);
+    MEMBER("write", _::write);
+    MEMBER("w", _::write);
+    MEMBER("read_write", _::read_write);
+    MEMBER("rw", _::read_write);
+}
+
 struct SerialConfig : BinaryConfig
 {
-	string port;
-	uint32_t baud;
+    string port;
+    uint32_t baud;
 
-	WithDefault<uint16_t> data_bits = uint16_t(8);
-	WithDefault<SerialParity> parity = SerialParity::NoParity;
-	WithDefault<SerialStopBits> stop_bits = SerialStopBits::OneStop;
-	WithDefault<SerialFlowControl> flow_control = SerialFlowControl::NoFlowControl;
-	WithDefault<SerialOpenMode> open_mode = SerialOpenMode::ReadWrite;
+    WithDefault<uint16_t> data_bits = uint16_t(8);
+    WithDefault<SerialParity> parity = SerialParity::no;
+    WithDefault<SerialStopBits> stop_bits = SerialStopBits::one;
+    WithDefault<SerialFlowControl> flow_control = SerialFlowControl::no;
+    WithDefault<SerialOpenMode> open_mode = SerialOpenMode::read_write;
 };
 
 RAD_DESCRIBE(SerialConfig) {
-	PARENT(BinaryConfig);
-	RAD_MEMBER(port);
-	RAD_MEMBER(baud);
-	RAD_MEMBER(data_bits);
-	RAD_MEMBER(parity);
-	RAD_MEMBER(stop_bits);
-	RAD_MEMBER(flow_control);
-	RAD_MEMBER(open_mode);
+    PARENT(BinaryConfig);
+    RAD_MEMBER(port);
+    RAD_MEMBER(baud);
+    RAD_MEMBER(data_bits);
+    RAD_MEMBER(parity);
+    RAD_MEMBER(stop_bits);
+    RAD_MEMBER(flow_control);
+    RAD_MEMBER(open_mode);
+}
+
+static unsigned parityValue(SerialParity p) {
+    switch (p) {
+    case SerialParity::no: return 0;
+    case SerialParity::even: return 2;
+    case SerialParity::odd: return 3;
+    case SerialParity::space: return 4;
+    case SerialParity::mark: return 5;
+    }
+    Raise("unsupported parity");
+}
+
+static unsigned stopBitsValue(SerialStopBits s) {
+    switch (s) {
+    case SerialStopBits::one: return 1;
+    case SerialStopBits::two: return 2;
+    case SerialStopBits::one_and_half: Raise("1.5 stop bits are not supported");
+    }
+    Raise("unsupported stop bits");
+}
+
+static unsigned flowValue(SerialFlowControl f) {
+    switch (f) {
+    case SerialFlowControl::no: return 0;
+    case SerialFlowControl::hardware: return 1;
+    case SerialFlowControl::software: return 2;
+    }
+    Raise("unsupported flow control");
 }
 
 class SerialWorker final : public BinaryWorker
 {
-	Q_OBJECT
-private:
-	SerialConfig config;
-	QSerialPort* port;
-	vector<uint8_t> buffer;
+    SerialConfig config;
+    std::unique_ptr<SerialPort> port;
+    vector<uint8_t> buffer;
 public:
-	SerialWorker(SerialConfig conf, Instance* inst) :
-		BinaryWorker(EnsureName(conf, conf.port), inst, "serial")
-	{
-		config = std::move(conf);
-		port = new QSerialPort(QString::fromStdString(config.port), this);
-        port->setBaudRate(int(config.baud));
-		port->setDataBits(QSerialPort::DataBits(config.data_bits.value));
-		port->setParity(config.parity);
-		port->setStopBits(config.stop_bits);
-		port->setFlowControl(config.flow_control);
-		if (!port->open(config.open_mode.value)) {
-			Raise("Could not open port {}: {}", config.port, port->errorString());
-		}
-		connect(port, &QSerialPort::readyRead, this, [this]{
-			auto chunk = port->readAll();
-			buffer.insert(buffer.end(), chunk.begin(), chunk.end());
-			ReceiveBinary(buffer);
-		});
-	}
+    SerialWorker(SerialConfig conf, Instance* inst) :
+        BinaryWorker(EnsureName(conf, conf.port), inst, "serial")
+    {
+        config = std::move(conf);
+        SerialPort::Options opts;
+        opts.path = config.port;
+        opts.baud = config.baud;
+        opts.data_bits = config.data_bits.value;
+        opts.parity = parityValue(config.parity.value);
+        opts.stop_bits = stopBitsValue(config.stop_bits.value);
+        opts.flow = flowValue(config.flow_control.value);
+        opts.read = config.open_mode.value != SerialOpenMode::write;
+        opts.write = config.open_mode.value != SerialOpenMode::read;
+        port = std::make_unique<SerialPort>(_Inst->GetLoop(), opts);
+        port->Start(
+            [this](char const* data, size_t len) {
+                buffer.insert(buffer.end(), data, data + len);
+                ReceiveBinary(buffer);
+            },
+            [this](string const& err) {
+                Error("serial error: {}", err);
+            });
+    }
 
-	void SendBinary(string_view buff) override {
-        port->write(buff.data(), qint64(buff.size()));
-		port->flush();
-	}
+    void SendBinary(string_view buff) override {
+        port->Write(buff);
+    }
 };
 
 }
@@ -108,12 +155,9 @@ namespace radapter::builtin::workers
 {
 
 void serial(Instance* inst) {
-	using namespace radapter::serial;
-	inst->RegisterWorker<SerialWorker>("Serial");
-	inst->RegisterSchema<SerialConfig>("Serial");
-
+    using namespace radapter::serial;
+    inst->RegisterWorker<SerialWorker>("Serial");
+    inst->RegisterSchema<SerialConfig>("Serial");
 }
 
 }
-
-#include "serial.moc"
