@@ -1,10 +1,18 @@
 #ifndef RADAPTER_HTTP_HANDLER_HPP
 #define RADAPTER_HTTP_HANDLER_HPP
 
-#include <QByteArray>
-#include <QList>
-#include <QUrl>
-#include <QVariantMap>
+#include <QtGlobal>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct lua_State;
+
+namespace radapter {
+class Value;
+}
 
 namespace radapter::http
 {
@@ -12,13 +20,13 @@ namespace radapter::http
 //! One parsed request: what a Lua route receives as a table and what a native
 //! handler is called with. Header names are lower-case.
 struct RADAPTER_API Request {
-    QByteArray method;      //!< "GET", "POST", …
-    QByteArray target;      //!< the raw request target ("/path?query")
-    QString path;           //!< percent-decoded path, no query
-    QUrl url;               //!< the target parsed as a URL
-    QVariantMap query;
-    QVariantMap headers;
-    QByteArray body;
+    std::string method;     //!< "GET", "POST", …
+    std::string target;     //!< the raw request target ("/path?query")
+    std::string path;       //!< percent-decoded path, no query
+    std::string url;        //!< the target as sent
+    std::map<std::string, std::string> query;
+    std::map<std::string, std::string> headers;
+    std::string body;
 };
 
 //! One response: the status, a content type, extra headers and the body. The
@@ -26,11 +34,11 @@ struct RADAPTER_API Request {
 //! writes bytes for those.
 struct RADAPTER_API Response {
     int status = 200;
-    QByteArray contentType{"text/plain; charset=utf-8"};
-    QList<QPair<QByteArray, QByteArray>> headers;
-    QByteArray body;
+    std::string contentType{"text/plain; charset=utf-8"};
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
 
-    static Response text(QByteArray body, int status = 200)
+    static Response text(std::string body, int status = 200)
     {
         Response r;
         r.status = status;
@@ -40,14 +48,17 @@ struct RADAPTER_API Response {
 };
 
 //! A native handler HttpServer can mount on a route in place of a Lua function:
-//! one request in, one response out. Handlers derive from QObject so Lua can
-//! hold them as ordinary worker objects and their lifetime follows the owner's.
+//! one request in, one response out. Box it for Lua with LuaHandler().
 class RADAPTER_API Handler
 {
 public:
     virtual ~Handler() = default;
     virtual Response handle(Request const& request) = 0;
 };
+
+//! Box a native handler as a Lua value; Route() unwraps it and keeps it alive.
+Value RADAPTER_API LuaHandler(lua_State* L, std::shared_ptr<Handler> handler);
+std::shared_ptr<Handler> RADAPTER_API ToLuaHandler(Value const& v);
 
 }
 

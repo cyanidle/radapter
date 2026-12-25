@@ -45,17 +45,16 @@ RAD_DESCRIBE(QmlPageConfig) {
     RAD_MEMBER(theme);
 }
 
-static http::Response Text(QString const& body, QByteArray const& type, int status = 200)
+static http::Response Text(QString const& body, QString const& type, int status = 200)
 {
     http::Response response;
     response.status = status;
-    response.contentType = type;
-    response.body = body.toUtf8();
+    response.contentType = type.toStdString();
+    response.body = body.toStdString();
     return response;
 }
 
-class PageHandler final : public QObject, public http::Handler {
-    Q_OBJECT
+class PageHandler final : public http::Handler {
     QString const component;
     QString const appJs;
     QString const title;
@@ -68,8 +67,8 @@ class PageHandler final : public QObject, public http::Handler {
 public:
     PageHandler(QString const& name, QString const& app, QString const& pageTitle,
                 QString const& themeCss, uint16_t hubPort, QString const& viewName,
-                QMap<QString, QString> const& viewMap, QObject* parent) :
-        QObject(parent), component(name), appJs(app), title(pageTitle), theme(themeCss),
+                QMap<QString, QString> const& viewMap) :
+        component(name), appJs(app), title(pageTitle), theme(themeCss),
         hub(hubPort), view(viewName.isEmpty() ? name : viewName), views(viewMap)
     {}
 
@@ -81,7 +80,8 @@ public:
             // from the URL. An unknown one is ignored and the shell comes up
             // tabbed — a URL that can mount a component as a shell must be a
             // URL that can inject.
-            QString const panel = request.query.value("panel").toString();
+            auto it = request.query.find("panel");
+            QString const panel = it == request.query.end() ? QString() : QString::fromStdString(it->second);
             return Text(bootstrapHtml(views.contains(panel) ? panel : QString()),
                         "text/html; charset=utf-8");
         }
@@ -94,7 +94,7 @@ public:
         if (path == "/qmlcore/runtime.js") {
             return Text(qmlcore::RuntimeSource(), "application/javascript");
         }
-        return Text(QStringLiteral("not found: ") + path + "\n", "text/plain", 404);
+        return Text(QStringLiteral("not found: ") + QString::fromStdString(path) + "\n", "text/plain", 404);
     }
 
 private:
@@ -209,9 +209,8 @@ public:
         for (auto& entry: config.views.value) {
             viewMap.insert(QString::fromStdString(entry.first), QString::fromStdString(entry.second));
         }
-        PageHandler* handler =
-            new PageHandler(component, appJs, title, theme, config.hub, view, viewMap, this);
-        return builtin::help::FromQObject(_Inst->_L, handler);
+        auto handler = std::make_shared<PageHandler>(component, appJs, title, theme, config.hub, view, viewMap);
+        return http::LuaHandler(_Inst->_L, handler);
     }
 
     void OnMsg(Value const& msg) override {
