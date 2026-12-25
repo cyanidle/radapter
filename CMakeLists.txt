@@ -239,6 +239,8 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::zlib
     radapter::curl
     radapter::websockets
+    radapter::sqlite3
+    radapter::pq
     Boost::coroutine2)
 
 if (CMAKE_BUILD_TYPE MATCHES "Debug")

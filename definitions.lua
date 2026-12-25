@@ -491,6 +491,18 @@ function each(timeout, callback) end
 ---@return TestWorker
 function TestWorker (params) end
 
+---@class SqlConfig : WorkerConfig
+---@field type string -- database backend: "QSQLITE"/"sqlite"/"sqlite3" or "QPSQL"/"postgres"/"postgresql"/"pq"
+---@field db string -- SQLite file path or ":memory:"; PostgreSQL database name, conninfo or postgres:// URI (a conninfo/URI carries its own user/pass/port; the fields below are ignored then). PostgreSQL connects synchronously when the worker is created; add connect_timeout=... to the conninfo/URI to bound the wait
+---@field user string? -- PostgreSQL user
+---@field pass string? -- PostgreSQL password
+---@field port integer? -- PostgreSQL port (default 5432)
+
+---SQL database connection, one connection per worker. SQLite queries run on a
+---dedicated thread, PostgreSQL runs non-blocking on the event loop. Placeholders
+---are `?` on both backends (`$1..$n` is accepted by PostgreSQL too; a bare `?`
+---has no type for PostgreSQL, write `?::text` or a similar cast). Rows come back
+---as a list of lists; NULL is nil, BLOB is bytes.
 ---@class SqlWorker: Worker
 SqlWorker = {}
 
@@ -517,6 +529,7 @@ function SqlWorker:Exec(statement) end
 function SqlWorker:Exec(statement, params) end
 
 ---@return SqlWorker
+---@param params SqlConfig
 function Sql (params) end
 
 

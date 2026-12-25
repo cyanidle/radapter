@@ -1,24 +1,11 @@
-#include "radapter/radapter.hpp"
+#include "sql_types.hpp"
+#include "sqlite_async.hpp"
+#include "pg_async.hpp"
 #include "builtin.hpp"
-#include <QSql>
-#include <QSqlDatabase>
-#include <QSqlError>
-#include <QSqlQuery>
-#include <QSqlRecord>
-#include <QSemaphore>
-#include <future/future.hpp>
-#include <qthread.h>
 #include "radapter/async_helpers.hpp"
+#include <cctype>
 
 namespace radapter::sql {
-
-struct SqlConfig : WorkerConfig {
-    string type;
-    string db;
-    optional<string> user;
-    optional<string> pass;
-    optional<uint16_t> port;
-};
 
 RAD_DESCRIBE(SqlConfig) {
     PARENT(WorkerConfig);
@@ -31,128 +18,173 @@ RAD_DESCRIBE(SqlConfig) {
 
 using namespace fut;
 
-class SqlWorker final: public Worker {
-    Q_OBJECT
-
-    QSqlDatabase db;
-    QThread* thread{};
-    QObject* other_thread_context{};
-    SqlConfig config;
-public:
-    ~SqlWorker() override {
-        if (other_thread_context)
-            other_thread_context->deleteLater();
-        thread->quit();
-        thread->wait();
+static string lower(string_view s)
+{
+    string out(s);
+    for (auto& c: out) {
+        c = char(std::tolower(static_cast<unsigned char>(c)));
     }
+    return out;
+}
+
+static SqlValue paramFromLua(Value const& v)
+{
+    SqlValue out;
+    switch (v.GetType()) {
+    case Value::Type::Nil:
+        out.kind = SqlValue::Kind::Null;
+        break;
+    case Value::Type::Bool:
+        out.kind = SqlValue::Kind::Bool;
+        out.i = v.get<bool>() ? 1 : 0;
+        break;
+    case Value::Type::Number:
+        if (v.IsInteger()) {
+            out.kind = SqlValue::Kind::Int;
+            out.i = v.get<int64_t>();
+        } else {
+            out.kind = SqlValue::Kind::Double;
+            out.d = v.get<double>();
+        }
+        break;
+    case Value::Type::String:
+        out.kind = SqlValue::Kind::Text;
+        out.s = v.get<string>();
+        break;
+    case Value::Type::Bytes: {
+        out.kind = SqlValue::Kind::Blob;
+        auto b = v.get<Bytes>();
+        out.s.assign(reinterpret_cast<char const*>(b.data()), b.size());
+        break;
+    }
+    default:
+        Raise("Sql: unsupported parameter type {}", v.TypeName());
+    }
+    return out;
+}
+
+static void pushCell(lua_State* L, SqlValue const& cell)
+{
+    switch (cell.kind) {
+    case SqlValue::Kind::Null:
+        lua_pushnil(L);
+        break;
+    case SqlValue::Kind::Int:
+        lua_pushinteger(L, cell.i);
+        break;
+    case SqlValue::Kind::Bool:
+        lua_pushboolean(L, cell.i != 0);
+        break;
+    case SqlValue::Kind::Double:
+        lua_pushnumber(L, cell.d);
+        break;
+    case SqlValue::Kind::Text:
+        lua_pushlstring(L, cell.s.data(), cell.s.size());
+        break;
+    case SqlValue::Kind::Blob:
+        PushBytes(L, Bytes(string_view(cell.s)));
+        break;
+    }
+}
+
+static Value rowsToLua(lua_State* L, Rows const& rows)
+{
+    auto top = lua_gettop(L);
+    try {
+        if (!lua_checkstack(L, 6)) {
+            Raise("Sql: no Lua stack space");
+        }
+        lua_createtable(L, int(rows.size()), 0);
+        for (size_t r = 0; r < rows.size(); ++r) {
+            lua_createtable(L, int(rows[r].size()), 0);
+            for (size_t c = 0; c < rows[r].size(); ++c) {
+                pushCell(L, rows[r][c]);
+                lua_rawseti(L, -2, lua_Integer(c + 1));
+            }
+            lua_rawseti(L, -2, lua_Integer(r + 1));
+        }
+        return Value(L, ConsumeTop);
+    } catch (...) {
+        lua_settop(L, top);
+        throw;
+    }
+}
+
+class SqlWorker final: public Worker {
+    SqlConfig config;
+    lua_State* L = nullptr;
+    std::unique_ptr<SqliteAsync> sqlite;
+    std::unique_ptr<PgAsync> pg;
+
+public:
     SqlWorker(SqlConfig conf, Instance* inst) :
         Worker(inst, EnsureName(conf, fmt::format("{}:{}", conf.type, conf.db)), "sql")
     {
         config = std::move(conf);
-        thread = new QThread(this);
-        std::exception_ptr initException;
-        QSemaphore sema;
-        connect(thread, &QThread::started, [&]{
-            try {
-                db = QSqlDatabase::addDatabase(QString::fromStdString(config.type));
-                db.setDatabaseName(QString::fromStdString(config.db));
-                if (config.port) {
-                    db.setPort(*config.port);
-                }
-                if (config.user) {
-                    db.setUserName(QString::fromStdString(*config.user));
-                }
-                if (config.pass) {
-                    db.setPassword(QString::fromStdString(*config.pass));
-                }
-                if (!db.open()) {
-                    auto err = db.lastError();
-                    Raise("Could not open db '{}:{}' => '{}'",
-                              config.type, config.db, err.text());
-                }
-                other_thread_context = new QObject();
-            } catch (...) {
-                initException = std::current_exception();
-            }
-            sema.release();
-        });
-        thread->start();
-        sema.acquire();
-        if (initException) {
-            std::rethrow_exception(initException);
+        L = _Inst->_L;
+        auto loop = _Inst->GetLoop();
+        auto type = lower(config.type);
+        if (type == "qsqlite" || type == "sqlite" || type == "sqlite3") {
+            sqlite = std::make_unique<SqliteAsync>(loop, config);
+        } else if (type == "qpsql" || type == "postgres" || type == "postgresql" || type == "pq") {
+            pg = std::make_unique<PgAsync>(loop, config);
+        } else {
+            Raise("Sql: unsupported database type '{}' (supported: QSQLITE/sqlite, QPSQL/postgres)",
+                  config.type);
         }
     }
 
-    void doExec(SharedPromise<QVariant>& promise, QString& raw, QVariantList& binds) {
-        QString error;
-        QVariantList result;
-        try {
-            QSqlQuery q(db);
-            if (!q.prepare(raw)) {
-                Raise("Could not prepare '{}' => '{}'", raw, q.lastError().text());
-            }
-            int idx = 0;
-            for (auto& a: binds) {
-                q.bindValue(idx++, std::move(a));
-            }
-            if (!q.exec()) {
-                Raise("Could not execute '{}' => '{}'", raw, q.lastError().text());
-            }
-            while(q.next()) {
-                QVariantList nested;
-                auto c = q.record().count();
-                nested.reserve(c);
-                for (auto i = 0; i < c; ++i) {
-                    nested.push_back(q.record().value(i));
-                }
-                result.push_back(nested);
-            }
-            QMetaObject::invokeMethod(this, [MV(promise), MV(result)]() mutable {
-                promise(QVariant(std::move(result)));
-            });
-        } catch (...) {
-            QMetaObject::invokeMethod(this, [MV(promise), exc = std::current_exception()]() mutable {
-                promise(std::move(exc));
-            });
+    ~SqlWorker() override {
+        close();
+    }
+
+    void Destroy() override {
+        close();
+        Worker::Destroy();
+    }
+
+    void close() {
+        if (sqlite) {
+            sqlite->Close();
+        }
+        if (pg) {
+            pg->Close();
         }
     }
 
-    // 1: Exec(cmd, function (ok, err) ... end) -> nil
-    // 1a: Exec(cmd) -> async thunk with (ok, err)
-    // 2: Exec(cmd, params, function (ok, err) ... end) -> nil
-    // 2a: Exec(cmd, params) -> async thunk with (ok, err)
     Value Exec(vector<Value> const& args) {
         auto argc = args.size();
         if (argc == 0) {
-            Raise("Expected at least 2 arguments");
+            Raise("Exec(statement[, params][, callback]): expected at least 1 argument");
         }
-        QString raw = QString::fromStdString(args[0].get<string>());
-        QVariantList binds;
+        string raw = args[0].get<string>();
+        vector<SqlValue> binds;
         LuaFunction cb;
         if (argc >= 2 && args[1].IsFunction()) {
             cb = LuaFunction(args[1]);
         } else {
             if (argc >= 2 && args[1].IsList()) {
                 for (auto& item: args[1].Items()) {
-                    binds.push_back(ToQVariant(item));
+                    binds.push_back(paramFromLua(item));
                 }
+            } else if (argc >= 2 && args[1].GetType() != Value::Type::Nil) {
+                Raise("Exec(statement[, params][, callback]): params must be a table, got {}",
+                      args[1].TypeName());
             }
             if (argc >= 3 && args[2].IsFunction()) {
                 cb = LuaFunction(args[2]);
             }
         }
-        SharedPromise<QVariant> promise;
-        Future<QVariant> future = promise.GetFuture();
-        QMetaObject::invokeMethod(other_thread_context, [this, MV(promise), MV(raw), MV(binds)]() mutable {
-            doExec(promise, raw, binds);
+        auto rows = sqlite ? sqlite->Exec(std::move(raw), std::move(binds))
+                           : pg->Exec(std::move(raw), std::move(binds));
+        auto future = rows.ThenSync([L = L](Rows res) {
+            return rowsToLua(L, res);
         });
-        if (args.size() == 1 || (args.size() == 2 && !cb)) {
-            //async signature
+        if (argc == 1 || (argc == 2 && !cb)) {
             return MakeLuaPromise(this, future);
-        } else {
-            ResolveLuaCallback(this, future, cb);
-            return {};
         }
+        ResolveLuaCallback(this, future, cb);
+        return {};
     }
 
     void OnMsg(Value const&) override {
@@ -162,7 +194,6 @@ public:
 
 }
 
-
 void radapter::builtin::workers::sql(radapter::Instance* inst) {
     using namespace radapter::sql;
     inst->RegisterWorker<SqlWorker>("Sql", {
@@ -170,5 +201,3 @@ void radapter::builtin::workers::sql(radapter::Instance* inst) {
     });
     inst->RegisterSchema<SqlConfig>("Sql");
 }
-
-#include "sql.moc"
