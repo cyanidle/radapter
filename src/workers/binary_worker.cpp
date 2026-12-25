@@ -1,66 +1,70 @@
 #include "./binary_worker.hpp"
+#include "radapter/json.hpp"
 #include <json_view/parse.hpp>
 #include <json_view/dump.hpp>
 #include "slipa.hpp"
+#include <algorithm>
 
 using namespace jv;
 
 using namespace radapter;
 
-using ProtoParser = QVariant(*)(Arena& alloc, string_view frame);
-using FramesParser = QVariantList(*)(Worker* w, QByteArray& buffer, ProtoParser parser);
+using ProtoParser = Value(*)(lua_State*, Arena& alloc, string_view frame);
+using FramesParser = vector<Value>(*)(Worker* w, vector<uint8_t>& buffer, ProtoParser parser);
 
-using ProtoDumper = QByteArray(*)(QVariant const& msg);
-using FramesDumper = QByteArray(*)(QVariant const& msg, ProtoDumper intoProto, BinaryConfig const& config);
+using ProtoDumper = Bytes(*)(Value const& msg);
+using FramesDumper = Bytes(*)(Value const& msg, ProtoDumper intoProto, BinaryConfig const& config);
 
-static QVariantList parseSlipFrames(Worker* w, QByteArray& buffer, ProtoParser fromProto) {
-	QVariantList result;
-	DefaultArena alloc;
-	ArenaString recv(alloc);
+static vector<Value> parseSlipFrames(Worker* w, vector<uint8_t>& buffer, ProtoParser fromProto) {
+	vector<Value> result;
+	auto* L = w->LuaState();
+	std::vector<uint8_t> recv;
 	while (true) {
-		auto end = buffer.indexOf(slipa::END);
-        if (end < 0) return result;
+		auto end = std::find(buffer.begin(), buffer.end(), uint8_t(slipa::END));
+		if (end == buffer.end()) return result;
+		auto at = size_t(end - buffer.begin());
 		try {
-            auto src = string_view(buffer.data(), unsigned(end));
+			auto src = string_view(reinterpret_cast<char const*>(buffer.data()), at);
 			auto err = slipa::Read(src, [&](string_view part) {
-				recv.Append(part);
+				recv.insert(recv.end(), part.begin(), part.end());
 			});
 			if (err != slipa::NoError) {
 				Raise("Error unpacking SLIP frame: {}",
 					err == slipa::UnterminatedEscape ? "Unterminated ESC" : "Invalid ESC");
 			}
-			result.append(fromProto(alloc, recv));
+			DefaultArena alloc;
+			auto frame = string_view(reinterpret_cast<char const*>(recv.data()), recv.size());
+			result.push_back(fromProto(L, alloc, frame));
 		}
 		catch (std::exception& e) {
 			w->Error("Error receiving msgpack: {}", e.what());
 		}
 		recv.clear();
-		buffer = buffer.mid(end + 1);
+		buffer.erase(buffer.begin(), buffer.begin() + long(at) + 1);
 	}
 	return result;
 }
 
-static QVariant parseMsgpackProto(Arena& alloc, string_view frame) {
+static Value parseMsgpackProto(lua_State* L, Arena& alloc, string_view frame) {
 	auto res = jv::ParseMsgPackInPlace(frame, alloc);
 	if (res.consumed != frame.size()) {
 		Raise("Not whole msgpack consumed");
 	}
-	return res.result.Get<QVariant>();
+	return FromJson(L, res.result);
 }
 
-// Text payloads: one frame is one UTF-8 line, delivered to Lua as a string.
-static QVariant parseTextProto(Arena&, string_view frame) {
-	return QString::fromUtf8(frame.data(), int(frame.size()));
+static Value parseTextProto(lua_State* L, Arena&, string_view frame) {
+	return Value::From(L, frame);
 }
 
-static constexpr int MAX_LINE_BYTES = 4096;
+static constexpr size_t MAX_LINE_BYTES = 4096;
 
-static QVariantList parseLineFrames(Worker* w, QByteArray& buffer, ProtoParser fromProto) {
-	QVariantList result;
-	DefaultArena alloc;
+static vector<Value> parseLineFrames(Worker* w, vector<uint8_t>& buffer, ProtoParser fromProto) {
+	vector<Value> result;
+	auto* L = w->LuaState();
 	while (true) {
-		auto end = buffer.indexOf('\n');
-		if (end < 0) {
+		auto end = std::find(buffer.begin(), buffer.end(), uint8_t('\n'));
+		if (end == buffer.end()) {
 			if (buffer.size() > MAX_LINE_BYTES) {
 				// No terminator in sight: the sender is misconfigured or the
 				// stream is out of sync, and a growing buffer cannot recover.
@@ -69,32 +73,34 @@ static QVariantList parseLineFrames(Worker* w, QByteArray& buffer, ProtoParser f
 			}
 			return result;
 		}
-		auto line = buffer.left(int(end));
-		buffer = buffer.mid(int(end) + 1);
-		if (line.endsWith('\r')) {
-			line.chop(1);
+		auto at = size_t(end - buffer.begin());
+		auto len = at;
+		if (len > 0 && buffer[len - 1] == '\r') {
+			len--;
 		}
-		result.append(fromProto(alloc, string_view(line.constData(), size_t(line.size()))));
+		DefaultArena alloc;
+		auto line = string_view(reinterpret_cast<char const*>(buffer.data()), len);
+		result.push_back(fromProto(L, alloc, line));
+		buffer.erase(buffer.begin(), buffer.begin() + long(at) + 1);
 	}
 }
 
-static QByteArray dumpMsgpackProto(QVariant const& msg) {
-
+static Bytes dumpMsgpackProto(Value const& msg) {
 	jv::DefaultArena alloc;
-	auto json = jv::JsonView::From(msg, alloc);
-    membuff::StringOut<QByteArray> buff;
-    DumpMsgPackInto(buff, json);
-    return buff.Consume();
+	auto json = ToJson(msg, alloc);
+	membuff::StringOut<std::vector<uint8_t>> buff;
+	DumpMsgPackInto(buff, json);
+	return Bytes(buff.Consume());
 }
 
-static QByteArray dumpTextProto(QVariant const& msg) {
-	if (msg.metaType().id() != QMetaType::QString) {
-		Raise("protocol \"text\" sends strings only, got {}", msg.metaType().name());
+static Bytes dumpTextProto(Value const& msg) {
+	if (!msg.IsString()) {
+		Raise("protocol \"text\" sends strings only, got {}", msg.TypeName());
 	}
-	return msg.toString().toUtf8();
+	return Bytes(msg.get<string_view>());
 }
 
-static uint16_t CRC16_Modbus (const char *nData, size_t wLength)
+static uint16_t CRC16_Modbus (const uint8_t *nData, size_t wLength)
 {
     static const unsigned wCRCTable[] = {
         0X0000, 0XC0C1, 0XC181, 0X0140, 0XC301, 0X03C0, 0X0280, 0XC241,
@@ -144,33 +150,35 @@ static uint16_t CRC16_Modbus (const char *nData, size_t wLength)
 
 }
 
-static QByteArray dumpSlipFrames(QVariant const& msg, ProtoDumper intoProto, BinaryConfig const& config) {
-    QByteArray buffer;
-    auto wrapped = intoProto(msg);
+static Bytes dumpSlipFrames(Value const& msg, ProtoDumper intoProto, BinaryConfig const& config) {
+    auto wrapped = intoProto(msg).bytes;
     if (auto crc = config.crc) {
         switch (*crc) {
         case BinaryCrc::modbus: {
-            auto c = CRC16_Modbus(wrapped.constData(), unsigned(wrapped.size()));
-            wrapped.append(reinterpret_cast<const char*>(&c), sizeof(c));
+            auto c = CRC16_Modbus(wrapped.data(), wrapped.size());
+            wrapped.push_back(uint8_t(c & 0xff));
+            wrapped.push_back(uint8_t(c >> 8));
             break;
         }
         }
     }
-    slipa::Write({wrapped.data(), size_t(wrapped.size())}, [&](string_view part) {
-        buffer.append(part.data(), int(part.size()));
-	});
-	buffer += slipa::END;
-	return buffer;
+    std::vector<uint8_t> buffer;
+    auto src = string_view(reinterpret_cast<char const*>(wrapped.data()), wrapped.size());
+    slipa::Write(src, [&](string_view part) {
+        buffer.insert(buffer.end(), part.begin(), part.end());
+    });
+    buffer.push_back(uint8_t(slipa::END));
+    return Bytes(std::move(buffer));
 }
 
-static QByteArray dumpLineFrames(QVariant const& msg, ProtoDumper intoProto, BinaryConfig const&) {
-	auto wrapped = intoProto(msg);
-	if (wrapped.contains('\n')) {
-		// A line frame cannot carry a newline: the receiver would split it.
-		Raise("line framing cannot send a payload with a newline in it");
-	}
-	wrapped += '\n';
-	return wrapped;
+static Bytes dumpLineFrames(Value const& msg, ProtoDumper intoProto, BinaryConfig const&) {
+    auto wrapped = intoProto(msg).bytes;
+    if (std::find(wrapped.begin(), wrapped.end(), uint8_t('\n')) != wrapped.end()) {
+        // A line frame cannot carry a newline: the receiver would split it.
+        Raise("line framing cannot send a payload with a newline in it");
+    }
+    wrapped.push_back(uint8_t('\n'));
+    return Bytes(std::move(wrapped));
 }
 
 struct radapter::BinaryWorker::Impl {
@@ -220,16 +228,16 @@ radapter::BinaryWorker::~BinaryWorker()
 {
 }
 
-void radapter::BinaryWorker::ReceiveBinary(QByteArray& buffer)
+void radapter::BinaryWorker::ReceiveBinary(vector<uint8_t>& buffer)
 {
-	QVariantList msgs = d->framesParser(this, buffer, d->protoParser);
-	for (auto& m : std::as_const(msgs)) {
-		emit SendMsg(FromQVariant(_Inst->_L, m));
+	auto msgs = d->framesParser(this, buffer, d->protoParser);
+	for (auto& m : msgs) {
+		emit SendMsg(m);
 	}
 }
 
 void radapter::BinaryWorker::OnMsg(Value const& msg)
 {
-    auto frame = d->framesDumper(ToQVariant(msg), d->protoDumper, d->config);
-    SendBinary({frame.constData(), size_t(frame.size())});
+    auto frame = d->framesDumper(msg, d->protoDumper, d->config);
+    SendBinary(string_view(reinterpret_cast<char const*>(frame.data()), frame.size()));
 }

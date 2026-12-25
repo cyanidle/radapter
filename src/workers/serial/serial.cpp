@@ -74,7 +74,7 @@ class SerialWorker final : public BinaryWorker
 private:
 	SerialConfig config;
 	QSerialPort* port;
-	QByteArray buffer;
+	vector<uint8_t> buffer;
 public:
 	SerialWorker(SerialConfig conf, Instance* inst) :
 		BinaryWorker(EnsureName(conf, conf.port), inst, "serial")
@@ -90,7 +90,8 @@ public:
 			Raise("Could not open port {}: {}", config.port, port->errorString());
 		}
 		connect(port, &QSerialPort::readyRead, this, [this]{
-			buffer += port->readAll();
+			auto chunk = port->readAll();
+			buffer.insert(buffer.end(), chunk.begin(), chunk.end());
 			ReceiveBinary(buffer);
 		});
 	}

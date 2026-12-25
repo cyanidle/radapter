@@ -12,7 +12,7 @@ enum class BinaryCrc
 };
 
 RAD_DESCRIBE(BinaryCrc) {
-    MEMBER("msgpack", _::modbus);
+    MEMBER("modbus", _::modbus);
 }
 
 enum class BinaryProtocol
@@ -52,12 +52,11 @@ RAD_DESCRIBE(BinaryConfig) {
 
 class BinaryWorker : public Worker
 {
-	Q_OBJECT
 public:
 	BinaryWorker(BinaryConfig const& config, Instance* parent, const char* category);
 	~BinaryWorker() override;
 protected:
-	void ReceiveBinary(QByteArray& buffer);
+	void ReceiveBinary(vector<uint8_t>& buffer);
 	virtual void SendBinary(string_view buffer) = 0;
 	void OnMsg(Value const& msg) override;
 private:

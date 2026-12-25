@@ -1,59 +1,62 @@
 #include "radapter/radapter.hpp"
+#include "radapter/loop.hpp"
 #include "builtin.hpp"
 #include "../binary_worker.hpp"
-#include <QSocketNotifier>
-#include <QTimer>
 #include <cstdio>
 #include <cstring>
 #include <cerrno>
 
-#ifdef Q_OS_UNIX
-#include <unistd.h>
-#include <fcntl.h>
-#endif
-
-#ifdef Q_OS_WIN
+#ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <unistd.h>
+#include <fcntl.h>
 #endif
 
 namespace radapter {
 
 class StdioWorker final : public BinaryWorker
 {
-    Q_OBJECT
-    QByteArray buffer;
-#ifdef Q_OS_UNIX
-    QSocketNotifier* notifier;
+    vector<uint8_t> buffer;
+    Loop::Id watch = 0;
+
+    void stopWatch() {
+        if (!watch) {
+            return;
+        }
+#ifdef _WIN32
+        _Inst->GetLoop()->StopTimer(watch);
 #else
-    QTimer* timer = nullptr;
+        _Inst->GetLoop()->StopPoll(watch);
 #endif
+        watch = 0;
+    }
 
     void doRead() {
         char buf[4096];
-#ifdef Q_OS_UNIX
-        auto n = ::read(STDIN_FILENO, buf, sizeof(buf));
-#else
+#ifdef _WIN32
         auto n = fread(buf, 1, sizeof(buf), stdin);
+#else
+        auto n = ::read(STDIN_FILENO, buf, sizeof(buf));
 #endif
         if (n > 0) {
-            buffer.append(buf, int(n));
+            buffer.insert(buffer.end(), buf, buf + n);
             ReceiveBinary(buffer);
         } else if (n == 0) {
             // EOF: the writer (typically a parent process) closed our stdin. Announce it on
             // the event channel so a child can self-terminate when its parent goes away.
             Info("stdin closed");
-#ifdef Q_OS_UNIX
-            if (notifier) notifier->setEnabled(false);
-#else
-            if (timer) timer->stop();
-#endif
+            stopWatch();
             emit SendEventField("closed", Value::From(_Inst->_L, true));
-        } else if (n < 0) {
-            Warn("stdin read error: {}", strerror(errno));
-#ifdef Q_OS_UNIX
-            if (notifier) notifier->setEnabled(false);
+        } else {
+#ifndef _WIN32
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return;
+            }
 #endif
+            Warn("stdin read error: {}", strerror(errno));
+            stopWatch();
         }
     }
 
@@ -61,33 +64,34 @@ public:
     StdioWorker(BinaryConfig conf, Instance* inst) :
         BinaryWorker(EnsureName(conf, string_view("radapter.stdio")), inst, "stdio")
     {
-#ifdef Q_OS_WIN
+#ifdef _WIN32
         _setmode(_fileno(stdin), _O_BINARY);
         _setmode(_fileno(stdout), _O_BINARY);
-#endif
-
-#ifdef Q_OS_UNIX
-        fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
-        notifier = new QSocketNotifier(STDIN_FILENO, QSocketNotifier::Read, this);
-        connect(notifier, &QSocketNotifier::activated, this, [this](int) {
+        watch = _Inst->GetLoop()->StartTimer(50, [this] {
             doRead();
-        });
+        }, true);
 #else
-        timer = new QTimer(this);
-        timer->setInterval(50);
-        connect(timer, &QTimer::timeout, this, [this] {
+        fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK);
+        watch = _Inst->GetLoop()->StartPoll(STDIN_FILENO, Loop::Read, [this](int, int status, int) {
+            if (status < 0) {
+                stopWatch();
+                return;
+            }
             doRead();
         });
-        timer->start();
 #endif
     }
 
+    ~StdioWorker() override {
+        stopWatch();
+    }
+
     void SendBinary(string_view buff) override {
-#ifdef Q_OS_UNIX
-        auto written = ::write(STDOUT_FILENO, buff.data(), buff.size());
-#else
+#ifdef _WIN32
         auto written = fwrite(buff.data(), 1, buff.size(), stdout);
         fflush(stdout);
+#else
+        auto written = ::write(STDOUT_FILENO, buff.data(), buff.size());
 #endif
         if (size_t(written) < buff.size()) {
             Warn("stdout write error: {}", strerror(errno));
@@ -101,5 +105,3 @@ void builtin::workers::stdio(Instance* inst) {
 }
 
 }
-
-#include "stdio.moc"
