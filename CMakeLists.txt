@@ -236,6 +236,7 @@ target_link_libraries(radapter-sdk PRIVATE
     rpcxx-json
     radapter-luafs
     radapter-luasock
+    radapter::zlib
     Boost::coroutine2)
 
 if (CMAKE_BUILD_TYPE MATCHES "Debug")
