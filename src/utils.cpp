@@ -1,7 +1,14 @@
 #include "utils.hpp"
 #include "radapter/radapter.hpp"
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
 
 using namespace radapter;
+
+string radapter::detail::RandomUuid() {
+    static thread_local boost::uuids::random_generator gen;
+    return boost::uuids::to_string(gen());
+}
 
 static void flatten(
     FlatMap& out,

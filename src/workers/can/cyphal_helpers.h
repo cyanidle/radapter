@@ -1,29 +1,31 @@
-﻿#include <libcanard/canard.h>
-#include <QString>
-#include <qpair.h>
-#include <qstringview.h>
+﻿#pragma once
+#include <libcanard/canard.h>
 #include <string_view>
+#include <utility>
 
-class QVariant;
-class QByteArray;
+struct lua_State;
+
+namespace radapter {
+class Value;
+}
 
 namespace radapter::can {
     class CyphalWorker;
 
     struct CanardMessageDynamic
     {
-        QStringView name;
-        QStringView name_and_ver;
+        std::string_view name;
+        std::string_view name_and_ver;
         size_t extent;
 
-        using Deserialize = QVariant (*)(const uint8_t* buffer, size_t size);
-        using Serialize = void (*)(QVariant const& data, uint8_t* buffer, size_t& size);
+        using Deserialize = Value (*)(lua_State* L, const uint8_t* buffer, size_t size);
+        using Serialize = void (*)(Value const& data, uint8_t* buffer, size_t& size);
 
         Deserialize deserialize;
         Serialize serialize;
     };
-    const CanardMessageDynamic* lookup_canard_type(QStringView name);
-    QPair<const CanardMessageDynamic*, const CanardMessageDynamic*> lookup_service_types(QStringView name);
+    const CanardMessageDynamic* lookup_canard_type(std::string_view name);
+    std::pair<const CanardMessageDynamic*, const CanardMessageDynamic*> lookup_service_types(std::string_view name);
 }
 
 template<auto method, typename R, typename...Args>
@@ -39,4 +41,3 @@ static constexpr auto canardWrap(R(radapter::can::CyphalWorker::*)(Args...))
 }
 
 #define CANARD_WRAP(method) canardWrap<&CyphalWorker::method>(&CyphalWorker::method)
-

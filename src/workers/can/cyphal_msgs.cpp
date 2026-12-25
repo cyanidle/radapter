@@ -1,6 +1,4 @@
 ﻿//CYPHAL_HEADERS_BEGIN
-#include <quuid.h>
-#include <qset.h>
 #ifdef _WIN32
 #pragma warning( push )
 #pragma warning( disable : 4296 )
@@ -228,10 +226,15 @@
 
 #include "cyphal_helpers.h"
 
-#include <QVariant>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <map>
 #include "describe/describe.hpp"
 #include "radapter/config.hpp"
 #include "radapter/logs.hpp"
+#include "radapter/value.hpp"
 
 
 using namespace radapter;
@@ -252,13 +255,6 @@ struct TypeIsUnion
     using type = Enum;
 };
 
-static std::string_view qTypeName(QVariant const& v)
-{
-    auto n = v.metaType().name();
-    return n ? std::string_view(n) : std::string_view("<unknown>");
-}
-
-
 struct FieldIsBitArray {}; // Access via @ref nunavutSetBit(), @ref nunavutGetBit().
 struct FieldIsBitmask {}; // Access via @ref nunavutSetBit(), @ref nunavutGetBit().
 struct FieldIsUniqueID {};
@@ -271,80 +267,87 @@ struct FieldIsEnum : FieldIsEnumBase {
     using type = E;
 };
 
-template<typename T> void to_variant(T const& in, QVariant& out, TraceFrame const& frame);
-template<typename T> void from_variant(QVariant const&, T& out, const TraceFrame& frame);
+template<typename T> void to_value(lua_State* L, T const& in, Value& out, TraceFrame const& frame);
+template<typename T> void from_value(Value const&, T& out, const TraceFrame& frame);
+
+static bool boolValue(Value const& v)
+{
+    if (v.IsBool()) return v.get<bool>();
+    if (v.IsNumber()) return v.get<double>() != 0;
+    if (v.IsNil()) return false;
+    radapter::Raise("Expected a bool, got: {}", v.TypeName());
+}
 
 template<typename T, typename Member>
-void field_to_variant(T const& in, Member info, QVariant& out, [[maybe_unused]] TraceFrame const& frame)
+void field_to_value(lua_State* L, T const& in, Member info, Value& out, [[maybe_unused]] TraceFrame const& frame)
 {
     auto& field = info.get(in);
     if constexpr (describe::has_v<FieldIsBitArray, Member>) {
         size_t count = field.count;
         auto packed = field.bitpacked;
-        QVariantList res;
-        res.reserve(int(count));
-        for(size_t i = 0; i < count; ++i) {
+        auto res = Value::List(L);
+        for (size_t i = 0; i < count; ++i) {
             bool bit = nunavutGetBit(packed, sizeof(packed), i);
-            res.push_back(bool(bit));
+            res.Append(Value::From(L, bool(bit)));
         }
-        out = std::move(res);
+        out = res;
     } else if constexpr (describe::has_v<FieldIsUniqueID, Member>) {
-        std::string res;
+        string res;
         for (auto byte: field) {
-            res += fmt::format("{:x}", byte);
+            res += fmt::format("{:02x}", unsigned(byte));
         }
-        out = QString::fromLatin1(res.c_str(), int(res.size()));
+        out = Value::From(L, string_view(res));
     } else if constexpr (describe::has_v<FieldIsBitmask, Member>) {
-        QVariantList res;
+        auto res = Value::List(L);
         for (size_t i = 0; i < sizeof(field) * 8; ++i) {
             if (nunavutGetBit(field, sizeof(field), i)) {
-                res.append(unsigned(i));
+                res.Append(Value::From(L, unsigned(i)));
             }
         }
-        out = std::move(res);
+        out = res;
     } else if constexpr (describe::has_v<FieldIsDynString, Member>) {
         size_t count = field.count;
         auto* chars = reinterpret_cast<const char*>(field.elements);
-        out = QString::fromUtf8(chars, int(count));
+        out = Value::From(L, string_view(chars, count));
     } else if constexpr (describe::has_v<FieldIsDynArray, Member>) {
         size_t count = field.count;
         auto& elems = field.elements;
-        QVariantList res;
-        res.reserve(int(count));
+        auto res = Value::List(L);
         for (size_t i = 0; i < count; ++i) {
-            QVariant item;
-            to_variant(elems[i], item, TraceFrame(uint32_t(i), frame));
-            res.push_back(item);
+            Value item;
+            to_value(L, elems[i], item, TraceFrame(uint32_t(i), frame));
+            res.Append(item);
         }
-        out = std::move(res);
+        out = res;
     } else if constexpr (describe::has_v<FieldIsEnumBase, Member>) {
         using E = typename describe::extract_t<FieldIsEnumBase, Member>::type;
         std::string_view name;
         if (!describe::enum_to_name(E(field), name)) {
             radapter::Raise("Invalid value for enum({}) -> 0x{:x}", describe::Get<E>::name, field, frame);
         }
-        out = QString::fromLatin1(name.data(), int(name.size()));
+        out = Value::From(L, name);
     } else if constexpr (std::rank_v<typename Member::type>) {
         size_t count = std::size(field);
-        QVariantList res;
-        res.reserve(int(count));
+        auto res = Value::List(L);
         for (size_t i = 0; i < count; ++i) {
-            QVariant item;
-            to_variant(field[i], item, TraceFrame(uint32_t(i), frame));
-            res.push_back(item);
+            Value item;
+            to_value(L, field[i], item, TraceFrame(uint32_t(i), frame));
+            res.Append(item);
         }
-        out = std::move(res);
+        out = res;
     } else {
-        to_variant(field, out, frame);
+        to_value(L, field, out, frame);
     }
 }
 
 template<typename T>
-void to_variant(T const& in, QVariant& out, [[maybe_unused]] TraceFrame const& frame)
+void to_value(lua_State* L, T const& in, Value& out, [[maybe_unused]] TraceFrame const& frame)
 {
     if constexpr (!describe::is_described_v<T>)
     {
-        out = QVariant::fromValue(in);
+        static_assert(std::is_arithmetic_v<T> || std::is_same_v<T, string> || std::is_same_v<T, string_view>,
+            "cyphal: unsupported leaf type");
+        out = Value::From(L, in);
     }
     else if constexpr (describe::has_v<TypeIsUnionBase, T>)
     {
@@ -352,87 +355,105 @@ void to_variant(T const& in, QVariant& out, [[maybe_unused]] TraceFrame const& f
         UnionEnum tag = UnionEnum(in._tag_);
         int index = 0;
         bool ok = false;
-        QVariantMap result;
+        auto result = Value::Map(L);
         describe::Get<T>::for_each([&](auto info){
             if (UnionEnum(index++) == tag)
             {
                 ok = true;
-                field_to_variant(in, info, result[QString::fromLatin1(info.name.data(), int(info.name.size()))], TraceFrame(info.name, frame));
+                Value item;
+                field_to_value(L, in, info, item, TraceFrame(info.name, frame));
+                result.Set(info.name, item);
             }
         });
         if (!ok) {
             radapter::Raise("{}: Invalid (or incorrectly described) _tag_ field in {} -> 0x{:x}", describe::Get<T>::name, frame, fmt::underlying(tag));
         }
-        out = std::move(result);
+        out = result;
     }
     else
     {
-        QVariantMap result;
+        auto result = Value::Map(L);
         describe::Get<T>::for_each([&](auto info){
-            field_to_variant(in, info, result[QString::fromLatin1(info.name.data(), int(info.name.size()))], TraceFrame(info.name, frame));
+            Value item;
+            field_to_value(L, in, info, item, TraceFrame(info.name, frame));
+            result.Set(info.name, item);
         });
         out = result;
     }
 }
 
 
-static bool isListValue(QVariant const& v)
+static bool isListValue(Value const& v)
 {
-    auto t = v.metaType().id();
-    if (t == QMetaType::QVariantList || t == QMetaType::QStringList) {
+    if (v.IsList()) {
         return true;
     }
-    return t == QMetaType::QVariantMap && v.toMap().isEmpty();
+    return v.IsEmptyTable();
 }
 
-static QVariantList toListValue(QVariant const& v)
+static vector<Value> toListValue(Value const& v)
 {
-    auto t = v.metaType().id();
-    if (t == QMetaType::QVariantList || t == QMetaType::QStringList) {
-        return v.toList();
+    if (v.IsList()) {
+        return v.Items();
     }
     return {};
 }
 
+static void parseUniqueId(Value const& val, uint8_t* dst, std::string_view typeName, TraceFrame const& frame)
+{
+    if (!val.IsString()) {
+        Raise("{}: {}: Expected a uuid, got: {}", typeName, frame, val.TypeName());
+    }
+    auto s = val.get<string_view>();
+    string hex;
+    hex.reserve(32);
+    for (char c: s) {
+        if (c != '-') {
+            hex.push_back(c);
+        }
+    }
+    auto digit = [&](char c) -> unsigned {
+        if (c >= '0' && c <= '9') return unsigned(c - '0');
+        if (c >= 'a' && c <= 'f') return unsigned(c - 'a' + 10);
+        if (c >= 'A' && c <= 'F') return unsigned(c - 'A' + 10);
+        Raise("{}: {}: Expected a uuid, got: '{}'", typeName, frame, s);
+    };
+    if (hex.size() != 32) {
+        Raise("{}: {}: Expected a uuid, got: '{}'", typeName, frame, s);
+    }
+    for (size_t i = 0; i < 16; ++i) {
+        dst[i] = uint8_t((digit(hex[i * 2]) << 4) | digit(hex[i * 2 + 1]));
+    }
+}
+
 template<typename T, typename Member>
-void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unused]] TraceFrame const& frame)
+void field_from_value(Value const& in, Member info, T& out, [[maybe_unused]] TraceFrame const& frame)
 {
     auto& field = info.get(out);
-    auto it = in.find(QString::fromLatin1(info.name.data(), int(info.name.size())));
-    if (it == in.end())
+    if (!in.Has(info.name)) {
         Raise("{}: {}: not found", describe::Get<T>::name, frame);
-    const QVariant& val = it.value();
+    }
+    Value const val = in.Get(info.name);
     if constexpr (describe::has_v<FieldIsBitArray, Member>) {
         size_t max_sz = std::size(field.bitpacked);
         if (!isListValue(val)) {
-            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, qTypeName(val));
+            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, val.TypeName());
         }
         const auto list = toListValue(val);
         if (size_t(list.size()) > max_sz)
             Raise("{}: {}: List exceeds max size of {}, got: {}", describe::Get<T>::name, frame, max_sz, list.size());
         uint32_t idx = 0;
-        for(auto& v: list) {
+        for (auto& v: list) {
             auto i = idx++;
-            if (v.toBool()) {
-                nunavutSetBit(field.bitpacked, sizeof(field.bitpacked), i, true);
-            } else {
-                nunavutSetBit(field.bitpacked, sizeof(field.bitpacked), i, false);
-            }
+            nunavutSetBit(field.bitpacked, sizeof(field.bitpacked), i, boolValue(v));
         }
         field.count = size_t(list.size());
     } else if constexpr (describe::has_v<FieldIsUniqueID, Member>) {
-        if (!val.canConvert<QUuid>()) {
-            Raise("{}: {}: Expected a uuid, got: {}", describe::Get<T>::name, frame, qTypeName(val));
-        }
         ::memset(field, 0, sizeof(field));
-        const QByteArray bytes = val.value<QUuid>().toRfc4122();
-        auto* out = field;
-        for (char b: bytes) {
-            *out++ = uint8_t(b);
-        }
+        parseUniqueId(val, field, describe::Get<T>::name, frame);
     } else if constexpr (describe::has_v<FieldIsBitmask, Member>) {
         if (!isListValue(val)) {
-            Raise("{}: {}: Expected a list of bits, got: {}", describe::Get<T>::name, frame, qTypeName(val));
+            Raise("{}: {}: Expected a list of bits, got: {}", describe::Get<T>::name, frame, val.TypeName());
         }
         const auto list = toListValue(val);
         size_t max_bit = sizeof(field) * 8;
@@ -440,50 +461,57 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
         ::memset(field, 0, sizeof(field));
         for (auto& v: list) {
             auto i = idx++;
-            bool ok;
-            auto u = v.toUInt(&ok);
-            if (!ok || u > max_bit)
-                Raise("{}: {}: could not cast item#{} (type: {}) to bit index (max index: {})", describe::Get<T>::name, frame, i, qTypeName(v), max_bit);
-            nunavutSetBit(field, sizeof(field), u, true);
+            bool ok = v.IsNumber();
+            uint64_t u = 0;
+            if (ok) {
+                double d = v.get<double>();
+                if (d < 0 || d != std::floor(d)) {
+                    ok = false;
+                } else {
+                    u = uint64_t(d);
+                }
+            }
+            if (!ok || u >= max_bit)
+                Raise("{}: {}: could not cast item#{} (type: {}) to bit index (max index: {})", describe::Get<T>::name, frame, i, v.TypeName(), max_bit);
+            nunavutSetBit(field, sizeof(field), unsigned(u), true);
         }
     } else if constexpr (describe::has_v<FieldIsDynString, Member>) {
         auto max_sz = std::size(field.elements) - 1;
-        if (val.metaType().id() != QMetaType::QString) {
-            Raise("{}: {}: Expected a string, got: {}", describe::Get<T>::name, frame, qTypeName(val));
+        if (!val.IsString()) {
+            Raise("{}: {}: Expected a string, got: {}", describe::Get<T>::name, frame, val.TypeName());
         }
-        const auto str = val.toString().toStdString();
+        auto str = val.get<string_view>();
         if (size_t(str.size()) > max_sz)
             Raise("{}: {}: List exceeds max size of {}, got: {}", describe::Get<T>::name, frame, max_sz, str.size());
-
-        ::memcpy(field.elements, str.c_str(), str.size() + 1);
+        ::memcpy(field.elements, str.data(), str.size());
+        field.elements[str.size()] = 0;
         field.count = str.size();
     } else if constexpr (describe::has_v<FieldIsDynArray, Member>) {
         auto max_sz = std::size(field.elements);
         if (!isListValue(val)) {
-            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, qTypeName(val));
+            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, val.TypeName());
         }
         const auto list = toListValue(val);
         if (size_t(list.size()) > max_sz)
             Raise("{}: {}: List exceeds max size of {}, got: {}", describe::Get<T>::name, frame, max_sz, list.size());
         uint32_t idx = 0;
-        for(auto& v: list) {
+        for (auto& v: list) {
             auto i = idx++;
-            from_variant(v, field.elements[i], TraceFrame(i, frame));
+            from_value(v, field.elements[i], TraceFrame(i, frame));
         }
         field.count = size_t(list.size());
     } else if constexpr (describe::has_v<FieldIsEnumBase, Member>) {
         using E = typename describe::extract_t<FieldIsEnumBase, Member>::type;
-        const auto str = val.toString();
-        if (str.isEmpty())
-            Raise("{}: {}: expected string, got: {}", describe::Get<T>::name, frame, qTypeName(val));
-        const auto l1 = str.toLatin1();
+        if (!val.IsString())
+            Raise("{}: {}: expected string, got: {}", describe::Get<T>::name, frame, val.TypeName());
+        auto str = val.get<string_view>();
         E res;
-        if (!describe::name_to_enum({l1.constData(), size_t(l1.size())}, res))
+        if (!describe::name_to_enum(str, res))
             Raise("{}: {}: invalid enum value: {}. Valid: [{}]", describe::Get<T>::name, frame, str, fmt::join(describe::enum_names<E>(), ", "));
         field = res;
     } else if constexpr (std::rank_v<typename Member::type>) {
         if (!isListValue(val)) {
-            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, qTypeName(val));
+            Raise("{}: {}: Expected a list, got: {}", describe::Get<T>::name, frame, val.TypeName());
         }
         const auto list = toListValue(val);
         if (size_t(list.size()) != std::size(field))
@@ -491,34 +519,41 @@ void field_from_variant(const QVariantMap& in, Member info, T& out, [[maybe_unus
         uint32_t idx = 0;
         for (auto& v: list) {
             auto i = idx++;
-            from_variant(v, field[i], TraceFrame(i, frame));
+            from_value(v, field[i], TraceFrame(i, frame));
         }
     } else {
-        from_variant(val, field, frame);
+        from_value(val, field, frame);
     }
 }
 
 template<typename T>
-void from_variant(QVariant const& in, T& out, [[maybe_unused]] const TraceFrame& frame)
+void from_value(Value const& in, T& out, [[maybe_unused]] const TraceFrame& frame)
 {
     if constexpr (!describe::is_described_v<T>)
     {
-        out = in.value<T>();
+        if constexpr (std::is_same_v<T, bool>) {
+            out = boolValue(in);
+        } else if constexpr (std::is_arithmetic_v<T>) {
+            out = in.get<T>();
+        } else if constexpr (std::is_same_v<T, string>) {
+            out = in.get<string>();
+        } else {
+            static_assert(!sizeof(T), "cyphal: unsupported leaf type");
+        }
     }
     else if constexpr (describe::has_v<TypeIsUnionBase, T>)
     {
         using UnionEnum = typename describe::extract_t<TypeIsUnionBase, T>::type;
-        if (in.metaType().id() != QMetaType::QVariantMap) {
+        if (!in.IsMap()) {
             Raise("{}: type {}: map expected", describe::Get<T>::name, frame);
         }
-        auto* map = reinterpret_cast<const QVariantMap*>(in.constData());
-        if (map->size() != 1)
-            Raise("{}: type {}: expected union (map with single item). Map has {} elems", describe::Get<T>::name, frame, map->size());
-        auto tag = map->constBegin().key();
-        auto tag_str = tag.toLatin1();
+        auto fields = in.Fields();
+        if (fields.size() != 1)
+            Raise("{}: type {}: expected union (map with single item). Map has {} elems", describe::Get<T>::name, frame, fields.size());
+        auto const& tag = fields[0].first;
         UnionEnum etag;
-        if (!describe::name_to_enum({tag_str.data(), size_t(tag_str.size())}, etag))
-            Raise("{}: type {}: tag is invalid value: {}. Valid: [{}]", describe::Get<T>::name, frame, tag, fmt::join(describe::enum_names<T>(), ", "));
+        if (!describe::name_to_enum(tag, etag))
+            Raise("{}: type {}: tag is invalid value: {}. Valid: [{}]", describe::Get<T>::name, frame, tag, fmt::join(describe::enum_names<UnionEnum>(), ", "));
         int idx = 0;
         bool ok = false;
         out._tag_ = etag;
@@ -526,7 +561,7 @@ void from_variant(QVariant const& in, T& out, [[maybe_unused]] const TraceFrame&
             if (idx++ == etag)
             {
                 ok = true;
-                field_from_variant(*map, info, out, TraceFrame(info.name, frame));
+                field_from_value(in, info, out, TraceFrame(info.name, frame));
             }
         });
         if (!ok)
@@ -534,12 +569,11 @@ void from_variant(QVariant const& in, T& out, [[maybe_unused]] const TraceFrame&
     }
     else
     {
-        if (in.metaType().id() != QMetaType::QVariantMap) {
+        if (!in.IsMap()) {
             Raise("{}: type {}: map expected", describe::Get<T>::name, frame);
         }
-        auto* map = reinterpret_cast<const QVariantMap*>(in.constData());
         describe::Get<T>::for_each([&](auto info){
-            field_from_variant(*map, info, out, TraceFrame(info.name, frame));
+            field_from_value(in, info, out, TraceFrame(info.name, frame));
         });
     }
 }
@@ -572,24 +606,24 @@ static std::string_view translate(NunavutStatus status)
 }
 
 template<typename Dummy, typename T, SerializeImpl<T> impl>
-static void do_serialize(QVariant const& data, uint8_t* buffer, size_t& size)
+static void do_serialize(Value const& data, uint8_t* buffer, size_t& size)
 {
     T value;
-    from_variant(data, value, {});
+    from_value(data, value, {});
     int8_t err;
     if ((err = impl(&value, buffer, &size)))
         radapter::Raise("Cyphal: error serializing type: {} -> {}", describe::Get<T>::name, translate(NunavutStatus(err)));
 }
 
 template<typename Dummy, typename T, DeserializeImpl<T> impl>
-static QVariant do_deserialize(const uint8_t* buffer, size_t size)
+static Value do_deserialize(lua_State* L, const uint8_t* buffer, size_t size)
 {
     T value;
-    QVariant res;
     int8_t err;
     if ((err = impl(&value, buffer, &size)))
         radapter::Raise("Cyphal: error deserializing type: {} -> {}", describe::Get<T>::name, translate(NunavutStatus(err)));
-    to_variant(value, res, {});
+    Value res;
+    to_value(L, value, res, {});
     return res;
 }
 
@@ -607,8 +641,8 @@ constexpr int types_begin = __COUNTER__;
     } \
     template<typename Dummy> \
     constexpr radapter::can::CanardMessageDynamic Dyn_##name##_##ver = { \
-        u"" name##_##ver##_FULL_NAME_, \
-        u"" name##_##ver##_FULL_NAME_AND_VERSION_, \
+        string_view(name##_##ver##_FULL_NAME_), \
+        string_view(name##_##ver##_FULL_NAME_AND_VERSION_), \
         name##_##ver##_EXTENT_BYTES_, \
         static_cast<CanardMessageDynamic::Deserialize>(do_deserialize<Dummy, name##_##ver, name##_##ver##_deserialize_>), \
         static_cast<CanardMessageDynamic::Serialize>(do_serialize<Dummy, name##_##ver, name##_##ver##_serialize_>), \
@@ -997,30 +1031,38 @@ constexpr auto all_types = get_all_types();
 
 struct CyphalGlobal
 {
-    QMap<QStringView, const CanardMessageDynamic*> by_name;
-    QMap<QStringView, const CanardMessageDynamic*> by_name_and_ver;
-    QMap<QStringView, QPair<const CanardMessageDynamic*, const CanardMessageDynamic*>> srv_by_name;
-    QMap<QStringView, QPair<const CanardMessageDynamic*, const CanardMessageDynamic*>> srv_by_name_and_ver;
-    QSet<QString> strStorage;
+    std::map<std::string, const CanardMessageDynamic*> by_name;
+    std::map<std::string, const CanardMessageDynamic*> by_name_and_ver;
+    std::map<std::string, std::pair<const CanardMessageDynamic*, const CanardMessageDynamic*>> srv_by_name;
+    std::map<std::string, std::pair<const CanardMessageDynamic*, const CanardMessageDynamic*>> srv_by_name_and_ver;
+
+    static bool hasSuffix(std::string_view s, std::string_view suffix) {
+        return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+    }
+
+    static std::string replaceOnce(std::string_view s, std::string_view what, std::string_view with) {
+        auto pos = s.find(what);
+        std::string out(s);
+        if (pos != std::string_view::npos) {
+            out.replace(pos, what.size(), with);
+        }
+        return out;
+    }
 
     CyphalGlobal() {
         for (auto* dyn: all_types) {
-            constexpr QStringView req = u".Request";
-            constexpr QStringView resp = u".Response";
-            if (dyn->name.endsWith(req)) {
-                auto srvname = dyn->name.chopped(req.size());
-                QStringView withVer = *strStorage.insert(dyn->name_and_ver.toString().replace(req.toString(), ""));
-                srv_by_name[srvname].first = dyn;
-                srv_by_name_and_ver[withVer].first = dyn;
+            constexpr std::string_view req = ".Request";
+            constexpr std::string_view resp = ".Response";
+            if (hasSuffix(dyn->name, req)) {
+                srv_by_name[std::string(dyn->name.substr(0, dyn->name.size() - req.size()))].first = dyn;
+                srv_by_name_and_ver[replaceOnce(dyn->name_and_ver, req, "")].first = dyn;
             }
-            if (dyn->name.endsWith(resp)) {
-                auto srvname = dyn->name.chopped(resp.size());
-                QStringView withVer = *strStorage.insert(dyn->name_and_ver.toString().replace(resp.toString(), ""));
-                srv_by_name[srvname].second = dyn;
-                srv_by_name_and_ver[withVer].second = dyn;
+            if (hasSuffix(dyn->name, resp)) {
+                srv_by_name[std::string(dyn->name.substr(0, dyn->name.size() - resp.size()))].second = dyn;
+                srv_by_name_and_ver[replaceOnce(dyn->name_and_ver, resp, "")].second = dyn;
             }
-            by_name[dyn->name] = dyn;
-            by_name_and_ver[dyn->name_and_ver] = dyn;
+            by_name[std::string(dyn->name)] = dyn;
+            by_name_and_ver[std::string(dyn->name_and_ver)] = dyn;
         }
     }
 
@@ -1030,23 +1072,34 @@ struct CyphalGlobal
     }
 };
 
-const CanardMessageDynamic* lookup_canard_type(QStringView name)
+const CanardMessageDynamic* lookup_canard_type(std::string_view name)
 {
     auto& state = CyphalGlobal::get();
-    const CanardMessageDynamic* res = nullptr;
-    (void)((res = state.by_name.value(name)) || (res = state.by_name_and_ver.value(name)));
-    return res;
+    auto key = std::string(name);
+    if (auto it = state.by_name.find(key); it != state.by_name.end()) {
+        return it->second;
+    }
+    if (auto it = state.by_name_and_ver.find(key); it != state.by_name_and_ver.end()) {
+        return it->second;
+    }
+    return nullptr;
 }
 
-QPair<const CanardMessageDynamic*, const CanardMessageDynamic*> lookup_service_types(QStringView name)
+std::pair<const CanardMessageDynamic*, const CanardMessageDynamic*> lookup_service_types(std::string_view name)
 {
     auto& state = CyphalGlobal::get();
-    QPair<const CanardMessageDynamic*, const CanardMessageDynamic*> res;
-    (void)((res = state.srv_by_name.value(name)).first || (res = state.srv_by_name_and_ver.value(name)).first);
-    if (res.first) {
-        assert(res.second);
+    auto key = std::string(name);
+    std::pair<const CanardMessageDynamic*, const CanardMessageDynamic*> const* found = nullptr;
+    if (auto it = state.srv_by_name.find(key); it != state.srv_by_name.end() && it->second.first) {
+        found = &it->second;
+    } else if (auto it = state.srv_by_name_and_ver.find(key); it != state.srv_by_name_and_ver.end() && it->second.first) {
+        found = &it->second;
     }
-    return res;
+    if (!found) {
+        return {nullptr, nullptr};
+    }
+    assert(found->second);
+    return *found;
 }
 
 }

@@ -1,9 +1,10 @@
 ﻿#include "can_backend.hpp"
 #include "cyphal_helpers.h"
-#include <QTimer>
-#include <QDateTime>
-#include <unordered_set>
+#include <chrono>
+#include <cstdlib>
 #include "json_view/alloc.hpp"
+#include "radapter/loop.hpp"
+#include "utils.hpp"
 
 #include "radapter_info.hpp"
 
@@ -67,7 +68,7 @@ struct CyphalNodeInfo
     WithDefault<CyphalNodeInfoVersion> hardware_version = CyphalNodeInfoVersion{VerMajor, VerMinor};
     WithDefault<CyphalNodeInfoVersion> software_version = CyphalNodeInfoVersion{1, 0};
     WithDefault<uint64_t> software_vcs_revision_id = BuildId ? std::strtoull(BuildId, nullptr, 16) : 0;
-    WithDefault<QUuid> unique_id = QUuid::createUuid();
+    WithDefault<string> unique_id = detail::RandomUuid();
     WithDefault<string> name = "org.radapter";
     WithDefault<std::vector<uint64_t>> software_image_crc;
     WithDefault<string> certificate_of_authenticity;
@@ -136,7 +137,9 @@ private:
     CanardInstance canard;
     CanardTxQueue tx;
     QPointer<ICanWorker> can;
-    QTime start;
+    std::chrono::steady_clock::time_point start;
+    Loop::Id heartbeatTimer = 0;
+    Loop::Id checkerTimer = 0;
     bool is_fd = false;
     bool in_process_tx = false;
     std::unordered_map<CanardPortID, CanardTransferID> pub_tids;
@@ -151,11 +154,11 @@ private:
         string type_name;
         const CanardMessageDynamic* req_dyn;
         const CanardMessageDynamic* resp_dyn;
-        MoveFunc<auto(QVariant) -> Future<QVariant>> handler;
+        LuaFunction handler;
     };
 
     struct RequestState {
-        fut::Promise<QVariant> promise;
+        fut::Promise<Value> promise;
         std::chrono::milliseconds timeout;
     };
 
@@ -176,7 +179,7 @@ private:
         CanardPortID port;
     };
     std::unordered_map<string, PubMeta> pubs;
-    QVariant node_info_resp;
+    Value node_info_resp;
 public:
     CyphalWorker(CyphalConfig conf, radapter::Instance* inst) :
         radapter::Worker(inst, EnsureName(conf, fmt::format("cyphal:{}", conf.node_id)), "cyphal")
@@ -190,13 +193,10 @@ public:
         canard.node_id = config.node_id;
         is_fd = can->CanFd();
         tx = canardTxInit(config.tx_cap, is_fd ? CANARD_MTU_CAN_FD : CANARD_MTU_CAN_CLASSIC);
-        QTimer* hb = new QTimer(this);
-        hb->callOnTimeout(this, &CyphalWorker::heartbeat);
-        hb->start(config.heartbeat_period);
-        start = QDateTime::currentDateTime().time();
+        auto* loop = _Inst->GetLoop();
         connect(can, &ICanWorker::gotFrame, this, &CyphalWorker::on_frame);
         for (auto& [name, topic]: config.publish.value) {
-            const CanardMessageDynamic* dyn = lookup_canard_type(QString::fromStdString(topic.type));
+            const CanardMessageDynamic* dyn = lookup_canard_type(topic.type);
             if (!dyn) {
                 Raise("Pub {}: Canard type '{}' not recognized", name, topic.type);
             }
@@ -213,7 +213,7 @@ public:
             filterList.push_back(filter);
         };
         for (auto& [name, topic]: config.subscribe.value) {
-            const CanardMessageDynamic* dyn = lookup_canard_type(QString::fromStdString(topic.type));
+            const CanardMessageDynamic* dyn = lookup_canard_type(topic.type);
             if (!dyn) {
                 Raise("Sub {}: Canard type '{}' not recognized", name, topic.type);
             }
@@ -233,7 +233,7 @@ public:
             AdvertiseFields(fields);
         }
         for (auto& service: config.services.value) {
-            auto [req, resp] = lookup_service_types(QString::fromStdString(service.type));
+            auto [req, resp] = lookup_service_types(service.type);
             if (!req || !resp) {
                 Raise("Service: Canard service type '{}' not recognized", service.type);
             }
@@ -241,24 +241,27 @@ public:
             srv->type_name = service.type;
             srv->req_dyn = req;
             srv->resp_dyn = resp;
-            srv->handler = [func = service.handler](QVariant msg) {
-                return func.Call({FromQVariant(func._L, msg)})
-                    .ThenSync([](Value v) { return ToQVariant(v); });
-            };
+            srv->handler = service.handler;
             CanardPortID port_id = service.port;
             if (!canardRxSubscribe(&canard, CanardTransferKindRequest, port_id, req->extent, CANARD_DEFAULT_TRANSFER_ID_TIMEOUT_USEC, srv)) {
                 Raise("Could not subscribe to msgs of type({}) on port:{}", service.type, port_id);
             }
         }
         { // NodeInfo handler
-            Value info{_Inst->_L};
-            Dump(config.node_info, info);
-            node_info_resp = ToQVariant(info);
-            auto* info_sub = &subs_storage.emplace_back();
-            info_sub->user_reference = (void*)lookup_canard_type(u"uavcan.node.GetInfo.Response.1.0");
-            if (!info_sub->user_reference) {
+            const CanardMessageDynamic* info_dyn = lookup_canard_type("uavcan.node.GetInfo.Response.1.0");
+            if (!info_dyn) {
                 Raise("GetInfo response type is not registered");
             }
+            Value info{_Inst->_L};
+            Dump(config.node_info, info);
+            {
+                vector<uint8_t> probe(info_dyn->extent);
+                size_t probeSize = probe.size();
+                info_dyn->serialize(info, probe.data(), probeSize);
+            }
+            node_info_resp = info;
+            auto* info_sub = &subs_storage.emplace_back();
+            info_sub->user_reference = (void*)info_dyn;
             if (!canardRxSubscribe(&canard, CanardTransferKindRequest, uavcan_node_GetInfo_1_0_FIXED_PORT_ID_, uavcan_node_GetInfo_Request_1_0_EXTENT_BYTES_, CANARD_DEFAULT_TRANSFER_ID_TIMEOUT_USEC, info_sub)) {
                 Raise("Could not subscribe to the GetInfo request port");
             }
@@ -266,9 +269,34 @@ public:
         add_filter(canardMakeFilterForServices(config.node_id));
         can->SetFilters(filterList);
 
-        auto checker = new QTimer(this);
-        checker->callOnTimeout(this, &CyphalWorker::checkReqTimeouts);
-        checker->start(500ms);
+        start = std::chrono::steady_clock::now();
+        checkerTimer = loop->StartTimer(500, [this] {
+            checkReqTimeouts();
+        }, true);
+        heartbeatTimer = loop->StartTimer(config.heartbeat_period.value, [this] {
+            heartbeat();
+        }, true);
+    }
+
+    ~CyphalWorker() override {
+        stopTimers();
+    }
+
+    void Destroy() override {
+        stopTimers();
+        Worker::Destroy();
+    }
+
+    void stopTimers() {
+        auto* loop = _Inst->GetLoop();
+        if (heartbeatTimer) {
+            loop->StopTimer(heartbeatTimer);
+            heartbeatTimer = 0;
+        }
+        if (checkerTimer) {
+            loop->StopTimer(checkerTimer);
+            checkerTimer = 0;
+        }
     }
 
     void checkReqTimeouts() {
@@ -290,22 +318,21 @@ public:
             }
         }
     }
-    void pushMsg(const CanardTransferMetadata* meta, const CanardMessageDynamic* dyn, QVariant const& msg) {
+    void pushMsg(const CanardTransferMetadata* meta, const CanardMessageDynamic* dyn, Value const& msg) {
         jv::DefaultArena<> arena;
         size_t buf_size = dyn->extent;
         auto* buf = static_cast<uint8_t*>(arena.Allocate(buf_size, 1));
         dyn->serialize(msg, buf, buf_size);
         auto err = canardTxPush(&tx, &canard, micros() + uint64_t(config.tx_timeout.value) * 1000, meta, buf_size, buf);
         if (err == -CANARD_ERROR_INVALID_ARGUMENT) {
-            Raise("Could not push msg of type: {}: Invalid Argument", QString(dyn->name_and_ver.data(), int(dyn->name_and_ver.size())));
+            Raise("Could not push msg of type: {}: Invalid Argument", dyn->name_and_ver);
         }
         if (err == -CANARD_ERROR_OUT_OF_MEMORY) {
-            Raise("Could not push msg of type: {}: Out of memory", QString(dyn->name_and_ver.data(), int(dyn->name_and_ver.size())));
+            Raise("Could not push msg of type: {}: Out of memory", dyn->name_and_ver);
         }
     }
     Value Request(RequestParams params, Value rawMsg, std::optional<LuaFunction> cb) {
-        auto msg = ToQVariant(rawMsg);
-        auto [req, resp] = lookup_service_types(QString::fromStdString(params.type));
+        auto [req, resp] = lookup_service_types(params.type);
         if (!req || !resp)
             Raise("Could not find types for service: {}", params.type);
 
@@ -317,8 +344,8 @@ public:
         } else if (port.resp_dyn != resp) {
             Raise("Cannot have conflicting types for requests on port: {} (was: {}, passed: {})",
                   port.port_id,
-                  port.resp_dyn->name_and_ver.toString(),
-                  resp->name_and_ver.toString());
+                  port.resp_dyn->name_and_ver,
+                  resp->name_and_ver);
         }
 
         if (port.in_flight.find(tid) != port.in_flight.end())
@@ -342,10 +369,10 @@ public:
             }
         }
 
-        fut::Future<QVariant> future = state.promise.GetFuture();
+        fut::Future<Value> future = state.promise.GetFuture();
         state.timeout = std::chrono::milliseconds{params.timeout.value};
 
-        pushMsg(&meta, req, msg);
+        pushMsg(&meta, req, rawMsg);
         processTx();
 
         if (cb) {
@@ -356,11 +383,10 @@ public:
         }
     }
     void OnMsg(Value const& raw) override {
-        auto msg = ToQVariant(raw);
-        auto map = msg.toMap();
-        for (auto it = map.constKeyValueBegin(); it != map.constKeyValueEnd(); ++it) {
-            const auto& [kq, v] = *it;
-            auto k = kq.toStdString();
+        if (!raw.IsMap()) {
+            Raise("Cyphal publish expects a map of topic name to message");
+        }
+        for (auto const& [k, v]: raw.Fields()) {
             auto pit = pubs.find(k);
             if (pit == pubs.end()) {
                 Warn("Publisher topic with name {} not registered", k);
@@ -384,9 +410,10 @@ public:
     }
 private:
     void heartbeat() {
-        auto now = QDateTime::currentDateTime().time();
+        auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - start).count();
         uavcan_node_Heartbeat_1_0 test_heartbeat = {};
-        test_heartbeat.uptime = static_cast<uint32_t>(start.secsTo(now));
+        test_heartbeat.uptime = static_cast<uint32_t>(uptime);
         test_heartbeat.health = {uavcan_node_Health_1_0_NOMINAL};
         test_heartbeat.mode = {uavcan_node_Mode_1_0_OPERATIONAL};
         const CanardTransferMetadata transfer_metadata  = {
@@ -491,7 +518,7 @@ private:
                 return;
             }
             auto& handler = curr->second;
-            auto res = req_port->resp_dyn->deserialize(reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
+            auto res = req_port->resp_dyn->deserialize(_Inst->_L, reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
             handler.promise(std::move(res));
             req_port->in_flight.erase(curr);
             if (req_port->in_flight.empty())
@@ -499,8 +526,8 @@ private:
         }  else if (transfer.metadata.transfer_kind == CanardTransferKindRequest) {
             auto* service = static_cast<Service*>(sub);
             auto meta = transfer.metadata;
-            QVariant req = service->req_dyn->deserialize(reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
-            service->handler(req).AtLastSync([ref = QPointer(this), service, meta](fut::Result<QVariant> res){
+            Value req = service->req_dyn->deserialize(_Inst->_L, reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
+            service->handler.Call(vector<Value>{std::move(req)}).AtLastSync([ref = QPointer(this), service, meta](fut::Result<Value> res){
                 auto self = ref.data();
                 if (!self)
                     return;
@@ -508,14 +535,14 @@ private:
             });
         } else {
             auto* rx_sub = static_cast<RxSub*>(sub);
-            QVariant msg = rx_sub->dyn->deserialize(reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
-            emit SendMsgField(rx_sub->name, FromQVariant(_Inst->_L, msg));
+            Value msg = rx_sub->dyn->deserialize(_Inst->_L, reinterpret_cast<const uint8_t*>(transfer.payload), transfer.payload_size);
+            emit SendMsgField(rx_sub->name, msg);
         }
     } catch (std::exception& e) {
         Error("Could not receive frame: {}", e.what());
     }
 
-    void handleLocalResp(CanardTransferMetadata meta, Service* srv, fut::Result<QVariant> resp) {
+    void handleLocalResp(CanardTransferMetadata meta, Service* srv, fut::Result<Value> resp) {
         if (!resp) {
             try {
                 std::rethrow_exception(resp.get_exception());

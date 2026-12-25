@@ -2,6 +2,10 @@
 #include "radapter/common.hpp"
 #include <qglobal.h>
 
+namespace radapter::detail {
+string RandomUuid();
+}
+
 [[maybe_unused]]
 static long tryInt(std::string_view part) {
     long res = 0;
