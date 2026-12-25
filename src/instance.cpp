@@ -659,8 +659,9 @@ Instance::~Instance()
 {
     d->shutdownHandlers.clear();
     // queued entries (e.g. spawn) hold Lua handles and promises that settle into
-    // Lua when they are destroyed; Qt would drop them after lua_close, so drop
-    // them here while the state and the fiber pool are still alive
+    // Lua when they are destroyed; drop them here while the state and the fiber
+    // pool are still alive
+    d->loop->ClearPosted();
     QCoreApplication::removePostedEvents(this);
     auto temp = d->workers; // modified due to deletion of each entry
     qDeleteAll(temp);

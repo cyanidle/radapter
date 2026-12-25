@@ -426,9 +426,9 @@ int builtin::traceback(lua_State* L) noexcept {
 int builtin::api::ExitNative(lua_State* L) {
     auto* inst = Instance::FromLua(L);
     inst->SetExitCode(int(luaL_checkinteger(L, 1)));
-    QMetaObject::invokeMethod(inst, [inst]{
+    inst->GetLoop()->Post([inst]{
         inst->Shutdown();
-    }, Qt::QueuedConnection);
+    });
     help::pushExitMarker(L);
     return lua_error(L);
 }

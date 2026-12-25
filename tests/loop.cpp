@@ -57,7 +57,8 @@ int main()
     CHECK(::pipe(fds) == 0);
     int polled = 0;
     Loop::Id pollId = 0;
-    pollId = loop.StartPoll(fds[0], Loop::Read, [&](int fd, int events){
+    pollId = loop.StartPoll(fds[0], Loop::Read, [&](int fd, int status, int events){
+        CHECK(status == 0);
         CHECK(events & Loop::Read);
         char buf[8];
         auto n = ::read(fd, buf, sizeof(buf));

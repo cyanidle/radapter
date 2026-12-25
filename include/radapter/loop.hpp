@@ -23,7 +23,8 @@ public:
     /// a move-only callable (timers/post may capture move-only state)
     using Fn = fut::MoveFunc<void()>;
 
-    using PollFn = std::function<void(int fd, int revents)>;
+    /// status < 0 means the poll failed and was removed (no further callbacks)
+    using PollFn = std::function<void(int fd, int status, int revents)>;
 
     enum PollEvents : int {
         Read = 1,
@@ -50,8 +51,10 @@ public:
 
     /// thread-safe: run cb on the loop thread
     void Post(Fn cb);
+    /// drop every queued callback without running it
+    void ClearPosted();
 
-    /// watch fd for readable/writable; cb receives fd and PollEvents bits
+    /// watch fd for readable/writable; cb receives fd, status and PollEvents bits
     Id StartPoll(int fd, int events, PollFn cb);
     void UpdatePoll(Id id, int events);
     void StopPoll(Id id);
@@ -60,8 +63,8 @@ public:
     Id StartSignal(int signum, Fn cb);
     void StopSignal(Id id);
 
-    /// called on the loop thread whenever the timer schedule changes (a host
-    /// loop can use it to recompute its own timeout)
+    /// called on the loop thread whenever the set of watched handles changes (a
+    /// host loop can use it to recompute its own timeout)
     void SetWakeup(Fn cb);
 
     static uint64_t NowMs();

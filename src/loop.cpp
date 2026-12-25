@@ -57,6 +57,19 @@ struct CallbackScope {
     ~CallbackScope() { --owner->callbackDepth; }
 };
 
+struct UvRunScope {
+    Loop::Impl* owner;
+    explicit UvRunScope(Loop::Impl* o) : owner(o) { owner->inUvRun = true; }
+    ~UvRunScope() { owner->inUvRun = false; }
+};
+
+struct StopScope {
+    Loop::Impl* owner;
+    bool prev;
+    explicit StopScope(Loop::Impl* o) : owner(o), prev(std::exchange(o->stopRequested, false)) {}
+    ~StopScope() { owner->stopRequested = prev; }
+};
+
 struct TimerHandle {
     uv_timer_t h{};
     Loop::Impl* owner = nullptr;
@@ -108,11 +121,18 @@ void onTimer(uv_timer_t* t) {
 
 void onPoll(uv_poll_t* p, int status, int events) {
     auto* handle = static_cast<PollHandle*>(reinterpret_cast<uv_handle_t*>(p)->data);
+    auto* owner = handle->owner;
+    CallbackScope scope(owner);
     if (status < 0) {
+        auto cb = std::move(handle->cb);
+        owner->polls.erase(handle->id);
+        uv_poll_stop(p);
+        uv_close(reinterpret_cast<uv_handle_t*>(p), onPollClosed);
+        owner->notifyWakeup();
+        if (cb) cb(handle->fd, status, events);
         return;
     }
-    CallbackScope scope(handle->owner);
-    if (handle->cb) handle->cb(handle->fd, events);
+    if (handle->cb) handle->cb(handle->fd, status, events);
 }
 
 void onSignal(uv_signal_t* s, int) {
@@ -183,18 +203,18 @@ int Loop::Run()
     if (d->inUvRun || d->callbackDepth > 0) {
         Raise("Loop::Run must not be called from inside a loop callback");
     }
-    auto prevStop = std::exchange(d->stopRequested, false);
+    StopScope stop(d);
     int rc = 1;
     for (;;) {
         d->drainPosted();
         if (d->stopRequested) break;
-        d->inUvRun = true;
-        rc = uv_run(_loop, UV_RUN_ONCE);
-        d->inUvRun = false;
+        {
+            UvRunScope run(d);
+            rc = uv_run(_loop, UV_RUN_ONCE);
+        }
         d->drainPosted();
         if (d->stopRequested || rc == 0) break;
     }
-    d->stopRequested = prevStop;
     return rc;
 }
 
@@ -203,9 +223,10 @@ void Loop::RunOnce()
     if (d->inUvRun || d->callbackDepth > 0) {
         Raise("Loop::RunOnce must not be called from inside a loop callback");
     }
-    d->inUvRun = true;
-    uv_run(_loop, UV_RUN_NOWAIT);
-    d->inUvRun = false;
+    {
+        UvRunScope run(d);
+        uv_run(_loop, UV_RUN_NOWAIT);
+    }
     d->drainPosted();
 }
 
@@ -264,6 +285,15 @@ void Loop::Post(Fn cb)
     uv_async_send(d->async);
 }
 
+void Loop::ClearPosted()
+{
+    std::deque<Fn> dropped;
+    {
+        std::lock_guard lk(d->postMutex);
+        dropped.swap(d->posted);
+    }
+}
+
 Loop::Id Loop::StartPoll(int fd, int events, PollFn cb)
 {
     auto* handle = new PollHandle;
@@ -284,6 +314,7 @@ Loop::Id Loop::StartPoll(int fd, int events, PollFn cb)
         uv_close(reinterpret_cast<uv_handle_t*>(&handle->h), onPollClosed);
         Raise("uv_poll_start({}) failed: {}", fd, uv_strerror(rc));
     }
+    d->notifyWakeup();
     return handle->id;
 }
 
@@ -297,6 +328,7 @@ void Loop::UpdatePoll(Id id, int events)
     if (rc < 0) {
         Raise("uv_poll_start failed: {}", uv_strerror(rc));
     }
+    d->notifyWakeup();
 }
 
 void Loop::StopPoll(Id id)
@@ -306,6 +338,7 @@ void Loop::StopPoll(Id id)
         d->polls.erase(it);
         uv_poll_stop(p);
         uv_close(reinterpret_cast<uv_handle_t*>(p), onPollClosed);
+        d->notifyWakeup();
     }
 }
 
@@ -328,6 +361,7 @@ Loop::Id Loop::StartSignal(int signum, Fn cb)
         uv_close(reinterpret_cast<uv_handle_t*>(&handle->h), onSignalClosed);
         Raise("uv_signal_start failed: {}", uv_strerror(rc));
     }
+    d->notifyWakeup();
     return handle->id;
 }
 
@@ -338,6 +372,7 @@ void Loop::StopSignal(Id id)
         d->sigHandles.erase(it);
         uv_signal_stop(s);
         uv_close(reinterpret_cast<uv_handle_t*>(s), onSignalClosed);
+        d->notifyWakeup();
     }
 }
 
