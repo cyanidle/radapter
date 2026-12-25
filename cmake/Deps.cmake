@@ -56,6 +56,9 @@ endif()
 radapter_alias(asio Boost::asio)
 message(STATUS "radapter: asio <- Boost")
 
+radapter_alias(url Boost::url)
+message(STATUS "radapter: url <- Boost")
+
 radapter_system_dep(pcre2 libpcre2-8)
 if (NOT TARGET radapter::pcre2)
     CPMAddPackage(NAME pcre2

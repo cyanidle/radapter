@@ -3,6 +3,7 @@
 #include "radapter/loop.hpp"
 #include "radapter/json.hpp"
 #include "builtin.hpp"
+#include "../../url.hpp"
 #include <curl/curl.h>
 #include <map>
 #include <set>
@@ -149,25 +150,7 @@ static string resolveUrl(string const& base, string const& url) {
     if (url.empty()) {
         return base;
     }
-    auto schemeEnd = base.find("://");
-    if (url[0] == '/') {
-        if (schemeEnd != string::npos) {
-            auto pathStart = base.find('/', schemeEnd + 3);
-            if (pathStart != string::npos) {
-                return base.substr(0, pathStart) + url;
-            }
-        }
-        auto trimmed = base;
-        while (!trimmed.empty() && trimmed.back() == '/') {
-            trimmed.pop_back();
-        }
-        return trimmed + url;
-    }
-    auto slash = base.rfind('/');
-    if (slash != string::npos && (schemeEnd == string::npos || slash > schemeEnd + 2)) {
-        return base.substr(0, slash + 1) + url;
-    }
-    return base + "/" + url;
+    return Url::Resolve(Url(base), url).String();
 }
 
 struct Req;

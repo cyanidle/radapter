@@ -911,6 +911,8 @@ function Process(params) end
 
 ---@alias HttpCallback fun(response: HttpResponse, error: string)
 
+---URLs are parsed strictly: spaces and non-ASCII characters must be
+---percent-encoded; prefer opts.query for query parameters.
 ---@class HttpWorker : Worker
 HttpWorker = {}
 

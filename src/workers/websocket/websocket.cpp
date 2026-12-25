@@ -2,9 +2,9 @@
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
+#include "../../url.hpp"
 #include "../../zlib_util.hpp"
 #include <libwebsockets.h>
-#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -163,89 +163,34 @@ struct LwsCtx {
     lws_context* ctx = nullptr;
     Owner* owner = nullptr;
     Loop* loop = nullptr;
+    Instance* inst = nullptr;
     string name;
+    string logCat = "ws";
+    lws_log_cx_t logCx{};
     int reapTries = 0;
 };
 
-struct WsUrl {
-    bool tls = false;
-    string host;
-    int port = 0;
-    string path = "/";
-    string authority;
-    string header;
-};
-
-static int parsePort(string const& s, string const& url) {
-    if (s.empty() || s.size() > 5) Raise("bad port in websocket url: '{}'", url);
-    int port = 0;
-    for (char c: s) {
-        if (c < '0' || c > '9') Raise("bad port in websocket url: '{}'", url);
-        port = port * 10 + (c - '0');
+static void lwsLogEmit(lws_log_cx_t* cx, int level, char const* line, size_t len) {
+    auto* state = static_cast<LwsCtx*>(cx->opaque);
+    if (!state || !state->inst) {
+        return;
     }
-    if (port <= 0 || port > 65535) Raise("bad port in websocket url: '{}'", url);
-    return port;
-}
-
-static bool hasPrefix(string const& s, char const* prefix) {
-    size_t n = std::strlen(prefix);
-    if (s.size() < n) return false;
-    for (size_t i = 0; i < n; ++i) {
-        auto c = static_cast<unsigned char>(s[i]);
-        if (std::tolower(c) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-        }
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+        --len;
     }
-    return true;
-}
-
-static WsUrl parseUrl(string const& url) {
-    WsUrl out;
-    string rest;
-    if (hasPrefix(url, "ws://")) {
-        rest = url.substr(5);
-    } else if (hasPrefix(url, "wss://")) {
-        out.tls = true;
-        rest = url.substr(6);
+    if (!len) {
+        return;
+    }
+    string_view msg(line, len);
+    if (level & LLL_ERR) {
+        state->inst->Error(state->logCat.c_str(), "{}", msg);
+    } else if (level & LLL_WARN) {
+        state->inst->Warn(state->logCat.c_str(), "{}", msg);
+    } else if (level & (LLL_NOTICE | LLL_USER)) {
+        state->inst->Info(state->logCat.c_str(), "{}", msg);
     } else {
-        Raise("websocket url must start with ws:// or wss://: '{}'", url);
+        state->inst->Debug(state->logCat.c_str(), "{}", msg);
     }
-    auto delim = rest.find_first_of("/?#");
-    out.authority = delim == string::npos ? rest : rest.substr(0, delim);
-    if (delim != string::npos) {
-        if (rest[delim] == '/') {
-            out.path = rest.substr(delim);
-        } else if (rest[delim] == '?') {
-            out.path = "/" + rest.substr(delim);
-        }
-    }
-    if (auto hash = out.path.find('#'); hash != string::npos) {
-        out.path.resize(hash);
-    }
-    if (out.authority.empty()) Raise("websocket url has no host: '{}'", url);
-    if (out.authority[0] == '[') {
-        auto end = out.authority.find(']');
-        if (end == string::npos) Raise("bad ipv6 host in websocket url: '{}'", url);
-        out.host = out.authority.substr(1, end - 1);
-        if (end + 1 < out.authority.size()) {
-            if (out.authority[end + 1] != ':') Raise("bad websocket url: '{}'", url);
-            out.port = parsePort(out.authority.substr(end + 2), url);
-        }
-    } else {
-        auto colon = out.authority.rfind(':');
-        if (colon != string::npos) {
-            out.host = out.authority.substr(0, colon);
-            out.port = parsePort(out.authority.substr(colon + 1), url);
-        } else {
-            out.host = out.authority;
-        }
-    }
-    if (out.port == 0) out.port = out.tls ? 443 : 80;
-    out.header = out.host.find(':') != string::npos ? "[" + out.host + "]" : out.host;
-    if (out.port != (out.tls ? 443 : 80)) {
-        out.header += ":" + std::to_string(out.port);
-    }
-    return out;
 }
 
 static string peerAddress(lws* wsi) {
@@ -324,6 +269,7 @@ static void shutdownContext(std::shared_ptr<LwsCtx>& state) {
 }
 
 static void initLwsLogging() {
+    // logs emitted outside any lws context have no instance to go to
     static const int once = [] {
         lws_set_log_level(LLL_ERR, nullptr);
         return 0;
@@ -337,7 +283,13 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     auto state = std::make_shared<LwsCtx>();
     state->owner = owner;
     state->loop = inst->GetLoop();
+    state->inst = inst;
+    state->logCx.u.emit_cx = &lwsLogEmit;
+    state->logCx.lll_flags = LLL_ERR | LLL_WARN | LLL_NOTICE | LLL_INFO | LLL_DEBUG | LLL_USER
+        | LLLF_LOG_CONTEXT_AWARE;
+    state->logCx.opaque = state.get();
     lws_context_creation_info info{};
+    info.log_cx = &state->logCx;
     info.port = port;
     info.protocols = lwsProtocols();
     info.user = owner;
@@ -396,6 +348,7 @@ public:
             Raise("could not listen on: {}:{}", config.host.value, config.port);
         }
         wsCtx->name = Name();
+        wsCtx->logCat = _LogCat;
         wsCtx->owner->server = this;
         Info("listening on {}:{}", config.host.value, config.port);
     }
@@ -500,7 +453,7 @@ private:
 
 class Client : public Worker {
     WsClientConfig config;
-    WsUrl url;
+    Url url;
     std::shared_ptr<LwsCtx> wsCtx;
     lws* wsi = nullptr;
     bool connecting = false;
@@ -514,13 +467,20 @@ public:
         Worker(inst, EnsureName(conf, conf.url), "ws_client")
     {
         config = std::move(conf);
-        url = parseUrl(config.url);
+        url = Url(config.url);
+        if (url.Scheme() != "ws" && url.Scheme() != "wss") {
+            Raise("websocket url must start with ws:// or wss://: '{}'", config.url);
+        }
+        if (url.Host().empty()) {
+            Raise("websocket url has no host: '{}'", config.url);
+        }
         auto* owner = static_cast<Owner*>(std::calloc(1, sizeof(Owner)));
         wsCtx = createContext(owner, inst, config, config.origin.value, "", CONTEXT_PORT_NO_LISTEN, false);
         if (!wsCtx->ctx) {
             Raise("could not create websocket client: {}", config.url);
         }
         wsCtx->name = Name();
+        wsCtx->logCat = _LogCat;
         wsCtx->owner->client = this;
         connect();
     }
@@ -612,13 +572,16 @@ private:
         connecting = true;
         lws_client_connect_info ci{};
         ci.context = wsCtx->ctx;
-        ci.address = url.host.c_str();
-        ci.port = url.port;
-        ci.path = url.path.c_str();
-        ci.host = url.header.c_str();
+        auto host = url.Host();
+        auto target = url.Target();
+        auto hostHeader = url.HostHeader();
+        ci.address = host.c_str();
+        ci.port = url.Port();
+        ci.path = target.c_str();
+        ci.host = hostHeader.c_str();
         ci.origin = config.origin.value.c_str();
         ci.ietf_version_or_minus_one = -1;
-        if (url.tls) {
+        if (url.Secure()) {
             ci.ssl_connection = LCCSCF_USE_SSL | LCCSCF_ALLOW_SELFSIGNED |
                                 LCCSCF_ALLOW_INSECURE | LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK;
         }

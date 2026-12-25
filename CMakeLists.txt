@@ -242,6 +242,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::sqlite3
     radapter::pq
     radapter::lightmodbus
+    radapter::url
     Boost::coroutine2)
 
 if (CMAKE_BUILD_TYPE MATCHES "Debug")
