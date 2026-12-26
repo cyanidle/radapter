@@ -1,6 +1,6 @@
 -- Pure-Lua pipeline dispatch: what a message costs per hop when no C++ boundary
--- is crossed. Contrast with bench_conversion.lua, where every hop converts the
--- whole message tree between QVariant and Lua.
+-- is crossed. Contrast with bench_conversion.lua, where every hop passes the
+-- message table through a C++ worker boundary.
 --
 -- Each timed body stores its result in the global BENCH_SINK (and rotates over a
 -- pool of messages) so LuaJIT cannot eliminate the work as dead code.

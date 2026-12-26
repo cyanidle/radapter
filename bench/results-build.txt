@@ -1,196 +1,197 @@
+
+[pipeline: pure Lua dispatch]
+
+[conversion: C++ <-> Lua message trees]
+
+[pipeline across C++ workers]
+
+[indexing: Lua path access]
+
+[message notify: engine notifications]
+
 ================================================================================================
 
 [pipeline (Lua)]
-  stamp chain depth=1 hops=1                                1.14 us
-  stamp chain depth=1 hops=3                                2.39 us
-  stamp chain depth=1 hops=5                                3.79 us
-  stamp chain depth=2 hops=1                                1.13 us
-  stamp chain depth=2 hops=3                                2.46 us
-  stamp chain depth=2 hops=5                                3.76 us
-  stamp chain depth=4 hops=1                                1.13 us
-  stamp chain depth=4 hops=3                                2.47 us
-  stamp chain depth=4 hops=5                                3.74 us
+  stamp chain depth=1 hops=1                                1.09 us
+  stamp chain depth=1 hops=3                                2.38 us
+  stamp chain depth=1 hops=5                                3.71 us
+  stamp chain depth=2 hops=1                                1.09 us
+  stamp chain depth=2 hops=3                                2.38 us
+  stamp chain depth=2 hops=5                                3.71 us
+  stamp chain depth=4 hops=1                                1.09 us
+  stamp chain depth=4 hops=3                                2.39 us
+  stamp chain depth=4 hops=5                                3.70 us
   stamp chain depth=8 hops=1                                1.10 us
-  stamp chain depth=8 hops=3                                2.42 us
-  stamp chain depth=8 hops=5                                3.76 us
-  unwrap/wrap hop depth=1                                   3.13 us
-  wrap only depth=1                                        830.8 ns
-  unwrap only depth=1                                      644.2 ns
-  unwrap/wrap hop depth=4                                   3.09 us
-  wrap only depth=4                                        839.5 ns
-  unwrap only depth=4                                      649.5 ns
-  filter() path depth=1                                    784.3 ns
-  filter() path depth=2                                     1.16 us
-  filter() path depth=4                                     1.90 us
-  filter() path depth=8                                     3.32 us
+  stamp chain depth=8 hops=3                                2.40 us
+  stamp chain depth=8 hops=5                                3.72 us
+  unwrap/wrap hop depth=1                                   3.06 us
+  wrap only depth=1                                        796.7 ns
+  unwrap only depth=1                                      617.9 ns
+  unwrap/wrap hop depth=4                                   3.08 us
+  wrap only depth=4                                        792.2 ns
+  unwrap only depth=4                                      612.9 ns
+  filter() path depth=1                                    737.5 ns
+  filter() path depth=2                                     1.11 us
+  filter() path depth=4                                     1.82 us
+  filter() path depth=8                                     3.23 us
 
 [conversion (C++<->Lua)]
-  extra-method call floor (Noop)                           510.5 ns
-  Lua table -> QVariant   depth=1 width=1 nodes=2           1.93 us
-  QVariant -> Lua table   depth=1 width=1 nodes=2           1.46 us
-  roundtrip (both ways)   depth=1 width=1 nodes=2           2.74 us
-  Lua table -> QVariant   depth=2 width=1 nodes=3           2.63 us
-  QVariant -> Lua table   depth=2 width=1 nodes=3           2.06 us
-  roundtrip (both ways)   depth=2 width=1 nodes=3           4.09 us
-  Lua table -> QVariant   depth=3 width=1 nodes=4           3.32 us
-  QVariant -> Lua table   depth=3 width=1 nodes=4           2.67 us
-  roundtrip (both ways)   depth=3 width=1 nodes=4           5.43 us
-  Lua table -> QVariant   depth=4 width=1 nodes=5           4.02 us
-  QVariant -> Lua table   depth=4 width=1 nodes=5           3.26 us
-  roundtrip (both ways)   depth=4 width=1 nodes=5           6.70 us
-  Lua table -> QVariant   depth=6 width=1 nodes=7           5.35 us
-  QVariant -> Lua table   depth=6 width=1 nodes=7           4.40 us
-  roundtrip (both ways)   depth=6 width=1 nodes=7           9.27 us
-  Lua table -> QVariant   depth=1 width=8 nodes=16          9.37 us
-  QVariant -> Lua table   depth=1 width=8 nodes=16          3.88 us
-  roundtrip (both ways)   depth=1 width=8 nodes=16         12.95 us
-  Lua table -> QVariant   depth=2 width=8 nodes=24         16.23 us
-  QVariant -> Lua table   depth=2 width=8 nodes=24          6.50 us
-  roundtrip (both ways)   depth=2 width=8 nodes=24         22.76 us
-  Lua table -> QVariant   depth=1 width=64 nodes=128       74.15 us
-  QVariant -> Lua table   depth=1 width=64 nodes=128       22.39 us
-  roundtrip (both ways)   depth=1 width=64 nodes=128       97.94 us
-  Lua table -> QVariant   depth=2 width=32 nodes=96        66.38 us
-  QVariant -> Lua table   depth=2 width=32 nodes=96        21.06 us
-  roundtrip (both ways)   depth=2 width=32 nodes=96        91.22 us
-  Lua table -> QVariant   depth=3 width=16 nodes=64        45.71 us
-  QVariant -> Lua table   depth=3 width=16 nodes=64        16.32 us
-  roundtrip (both ways)   depth=3 width=16 nodes=64        62.87 us
-  echo table (Lua->QV + lazy notify) depth=2 width=4       12.70 us
-  forward view 1 hop (zero copy)                           13.03 us
-  forward 1 hop, materialized (converts)                   25.05 us
-  forward view 2 hops (zero copy)                          13.26 us
+  extra-method call floor (Noop)                           297.6 ns
+  Sink(table)             depth=1 width=1 nodes=2          637.3 ns
+  DeepCached() -> table   depth=1 width=1 nodes=2          464.7 ns
+  Roundtrip(table)        depth=1 width=1 nodes=2          793.7 ns
+  Sink(table)             depth=2 width=1 nodes=3          632.2 ns
+  DeepCached() -> table   depth=2 width=1 nodes=3          464.3 ns
+  Roundtrip(table)        depth=2 width=1 nodes=3          794.9 ns
+  Sink(table)             depth=3 width=1 nodes=4          643.2 ns
+  DeepCached() -> table   depth=3 width=1 nodes=4          470.0 ns
+  Roundtrip(table)        depth=3 width=1 nodes=4          800.3 ns
+  Sink(table)             depth=4 width=1 nodes=5          652.3 ns
+  DeepCached() -> table   depth=4 width=1 nodes=5          465.3 ns
+  Roundtrip(table)        depth=4 width=1 nodes=5          805.8 ns
+  Sink(table)             depth=6 width=1 nodes=7          643.6 ns
+  DeepCached() -> table   depth=6 width=1 nodes=7          464.6 ns
+  Roundtrip(table)        depth=6 width=1 nodes=7          796.7 ns
+  Sink(table)             depth=1 width=8 nodes=16         647.8 ns
+  DeepCached() -> table   depth=1 width=8 nodes=16         467.8 ns
+  Roundtrip(table)        depth=1 width=8 nodes=16         800.5 ns
+  Sink(table)             depth=2 width=8 nodes=24         644.4 ns
+  DeepCached() -> table   depth=2 width=8 nodes=24         465.8 ns
+  Roundtrip(table)        depth=2 width=8 nodes=24         808.0 ns
+  Sink(table)             depth=1 width=64 nodes=128       647.5 ns
+  DeepCached() -> table   depth=1 width=64 nodes=128       463.8 ns
+  Roundtrip(table)        depth=1 width=64 nodes=128       799.2 ns
+  Sink(table)             depth=2 width=32 nodes=96        656.6 ns
+  DeepCached() -> table   depth=2 width=32 nodes=96        465.6 ns
+  Roundtrip(table)        depth=2 width=32 nodes=96        798.9 ns
+  Sink(table)             depth=3 width=16 nodes=64        648.9 ns
+  DeepCached() -> table   depth=3 width=16 nodes=64        464.9 ns
+  Roundtrip(table)        depth=3 width=16 nodes=64        799.9 ns
+  echo table (notify listeners) depth=2 width=4             3.32 us
+  forward 1 hop                                             3.75 us
+  forward 2 hops                                            4.09 us
 
 [pipeline (C++ hops)]
-  depth=1 hops=1                                            5.74 us
-  depth=1 hops=2                                           10.42 us
-  depth=1 hops=3                                           15.16 us
-  depth=2 hops=1                                            6.39 us
-  depth=2 hops=2                                           11.19 us
-  depth=2 hops=3                                           16.01 us
-  depth=4 hops=1                                            7.86 us
-  depth=4 hops=2                                           13.16 us
-  depth=4 hops=3                                           17.89 us
-  depth=8 hops=1                                           11.00 us
-  depth=8 hops=2                                           15.80 us
-  depth=8 hops=3                                           20.72 us
+  depth=1 hops=1                                            3.35 us
+  depth=1 hops=2                                            6.76 us
+  depth=1 hops=3                                           10.17 us
+  depth=2 hops=1                                            3.37 us
+  depth=2 hops=2                                            6.81 us
+  depth=2 hops=3                                           10.22 us
+  depth=4 hops=1                                            3.37 us
+  depth=4 hops=2                                            6.81 us
+  depth=4 hops=3                                           10.18 us
+  depth=8 hops=1                                            3.36 us
+  depth=8 hops=2                                            6.80 us
+  depth=8 hops=3                                           10.13 us
 
 [indexing (Lua)]
-  direct index depth=1                                     132.4 ns
-  get() path depth=1                                       383.0 ns
-  filter() path depth=1                                    804.3 ns
-  direct index depth=2                                     142.9 ns
-  get() path depth=2                                       461.1 ns
-  filter() path depth=2                                     1.17 us
-  direct index depth=4                                     165.1 ns
-  get() path depth=4                                       597.2 ns
-  filter() path depth=4                                     1.91 us
-  direct index depth=8                                     207.6 ns
-  get() path depth=8                                       856.6 ns
-  filter() path depth=8                                     3.36 us
-  wrap('payload') depth=4                                  847.0 ns
-  unwrap('payload') depth=4                                641.3 ns
+  direct index depth=1                                     137.6 ns
+  get() path depth=1                                       385.7 ns
+  filter() path depth=1                                    739.6 ns
+  direct index depth=2                                     148.5 ns
+  get() path depth=2                                       459.3 ns
+  filter() path depth=2                                     1.11 us
+  direct index depth=4                                     169.6 ns
+  get() path depth=4                                       595.8 ns
+  filter() path depth=4                                     1.85 us
+  direct index depth=8                                     213.3 ns
+  get() path depth=8                                       868.7 ns
+  filter() path depth=8                                     3.22 us
+  wrap('payload') depth=4                                  796.6 ns
+  unwrap('payload') depth=4                                614.3 ns
 
-[lazy view]
-  eager convert, no read      depth=1 width=1 nodes=2       1.45 us
-  lazy notify, no read        depth=1 width=1 nodes=2       4.09 us
-  lazy notify + read leaf     depth=1 width=1 nodes=2       5.16 us
-  eager convert + read leaf   depth=1 width=1 nodes=2       1.55 us
-  read leaf (view, no notify) depth=1 width=1 nodes=2      916.2 ns
-  tostring (JSON, eager)      depth=1 width=1 nodes=2       1.70 us
-  pairs over root             depth=1 width=1 nodes=2       1.11 us
-  forward view to worker      depth=1 width=1 nodes=2      305.6 ns
-  forward eager table         depth=1 width=1 nodes=2       1.30 us
-  materialize (cached)        depth=1 width=1 nodes=2      299.2 ns
-  eager convert, no read      depth=2 width=1 nodes=3       2.06 us
-  lazy notify, no read        depth=2 width=1 nodes=3       4.06 us
-  lazy notify + read leaf     depth=2 width=1 nodes=3       5.72 us
-  eager convert + read leaf   depth=2 width=1 nodes=3       2.17 us
-  read leaf (view, no notify) depth=2 width=1 nodes=3       1.51 us
-  tostring (JSON, eager)      depth=2 width=1 nodes=3       2.40 us
-  pairs over root             depth=2 width=1 nodes=3       1.11 us
-  forward view to worker      depth=2 width=1 nodes=3      305.7 ns
-  forward eager table         depth=2 width=1 nodes=3       2.01 us
-  materialize (cached)        depth=2 width=1 nodes=3      296.3 ns
-  eager convert, no read      depth=3 width=1 nodes=4       2.68 us
-  lazy notify, no read        depth=3 width=1 nodes=4       4.08 us
-  lazy notify + read leaf     depth=3 width=1 nodes=4       6.36 us
-  eager convert + read leaf   depth=3 width=1 nodes=4       2.75 us
-  read leaf (view, no notify) depth=3 width=1 nodes=4       2.12 us
-  tostring (JSON, eager)      depth=3 width=1 nodes=4       3.05 us
-  pairs over root             depth=3 width=1 nodes=4       1.11 us
-  forward view to worker      depth=3 width=1 nodes=4      304.9 ns
-  forward eager table         depth=3 width=1 nodes=4       2.69 us
-  materialize (cached)        depth=3 width=1 nodes=4      298.6 ns
-  eager convert, no read      depth=4 width=1 nodes=5       3.29 us
-  lazy notify, no read        depth=4 width=1 nodes=5       4.05 us
-  lazy notify + read leaf     depth=4 width=1 nodes=5       6.88 us
-  eager convert + read leaf   depth=4 width=1 nodes=5       3.39 us
-  read leaf (view, no notify) depth=4 width=1 nodes=5       2.60 us
-  tostring (JSON, eager)      depth=4 width=1 nodes=5       3.73 us
-  pairs over root             depth=4 width=1 nodes=5       1.12 us
-  forward view to worker      depth=4 width=1 nodes=5      304.0 ns
-  forward eager table         depth=4 width=1 nodes=5       3.34 us
-  materialize (cached)        depth=4 width=1 nodes=5      294.6 ns
-  eager convert, no read      depth=6 width=1 nodes=7       4.46 us
-  lazy notify, no read        depth=6 width=1 nodes=7       4.01 us
-  lazy notify + read leaf     depth=6 width=1 nodes=7       8.10 us
-  eager convert + read leaf   depth=6 width=1 nodes=7       4.58 us
-  read leaf (view, no notify) depth=6 width=1 nodes=7       3.81 us
-  tostring (JSON, eager)      depth=6 width=1 nodes=7       5.12 us
-  pairs over root             depth=6 width=1 nodes=7       1.12 us
-  forward view to worker      depth=6 width=1 nodes=7      305.9 ns
-  forward eager table         depth=6 width=1 nodes=7       4.77 us
-  materialize (cached)        depth=6 width=1 nodes=7      299.9 ns
-  eager convert, no read      depth=1 width=8 nodes=16      3.91 us
-  lazy notify, no read        depth=1 width=8 nodes=16      3.97 us
-  lazy notify + read leaf     depth=1 width=8 nodes=16      5.24 us
-  eager convert + read leaf   depth=1 width=8 nodes=16      4.00 us
-  read leaf (view, no notify) depth=1 width=8 nodes=16     985.4 ns
-  tostring (JSON, eager)      depth=1 width=8 nodes=16      6.01 us
-  pairs over root             depth=1 width=8 nodes=16      4.88 us
-  forward view to worker      depth=1 width=8 nodes=16     302.5 ns
-  forward eager table         depth=1 width=8 nodes=16      8.71 us
-  materialize (cached)        depth=1 width=8 nodes=16     297.4 ns
-  eager convert, no read      depth=2 width=8 nodes=24      6.51 us
-  lazy notify, no read        depth=2 width=8 nodes=24      4.02 us
-  lazy notify + read leaf     depth=2 width=8 nodes=24      5.97 us
-  eager convert + read leaf   depth=2 width=8 nodes=24      6.58 us
-  read leaf (view, no notify) depth=2 width=8 nodes=24      1.65 us
-  tostring (JSON, eager)      depth=2 width=8 nodes=24      9.42 us
-  pairs over root             depth=2 width=8 nodes=24      4.83 us
-  forward view to worker      depth=2 width=8 nodes=24     304.7 ns
-  forward eager table         depth=2 width=8 nodes=24     15.36 us
-  materialize (cached)        depth=2 width=8 nodes=24     295.0 ns
-  eager convert, no read      depth=1 width=64 nodes=128     22.39 us
-  lazy notify, no read        depth=1 width=64 nodes=128      3.97 us
-  lazy notify + read leaf     depth=1 width=64 nodes=128      5.25 us
-  eager convert + read leaf   depth=1 width=64 nodes=128     22.47 us
-  read leaf (view, no notify) depth=1 width=64 nodes=128      1.06 us
-  tostring (JSON, eager)      depth=1 width=64 nodes=128     34.84 us
-  pairs over root             depth=1 width=64 nodes=128     42.91 us
-  forward view to worker      depth=1 width=64 nodes=128     304.1 ns
-  forward eager table         depth=1 width=64 nodes=128     71.19 us
-  materialize (cached)        depth=1 width=64 nodes=128     295.9 ns
-  eager convert, no read      depth=2 width=32 nodes=96     21.11 us
-  lazy notify, no read        depth=2 width=32 nodes=96      3.98 us
-  lazy notify + read leaf     depth=2 width=32 nodes=96      5.99 us
-  eager convert + read leaf   depth=2 width=32 nodes=96     21.46 us
-  read leaf (view, no notify) depth=2 width=32 nodes=96      1.82 us
-  tostring (JSON, eager)      depth=2 width=32 nodes=96     31.90 us
-  pairs over root             depth=2 width=32 nodes=96     20.68 us
-  forward view to worker      depth=2 width=32 nodes=96     306.9 ns
-  forward eager table         depth=2 width=32 nodes=96     65.70 us
-  materialize (cached)        depth=2 width=32 nodes=96     297.1 ns
-  eager convert, no read      depth=3 width=16 nodes=64     16.18 us
-  lazy notify, no read        depth=3 width=16 nodes=64      4.02 us
-  lazy notify + read leaf     depth=3 width=16 nodes=64      6.71 us
-  eager convert + read leaf   depth=3 width=16 nodes=64     17.16 us
-  read leaf (view, no notify) depth=3 width=16 nodes=64      2.55 us
-  tostring (JSON, eager)      depth=3 width=16 nodes=64     24.15 us
-  pairs over root             depth=3 width=16 nodes=64      9.93 us
-  forward view to worker      depth=3 width=16 nodes=64     305.0 ns
-  forward eager table         depth=3 width=16 nodes=64     44.97 us
-  materialize (cached)        depth=3 width=16 nodes=64     295.3 ns
+[message notify]
+  DeepCached, no read         depth=1 width=1 nodes=2      464.0 ns
+  notify, no read             depth=1 width=1 nodes=2       2.93 us
+  notify + read leaf          depth=1 width=1 nodes=2       3.03 us
+  DeepCached + read leaf      depth=1 width=1 nodes=2      526.6 ns
+  read leaf (captured msg)    depth=1 width=1 nodes=2       91.1 ns
+  tostring (msg)              depth=1 width=1 nodes=2      188.0 ns
+  pairs over root             depth=1 width=1 nodes=2      229.7 ns
+  forward captured msg        depth=1 width=1 nodes=2      331.5 ns
+  forward fresh table         depth=1 width=1 nodes=2      331.7 ns
+  DeepCached, no read         depth=2 width=1 nodes=3      463.7 ns
+  notify, no read             depth=2 width=1 nodes=3       2.93 us
+  notify + read leaf          depth=2 width=1 nodes=3       3.03 us
+  DeepCached + read leaf      depth=2 width=1 nodes=3      532.6 ns
+  read leaf (captured msg)    depth=2 width=1 nodes=3      101.8 ns
+  tostring (msg)              depth=2 width=1 nodes=3      187.7 ns
+  pairs over root             depth=2 width=1 nodes=3      228.2 ns
+  forward captured msg        depth=2 width=1 nodes=3      330.7 ns
+  forward fresh table         depth=2 width=1 nodes=3      333.7 ns
+  DeepCached, no read         depth=3 width=1 nodes=4      462.0 ns
+  notify, no read             depth=3 width=1 nodes=4       2.93 us
+  notify + read leaf          depth=3 width=1 nodes=4       3.04 us
+  DeepCached + read leaf      depth=3 width=1 nodes=4      544.9 ns
+  read leaf (captured msg)    depth=3 width=1 nodes=4      112.5 ns
+  tostring (msg)              depth=3 width=1 nodes=4      187.8 ns
+  pairs over root             depth=3 width=1 nodes=4      229.0 ns
+  forward captured msg        depth=3 width=1 nodes=4      331.4 ns
+  forward fresh table         depth=3 width=1 nodes=4      331.1 ns
+  DeepCached, no read         depth=4 width=1 nodes=5      464.8 ns
+  notify, no read             depth=4 width=1 nodes=5       2.94 us
+  notify + read leaf          depth=4 width=1 nodes=5       3.06 us
+  DeepCached + read leaf      depth=4 width=1 nodes=5      555.4 ns
+  read leaf (captured msg)    depth=4 width=1 nodes=5      123.5 ns
+  tostring (msg)              depth=4 width=1 nodes=5      187.6 ns
+  pairs over root             depth=4 width=1 nodes=5      228.8 ns
+  forward captured msg        depth=4 width=1 nodes=5      332.1 ns
+  forward fresh table         depth=4 width=1 nodes=5      332.6 ns
+  DeepCached, no read         depth=6 width=1 nodes=7      465.0 ns
+  notify, no read             depth=6 width=1 nodes=7       2.94 us
+  notify + read leaf          depth=6 width=1 nodes=7       3.09 us
+  DeepCached + read leaf      depth=6 width=1 nodes=7      579.0 ns
+  read leaf (captured msg)    depth=6 width=1 nodes=7      145.5 ns
+  tostring (msg)              depth=6 width=1 nodes=7      188.0 ns
+  pairs over root             depth=6 width=1 nodes=7      229.7 ns
+  forward captured msg        depth=6 width=1 nodes=7      332.6 ns
+  forward fresh table         depth=6 width=1 nodes=7      332.8 ns
+  DeepCached, no read         depth=1 width=8 nodes=16     464.9 ns
+  notify, no read             depth=1 width=8 nodes=16      2.95 us
+  notify + read leaf          depth=1 width=8 nodes=16      3.03 us
+  DeepCached + read leaf      depth=1 width=8 nodes=16     525.1 ns
+  read leaf (captured msg)    depth=1 width=8 nodes=16      91.0 ns
+  tostring (msg)              depth=1 width=8 nodes=16     187.8 ns
+  pairs over root             depth=1 width=8 nodes=16     669.5 ns
+  forward captured msg        depth=1 width=8 nodes=16     332.7 ns
+  forward fresh table         depth=1 width=8 nodes=16     331.1 ns
+  DeepCached, no read         depth=2 width=8 nodes=24     463.5 ns
+  notify, no read             depth=2 width=8 nodes=24      2.94 us
+  notify + read leaf          depth=2 width=8 nodes=24      3.05 us
+  DeepCached + read leaf      depth=2 width=8 nodes=24     532.5 ns
+  read leaf (captured msg)    depth=2 width=8 nodes=24     101.9 ns
+  tostring (msg)              depth=2 width=8 nodes=24     186.9 ns
+  pairs over root             depth=2 width=8 nodes=24     667.8 ns
+  forward captured msg        depth=2 width=8 nodes=24     330.5 ns
+  forward fresh table         depth=2 width=8 nodes=24     331.1 ns
+  DeepCached, no read         depth=1 width=64 nodes=128     464.0 ns
+  notify, no read             depth=1 width=64 nodes=128      2.94 us
+  notify + read leaf          depth=1 width=64 nodes=128      3.04 us
+  DeepCached + read leaf      depth=1 width=64 nodes=128     525.3 ns
+  read leaf (captured msg)    depth=1 width=64 nodes=128      91.3 ns
+  tostring (msg)              depth=1 width=64 nodes=128     189.2 ns
+  pairs over root             depth=1 width=64 nodes=128      4.19 us
+  forward captured msg        depth=1 width=64 nodes=128     332.6 ns
+  forward fresh table         depth=1 width=64 nodes=128     332.4 ns
+  DeepCached, no read         depth=2 width=32 nodes=96     463.1 ns
+  notify, no read             depth=2 width=32 nodes=96      2.92 us
+  notify + read leaf          depth=2 width=32 nodes=96      3.05 us
+  DeepCached + read leaf      depth=2 width=32 nodes=96     535.3 ns
+  read leaf (captured msg)    depth=2 width=32 nodes=96     101.9 ns
+  tostring (msg)              depth=2 width=32 nodes=96     188.7 ns
+  pairs over root             depth=2 width=32 nodes=96      2.20 us
+  forward captured msg        depth=2 width=32 nodes=96     330.5 ns
+  forward fresh table         depth=2 width=32 nodes=96     340.8 ns
+  DeepCached, no read         depth=3 width=16 nodes=64     469.0 ns
+  notify, no read             depth=3 width=16 nodes=64      2.93 us
+  notify + read leaf          depth=3 width=16 nodes=64      3.04 us
+  DeepCached + read leaf      depth=3 width=16 nodes=64     545.6 ns
+  read leaf (captured msg)    depth=3 width=16 nodes=64     112.8 ns
+  tostring (msg)              depth=3 width=16 nodes=64     186.9 ns
+  pairs over root             depth=3 width=16 nodes=64      1.18 us
+  forward captured msg        depth=3 width=16 nodes=64     330.2 ns
+  forward fresh table         depth=3 width=16 nodes=64     332.0 ns
 
 ================================================================================================
+total CPU time: 111.06 s

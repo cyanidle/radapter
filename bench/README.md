@@ -43,7 +43,7 @@ skipped.
 | `bench_conversion.lua` | `conversion (C++<->Lua)` | message passing and roundtrip, worker echo, forwarding |
 | | `pipeline (C++ hops)` | end-to-end message flow across 1..3 worker boundaries |
 | `bench_indexing.lua` | `indexing (Lua)` | direct index vs `get()` vs `filter()` vs `wrap`/`unwrap` |
-| | `message notify` | real worker notifications of the same message: reading one leaf, `pairs`, `tostring`, forwarding |
+| | `message notify` | real worker notifications of the same message: reading one leaf, `pairs`, Lua `tostring`, forwarding |
 
 Messages are built by `bench_lib.tree(depth, width)` / the plugin's
 `buildDeep()`: `depth` nested maps keyed `a`, each level carrying `width - 1`

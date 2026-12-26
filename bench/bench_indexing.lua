@@ -22,7 +22,7 @@ local function pick(t, i)
     return t[(i % POOL) + 1]
 end
 
-local function read_eager(msg, depth)
+local function read_leaf(msg, depth)
     local node = msg
     for _ = 1, depth do
         node = node.a
@@ -48,7 +48,7 @@ return function(env)
         local path = B.tree_path(depth)
         B.bench(section, string.format("direct index depth=%d", depth),
             function(i)
-                BENCH_SINK = read_eager(pick(msgs, i), depth)
+                BENCH_SINK = read_leaf(pick(msgs, i), depth)
             end, {meta = {depth = depth}})
 
         B.bench(section, string.format("get() path depth=%d", depth),
@@ -87,7 +87,7 @@ return function(env)
     end
 
     print("\n[message notify: engine notifications]")
-    local lazy_section = "message notify"
+    local notify_section = "message notify"
     local sink = Bench {name = "bench_index_sink"}
     local cases = {
         {depth = 1, width = 1},
@@ -107,23 +107,23 @@ return function(env)
         local nodes = B.tree_nodes(d, width)
         local label = string.format("depth=%d width=%d nodes=%d", d, width, nodes)
         bench:Prepare(d, width)
-        local eager = bench:DeepCached()
+        local fresh = bench:DeepCached()
 
-        local view
+        local captured
         local cancel_capture = pipe(bench, function(m)
-            view = m
+            captured = m
         end)
         bench:EchoCached()
         cancel_capture()
 
-        B.bench(lazy_section, "DeepCached, no read         " .. label,
+        B.bench(notify_section, "DeepCached, no read         " .. label,
             function()
                 BENCH_SINK = bench:DeepCached()
             end, {meta = {nodes = nodes}})
 
         local cancel_none = pipe(bench, function()
         end)
-        B.bench(lazy_section, "notify, no read             " .. label,
+        B.bench(notify_section, "notify, no read             " .. label,
             function()
                 bench:EchoCached()
             end, {meta = {nodes = nodes}})
@@ -132,44 +132,44 @@ return function(env)
         local cancel_read = pipe(bench, function(m)
             BENCH_SINK = read_msg(m, d)
         end)
-        B.bench(lazy_section, "notify + read leaf          " .. label,
+        B.bench(notify_section, "notify + read leaf          " .. label,
             function()
                 bench:EchoCached()
             end, {meta = {nodes = nodes}})
         cancel_read()
 
-        B.bench(lazy_section, "DeepCached + read leaf      " .. label,
+        B.bench(notify_section, "DeepCached + read leaf      " .. label,
             function()
-                BENCH_SINK = read_eager(bench:DeepCached(), d)
+                BENCH_SINK = read_leaf(bench:DeepCached(), d)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "read leaf (captured msg)    " .. label,
+        B.bench(notify_section, "read leaf (captured msg)    " .. label,
             function()
-                BENCH_SINK = read_msg(view, d)
+                BENCH_SINK = read_msg(captured, d)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "tostring (JSON, eager)      " .. label,
+        B.bench(notify_section, "tostring (msg)              " .. label,
             function()
-                BENCH_SINK = tostring(view)
+                BENCH_SINK = tostring(captured)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "pairs over root             " .. label,
+        B.bench(notify_section, "pairs over root             " .. label,
             function()
                 local n = 0
-                for _, _ in pairs(view) do
+                for _, _ in pairs(captured) do
                     n = n + 1
                 end
                 BENCH_SINK = n
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "forward captured msg        " .. label,
+        B.bench(notify_section, "forward captured msg        " .. label,
             function()
-                sink(view)
+                sink(captured)
             end, {meta = {nodes = nodes}})
 
-        B.bench(lazy_section, "forward fresh table         " .. label,
+        B.bench(notify_section, "forward fresh table         " .. label,
             function()
-                sink(eager)
+                sink(fresh)
             end, {meta = {nodes = nodes}})
 
     end
