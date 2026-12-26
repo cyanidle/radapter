@@ -2,12 +2,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace radapter {
 
+/// A signal with the signature T (`R(Args...)`); `Signal<>` and `Signal<void>`
+/// are signals without arguments.
 template<typename Sig = void()>
 class Signal;
 
@@ -40,10 +41,14 @@ public:
         if (!c.id) {
             return;
         }
-        auto& list = emitDepth > 0 ? (ensureCopy(), pending) : entries;
-        for (auto it = list.begin(); it != list.end(); ++it) {
+        std::vector<Entry>* list = &entries;
+        if (emitDepth > 0) {
+            ensureCopy();
+            list = &pending;
+        }
+        for (auto it = list->begin(); it != list->end(); ++it) {
             if (it->first == c.id) {
-                list.erase(it);
+                list->erase(it);
                 return;
             }
         }
@@ -87,6 +92,12 @@ private:
     mutable int emitDepth = 0;
     mutable bool copied = false;
     uint64_t nextId = 1;
+};
+
+template<>
+class Signal<void> : public Signal<void()> {
+public:
+    Signal() = default;
 };
 
 }

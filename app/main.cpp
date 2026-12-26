@@ -213,7 +213,6 @@ public:
         inst->sigShutdownDone.connect([this]{
             inst->GetLoop()->Stop();
             if (auto fn = std::move(onStopped)) {
-                onStopped = {};
                 fn();
             }
         });
