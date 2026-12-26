@@ -46,10 +46,11 @@ static QVariant toQVar(lua_State* L, int idx) {
                     break;
                 }
                 case LUA_TNUMBER: {
-                    if (lua_isinteger(L, key)) {
-                        k = QString::number(lua_tointeger(L, key));
+                    Value kv(L, key);
+                    if (kv.IsInteger()) {
+                        k = QString::number(qint64(kv.get<int64_t>()));
                     } else {
-                        k = QString::number(lua_tonumber(L, key));
+                        k = QString::number(kv.get<double>());
                     }
                     break;
                 }
@@ -88,10 +89,11 @@ static QVariant toQVar(lua_State* L, int idx) {
         return bool(lua_toboolean(L, idx));
     }
     case LUA_TNUMBER: {
-        if (lua_isinteger(L, idx)) {
-            return qlonglong(lua_tointeger(L, idx));
+        Value v(L, idx);
+        if (v.IsInteger()) {
+            return qlonglong(v.get<int64_t>());
         }
-        return lua_tonumber(L, idx);
+        return v.get<double>();
     }
     case LUA_TFUNCTION: {
         return QVariant::fromValue(LuaFunction(L, idx));

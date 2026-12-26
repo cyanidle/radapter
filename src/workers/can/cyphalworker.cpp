@@ -270,12 +270,16 @@ public:
         }
         add_filter(canardMakeFilterForServices(config.node_id));
         canWorker()->SetFilters(filterList);
-        // connected only once construction cannot fail anymore: a throwing
-        // constructor does not run ~CyphalWorker to disconnect it
-        frameConn = canWorker()->sigGotFrame.connect([this](BusFrame const& frame){
-            on_frame(frame);
-        });
 
+        // a throwing constructor does not run ~CyphalWorker, so everything that
+        // outlives `this` (timer callbacks, the frame subscriber) is rolled back
+        bool constructed = false;
+        defer rollback([&]{
+            if (!constructed) {
+                stopTimers();
+                disconnectFrame();
+            }
+        });
         start = std::chrono::steady_clock::now();
         checkerTimer = loop->StartTimer(500, [this] {
             checkReqTimeouts();
@@ -283,10 +287,18 @@ public:
         heartbeatTimer = loop->StartTimer(config.heartbeat_period.value, [this] {
             heartbeat();
         }, true);
+        frameConn = canWorker()->sigGotFrame.connect([this](BusFrame const& frame){
+            on_frame(frame);
+        });
+        constructed = true;
     }
 
     ~CyphalWorker() override {
         stopTimers();
+        disconnectFrame();
+    }
+
+    void disconnectFrame() {
         if (frameConn) {
             if (auto* c = canWorker()) {
                 c->sigGotFrame.disconnect(frameConn);

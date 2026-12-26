@@ -145,7 +145,7 @@ string RADAPTER_API PluginTakeError();
 
 #define RADAPTER_PLUGIN(plugin, iid) \
 static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
-extern "C" RADAPTER_API int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
+extern "C" RADAPTER_PLUGIN_EXPORT int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
 { \
     if (inst->PluginCompatabilityVersion() != radapter::VerMinor) { \
         radapter::PluginError("built for a different radapter version"); \
