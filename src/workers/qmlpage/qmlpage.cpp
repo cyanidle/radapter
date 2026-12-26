@@ -7,7 +7,7 @@
 
 // A QML component compiled to a browser page and served over HttpServer. This
 // worker needs no GUI: it never instantiates QML, only compiles it with the
-// engine's qmlcore (QtCore only), so a headless build serves the very page the
+// engine's Qt-free qmlcore, so a headless build serves the very page the
 // desktop windows are built from.
 
 namespace radapter::qmlpage {

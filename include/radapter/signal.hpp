@@ -22,6 +22,10 @@ public:
         explicit operator bool() const { return id != 0; }
     };
 
+    SignalBase() = default;
+    SignalBase(SignalBase const&) = delete;
+    SignalBase& operator=(SignalBase const&) = delete;
+
     Connection connect(Slot fn) {
         auto id = nextId++;
         entries.emplace_back(id, std::make_shared<Slot>(std::move(fn)));

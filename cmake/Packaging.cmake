@@ -39,6 +39,11 @@ endif()
 # Runtime libs shared by both variants (the Qt-free core links OpenSSL and libpq)
 set(RADAPTER_DEB_COMMON_DEPS
     "libc6, libstdc++6, libgcc-s1, libssl3, libpq5")
+# Fetched deps are linked statically; only the system-libs mode pulls them in
+# as shared libraries (zstd, pcre2, llhttp, ...).
+if(RADAPTER_PREFER_SYSTEM_LIBS)
+    string(APPEND RADAPTER_DEB_COMMON_DEPS ", libpcre2-8-0")
+endif()
 
 set(radapter_package_prefix "radapter")
 if(RADAPTER_JIT)
