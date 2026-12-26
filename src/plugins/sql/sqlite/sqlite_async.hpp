@@ -1,7 +1,6 @@
 #pragma once
-#include "sql_types.hpp"
+#include "radapter/sql.hpp"
 #include "radapter/loop.hpp"
-#include <future/future.hpp>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -13,15 +12,15 @@ namespace radapter::sql {
 
 /// SQLite offers only a blocking API; this runs its calls one by one on a dedicated
 /// thread and delivers the results back on the instance loop thread.
-class SqliteAsync {
+class SqliteAsync final : public SqlBackend {
 public:
     SqliteAsync(Loop* loop, SqlConfig const& cfg);
-    ~SqliteAsync();
+    ~SqliteAsync() override;
     SqliteAsync(SqliteAsync const&) = delete;
     SqliteAsync& operator=(SqliteAsync const&) = delete;
 
-    fut::Future<Rows> Exec(string sql, vector<SqlValue> params);
-    void Close();
+    fut::Future<Rows> Exec(string sql, vector<SqlValue> params) override;
+    void Close() override;
 
 private:
     using Task = fut::MoveFunc<void()>;

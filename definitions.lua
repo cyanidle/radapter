@@ -493,7 +493,7 @@ function each(timeout, callback) end
 function TestWorker (params) end
 
 ---@class SqlConfig : WorkerConfig
----@field type string -- database backend: "QSQLITE"/"sqlite"/"sqlite3" or "QPSQL"/"postgres"/"postgresql"/"pq"
+---@field type string -- database backend: "QSQLITE"/"sqlite"/"sqlite3" (sqlite plugin) or "QPSQL"/"postgres"/"postgresql"/"pq" (pq plugin); external plugins may register more
 ---@field db string -- SQLite file path or ":memory:"; PostgreSQL database name, conninfo or postgres:// URI (a conninfo/URI carries its own user/pass/port; the fields below are ignored then). PostgreSQL connects synchronously when the worker is created; add connect_timeout=... to the conninfo/URI to bound the wait
 ---@field user string? -- PostgreSQL user
 ---@field pass string? -- PostgreSQL password
@@ -1025,7 +1025,8 @@ function STDIO(params) end
 ---@field mask number
 
 ---CAN backend key: `"socketcan"` (Linux AF_CAN interface such as `can0` or `vcan0`)
----or `"virtualcan"` (in-process bus named by `device`, for tests and local wiring).
+---or `"virtualcan"` (in-process bus named by `device`, for tests and local wiring);
+---both are builtin plugins, external plugins may register more.
 ---`can_fd` (default false) enables CAN FD on the device and is required in addition to
 ---the per-frame `can_fd`/`bitrate_switch`. `bitrate` is handled by the backend where
 ---supported (socketcan expects the interface to be configured already; virtualcan

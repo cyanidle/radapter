@@ -1,7 +1,6 @@
-#include "sql_types.hpp"
-#include "sqlite_async.hpp"
-#include "pg_async.hpp"
+#include "radapter/sql.hpp"
 #include "builtin.hpp"
+#include "instance_impl.hpp"
 #include "radapter/async_helpers.hpp"
 #include <cctype>
 
@@ -25,6 +24,26 @@ static string lower(string_view s)
         c = char(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
+}
+
+void RegisterSqlBackend(Instance* inst, string_view name, SqlBackendFactory factory)
+{
+    inst->_GetPrivate()->sqlBackends.Register(lower(name), std::move(factory));
+}
+
+vector<string> SqlBackendNames(Instance* inst)
+{
+    return inst->_GetPrivate()->sqlBackends.Names();
+}
+
+std::unique_ptr<SqlBackend> OpenSqlBackend(Instance* inst, SqlConfig const& config, Loop* loop)
+{
+    auto const* factory = inst->_GetPrivate()->sqlBackends.Find(lower(config.type));
+    if (!factory) {
+        Raise("Sql: unsupported database type '{}' (registered backends: [{}])",
+              config.type, fmt::join(SqlBackendNames(inst), ", "));
+    }
+    return (*factory)(loop, config);
 }
 
 static SqlValue paramFromLua(Value const& v)
@@ -113,8 +132,7 @@ static Value rowsToLua(lua_State* L, Rows const& rows)
 class SqlWorker final: public Worker {
     SqlConfig config;
     lua_State* L = nullptr;
-    std::unique_ptr<SqliteAsync> sqlite;
-    std::unique_ptr<PgAsync> pg;
+    std::unique_ptr<SqlBackend> backend;
 
 public:
     SqlWorker(SqlConfig conf, Instance* inst) :
@@ -122,16 +140,7 @@ public:
     {
         config = std::move(conf);
         L = _Inst->_L;
-        auto loop = _Inst->GetLoop();
-        auto type = lower(config.type);
-        if (type == "qsqlite" || type == "sqlite" || type == "sqlite3") {
-            sqlite = std::make_unique<SqliteAsync>(loop, config);
-        } else if (type == "qpsql" || type == "postgres" || type == "postgresql" || type == "pq") {
-            pg = std::make_unique<PgAsync>(loop, config);
-        } else {
-            Raise("Sql: unsupported database type '{}' (supported: QSQLITE/sqlite, QPSQL/postgres)",
-                  config.type);
-        }
+        backend = OpenSqlBackend(_Inst, config, _Inst->GetLoop());
     }
 
     ~SqlWorker() override {
@@ -144,11 +153,8 @@ public:
     }
 
     void close() {
-        if (sqlite) {
-            sqlite->Close();
-        }
-        if (pg) {
-            pg->Close();
+        if (backend) {
+            backend->Close();
         }
     }
 
@@ -175,8 +181,7 @@ public:
                 cb = LuaFunction(args[2]);
             }
         }
-        auto rows = sqlite ? sqlite->Exec(std::move(raw), std::move(binds))
-                           : pg->Exec(std::move(raw), std::move(binds));
+        auto rows = backend->Exec(std::move(raw), std::move(binds));
         auto future = rows.ThenSync([L = L](Rows res) {
             return rowsToLua(L, res);
         });

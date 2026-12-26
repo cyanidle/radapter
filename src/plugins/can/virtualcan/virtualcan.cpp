@@ -1,5 +1,6 @@
-#include "can_backend.hpp"
+#include "radapter/can.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/worker.hpp"
 #include "radapter/logs.hpp"
 #include <map>
 #include <set>
@@ -131,10 +132,17 @@ public:
 
 }
 
-std::shared_ptr<CanBackend> openVirtualCan(CanConfig const& config, Loop* loop, Instance*) {
+std::shared_ptr<CanBackend> openVirtualCan(CanConfig const& config, Loop* loop) {
     auto backend = std::make_shared<VirtualCanBackend>(config, loop);
     backend->attach();
     return backend;
 }
 
+}
+
+RADAPTER_BUILTIN_PLUGIN(virtualcan) {
+    radapter::can::RegisterCanBackend(radapter, "virtualcan",
+        [](radapter::can::CanConfig const& config, radapter::Loop* loop, radapter::Instance*) {
+            return radapter::can::openVirtualCan(config, loop);
+        });
 }

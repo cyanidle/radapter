@@ -3,8 +3,38 @@
 #include "radapter/config.hpp"
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/can.hpp"
+#include "radapter/sql.hpp"
 
 using namespace radapter;
+
+class TestSqlBackend final : public sql::SqlBackend {
+public:
+    fut::Future<sql::Rows> Exec(string text, vector<sql::SqlValue>) override {
+        fut::Promise<sql::Rows> prom;
+        auto res = prom.GetFuture();
+        sql::SqlValue cell;
+        cell.kind = sql::SqlValue::Kind::Text;
+        cell.s = std::move(text);
+        prom(sql::Rows{{std::move(cell)}});
+        return res;
+    }
+    void Close() override {}
+};
+
+class TestCanBackend final : public can::CanBackend {
+    vector<can::FilterSpec> filters;
+    FrameFn onFrame;
+    ErrorFn onError;
+public:
+    void Send(can::BusFrame const&) override {}
+    void SetFilters(vector<can::FilterSpec> const& value) override { filters = value; }
+    vector<can::FilterSpec> const& Filters() const override { return filters; }
+    void SetOnFrame(FrameFn fn) override { onFrame = std::move(fn); }
+    void SetOnError(ErrorFn fn) override { onError = std::move(fn); }
+    bool CanFd() const override { return false; }
+    void Close() override {}
+};
 
 struct TestPluginConfig {
     WithDefault<int> delay = 1000;
@@ -41,4 +71,10 @@ RADAPTER_PLUGIN(Test, "radapter.plugins.Test") {
     for (auto& arg : args) list.Append(arg);
     radapter->RegisterGlobal("test_plugin_args", list);
     radapter->RegisterWorker<TestPlugin>("TestPlugin");
+    sql::RegisterSqlBackend(radapter, "test", [](Loop*, sql::SqlConfig const&) -> std::unique_ptr<sql::SqlBackend> {
+        return std::make_unique<TestSqlBackend>();
+    });
+    can::RegisterCanBackend(radapter, "testcan", [](can::CanConfig const&, Loop*, Instance*) -> std::shared_ptr<can::CanBackend> {
+        return std::make_shared<TestCanBackend>();
+    });
 }

@@ -110,6 +110,17 @@ and headless otherwise. Every configure reports the outcome, e.g.
 missing components; `-D RADAPTER_GUI=OFF` forces a headless build even when they are
 present.
 
+SQL and CAN backends are builtin plugins linked statically into `radapter-sdk`. Configure
+which ones to include with semicolon-separated lists:
+
+- `-D RADAPTER_SQL_PLUGINS="sqlite;pq"` (default: all)
+- `-D RADAPTER_CAN_PLUGINS="virtualcan;socketcan"` (default: all)
+
+Excluded plugins are not compiled and their dependencies (sqlite3, libpq) are not
+required. Runtime (`load_plugin`) plugins can register extra backends with
+`radapter::RegisterSqlBackend` / `radapter::RegisterCanBackend`
+(`include/radapter/sql.hpp`, `include/radapter/can.hpp`).
+
 The `--gui`, `--gui-no-auto-quit`, `--gui-record`, and `--gui-replay` flags are accepted
 by every build, but a headless one rejects them with an error saying so.
 

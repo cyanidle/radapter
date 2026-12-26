@@ -39,14 +39,20 @@ endif()
 # Runtime libs shared by both variants (libpq pulls in libssl3; TLS itself is
 # static small-aws-lc unless RADAPTER_PREFER_SYSTEM_LIBS=ON)
 set(RADAPTER_DEB_COMMON_DEPS
-    "libc6, libstdc++6, libgcc-s1, libssl3, libpq5")
+    "libc6, libstdc++6, libgcc-s1, libssl3")
+if("pq" IN_LIST RADAPTER_SQL_PLUGINS)
+    string(APPEND RADAPTER_DEB_COMMON_DEPS ", libpq5")
+endif()
 # Fetched deps are linked statically; only the system-libs mode pulls them in
 # as shared libraries (zstd, pcre2, llhttp, ...).
 if(RADAPTER_PREFER_SYSTEM_LIBS)
     # every CPM dependency that found a system copy is linked shared; libwebsockets
     # and lightmodbus are not listed because their runtime package names vary
     string(APPEND RADAPTER_DEB_COMMON_DEPS
-        ", libpcre2-8-0, libuv1, libzstd1, liblz4-1, libcurl4, zlib1g, libsqlite3-0")
+        ", libpcre2-8-0, libuv1, libzstd1, liblz4-1, libcurl4, zlib1g")
+    if("sqlite" IN_LIST RADAPTER_SQL_PLUGINS)
+        string(APPEND RADAPTER_DEB_COMMON_DEPS ", libsqlite3-0")
+    endif()
 endif()
 
 set(radapter_package_prefix "radapter")

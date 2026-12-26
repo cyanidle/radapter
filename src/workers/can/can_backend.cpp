@@ -1,10 +1,8 @@
 #include "can_backend.hpp"
+#include "instance_impl.hpp"
 #include "radapter/logs.hpp"
 
 namespace radapter::can {
-
-std::shared_ptr<CanBackend> openSocketCan(CanConfig const& config, Loop* loop, Instance* inst);
-std::shared_ptr<CanBackend> openVirtualCan(CanConfig const& config, Loop* loop, Instance* inst);
 
 bool MatchFilters(vector<FilterSpec> const& filters, BusFrame const& frame) {
     if (filters.empty()) {
@@ -36,23 +34,21 @@ vector<FilterSpec> FiltersFromConfig(vector<CanFilter> const& filters) {
     return out;
 }
 
-vector<string> CanBackendPlugins() {
-#if defined(__linux__)
-    return {"socketcan", "virtualcan"};
-#else
-    return {"virtualcan"};
-#endif
+void RegisterCanBackend(Instance* inst, string_view name, CanBackendFactory factory) {
+    inst->_GetPrivate()->canBackends.Register(name, std::move(factory));
 }
 
-std::shared_ptr<CanBackend> OpenCanBackend(CanConfig const& config, Loop* loop, Instance* inst) {
-    if (config.plugin == "virtualcan") {
-        return openVirtualCan(config, loop, inst);
+vector<string> CanBackendNames(Instance* inst) {
+    return inst->_GetPrivate()->canBackends.Names();
+}
+
+std::shared_ptr<CanBackend> OpenCanBackend(Instance* inst, CanConfig const& config, Loop* loop) {
+    auto const* factory = inst->_GetPrivate()->canBackends.Find(config.plugin);
+    if (!factory) {
+        Raise("Could not create CAN worker: unknown plugin '{}'.\nAvailable plugins: [{}]",
+              config.plugin, fmt::join(CanBackendNames(inst), ", "));
     }
-    if (config.plugin == "socketcan") {
-        return openSocketCan(config, loop, inst);
-    }
-    Raise("Could not create CAN worker: unknown plugin '{}'.\nAvailable plugins: [{}]",
-          config.plugin, fmt::join(CanBackendPlugins(), ", "));
+    return (*factory)(config, loop, inst);
 }
 
 }

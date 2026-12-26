@@ -217,6 +217,14 @@ Instance::Instance() :
     set_preload(L, "socket.core", luaopen_socket_core);
     set_preload(L, "socket", builtin::protect<load_embedded_module>);
 
+    for (size_t i{}; i < builtin::plugins::selectedCount; ++i) {
+        auto const& plugin = builtin::plugins::selected[i];
+        if (RunPluginEntry(this, plugin.init, nullptr, 0, VerMinor) != 0) {
+            auto msg = PluginTakeError();
+            Raise("Plugin '{}' failed: {}", plugin.name, msg.empty() ? string("initialization failed") : msg);
+        }
+    }
+
     for (size_t i{}; i < builtin::workers::count; ++i) {
         builtin::workers::all[i](this);
     }

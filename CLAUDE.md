@@ -93,6 +93,11 @@ off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
   cross-compiles; the normal build builds and runs the tool itself.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins**.
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
+- `RADAPTER_SQL_PLUGINS` (default `sqlite;pq`) / `RADAPTER_CAN_PLUGINS` (default
+  `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
+  `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3, libpq)
+  are skipped; unknown or duplicate names fail the configure. Tests needing an excluded
+  backend (`sql`, `smoke`, `can*`) are skipped.
 
 ### Adding CLI flags
 
@@ -331,7 +336,7 @@ QML { url = "...", properties = { persistUi = false, ... } }
   This is the engine: Lua VM wrapper, config/schema system, and all built-in workers.
 - `include/radapter/` → the public SDK headers installed for SDK consumers and plugin
   authors (`radapter.hpp`, `worker.hpp`, `config.hpp`, `function.hpp`, `value.hpp`,
-  `async_helpers.hpp`, `utils.hpp`, `logs.hpp`).
+  `async_helpers.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `logs.hpp`).
 - `plugins/` → independently-linked `.so`s depending only on `radapter-sdk`, built with the
   `create_radapter_plugin()` CMake helper. `plugins/test.cpp` is the reference;
   `plugins/ros/` is a full external-style plugin (own CMakeLists, finds rclcpp).
@@ -451,6 +456,15 @@ are parsed positionally from the call arguments (a `vector<Value> const&` parame
 receives the whole argument list; returning `Value` returns it as-is). Also available:
 `RegisterFunc` (plain Lua function, e.g. `TcpModbusDevice` is a factory function not a
 worker) and `RegisterGlobal`.
+
+**Builtin plugins** are compiled into `radapter-sdk` and initialized during `Instance`
+construction: a source under `src/plugins/<sql|can>/<name>/` defined with
+`RADAPTER_BUILTIN_PLUGIN(name)` (`worker.hpp`) registers its backends there (SQL:
+`RegisterSqlBackend`, CAN: `RegisterCanBackend` — `include/radapter/sql.hpp`,
+`include/radapter/can.hpp`). CMake generates `_info/builtin_plugins.cpp` from the
+`RADAPTER_SQL_PLUGINS` / `RADAPTER_CAN_PLUGINS` lists; unselected plugin dirs are never
+compiled. External plugins register backends the same way from their
+`RADAPTER_PLUGIN` initializer.
 
 In a plugin, use the `RADAPTER_PLUGIN(Name, "iid")` macro (`worker.hpp`); its body is the
 `Initialize(Instance*, vector<Value> args)` implementation where you call

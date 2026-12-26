@@ -1,7 +1,6 @@
 #pragma once
-#include "sql_types.hpp"
+#include "radapter/sql.hpp"
 #include "radapter/loop.hpp"
-#include <future/future.hpp>
 #include <deque>
 #include <optional>
 
@@ -9,15 +8,15 @@ struct pg_conn;
 
 namespace radapter::sql {
 
-class PgAsync {
+class PgAsync final : public SqlBackend {
 public:
     PgAsync(Loop* loop, SqlConfig const& cfg);
-    ~PgAsync();
+    ~PgAsync() override;
     PgAsync(PgAsync const&) = delete;
     PgAsync& operator=(PgAsync const&) = delete;
 
-    fut::Future<Rows> Exec(string sql, vector<SqlValue> params);
-    void Close();
+    fut::Future<Rows> Exec(string sql, vector<SqlValue> params) override;
+    void Close() override;
 
 private:
     struct Job {

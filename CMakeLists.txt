@@ -19,8 +19,44 @@ set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 
+option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
+option(RADAPTER_ROS2 "Develop ROS2 plugin" OFF)
+option(RADAPTER_PREFER_SYSTEM_LIBS
+    "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" OFF)
 option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
+
+# Builtin backend plugins are linked into radapter-sdk; excluded plugins are not
+# compiled and their dependencies are not required.
+set(RADAPTER_SQL_PLUGINS "sqlite;pq" CACHE STRING
+    "Builtin SQL backend plugins to include (semicolon list; empty for none)")
+set(RADAPTER_CAN_PLUGINS "virtualcan;socketcan" CACHE STRING
+    "Builtin CAN backend plugins to include (semicolon list; empty for none)")
+
+set(RADAPTER_PLUGIN_SRC)
+set(RADAPTER_BUILTIN_PLUGIN_NAMES)
+foreach(kind sql can)
+    string(TOUPPER ${kind} KIND)
+    file(GLOB _available CONFIGURE_DEPENDS LIST_DIRECTORIES true
+        RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${kind}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${kind}/*")
+    list(SORT _available)
+    foreach(name IN LISTS RADAPTER_${KIND}_PLUGINS)
+        if (NOT name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+            message(FATAL_ERROR "RADAPTER_${KIND}_PLUGINS: invalid plugin name '${name}'")
+        endif()
+        if (NOT name IN_LIST _available)
+            message(FATAL_ERROR "RADAPTER_${KIND}_PLUGINS: unknown ${kind} plugin '${name}' (available: ${_available})")
+        endif()
+        if (name IN_LIST RADAPTER_BUILTIN_PLUGIN_NAMES)
+            message(FATAL_ERROR "Builtin plugin '${name}' is selected more than once; plugin names must be unique across RADAPTER_SQL_PLUGINS and RADAPTER_CAN_PLUGINS")
+        endif()
+        list(APPEND RADAPTER_BUILTIN_PLUGIN_NAMES "${name}")
+        file(GLOB _plugin_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${kind}/${name}/*.cpp")
+        list(APPEND RADAPTER_PLUGIN_SRC ${_plugin_srcs})
+    endforeach()
+endforeach()
+
 # Default only: a RADAPTER_GUI supplied as a normal variable (toolchain file, embedding
 # project, conan toolchain) must win, as it did when this was an option().
 if (NOT DEFINED RADAPTER_GUI)
@@ -32,10 +68,6 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND DEFINED CACHE{RADAPTE
     # entry as a plain boolean of its own.
     set_property(CACHE RADAPTER_GUI PROPERTY STRINGS AUTO ON OFF)
 endif()
-option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
-option(RADAPTER_ROS2 "Develop ROS2 plugin" OFF)
-option(RADAPTER_PREFER_SYSTEM_LIBS
-    "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" OFF)
 
 if (RADAPTER_JIT_STATIC)
     set(RADAPTER_JIT ON)
@@ -121,8 +153,29 @@ add_subdirectory(deps)
 get_build_identity(RADAPTER)
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
 
+set(_plugin_decls)
+set(_plugin_entries)
+foreach(name IN LISTS RADAPTER_BUILTIN_PLUGIN_NAMES)
+    string(APPEND _plugin_decls "void radapter_builtin_plugin_${name}(radapter::Instance*, radapter::vector<radapter::Value> const&);\n")
+    string(APPEND _plugin_entries "    {\"${name}\", radapter_builtin_plugin_${name}},\n")
+endforeach()
+if (RADAPTER_BUILTIN_PLUGIN_NAMES)
+    set(_plugin_table "static Entry const table[] = {\n${_plugin_entries}};\nEntry const* selected = table;\nsize_t const selectedCount = sizeof(table) / sizeof(table[0]);\n")
+else()
+    set(_plugin_table "Entry const* selected = nullptr;\nsize_t const selectedCount = 0;\n")
+endif()
+file(WRITE "${CMAKE_BINARY_DIR}/_info/builtin_plugins.cpp"
+"#include \"builtin.hpp\"
+
+${_plugin_decls}
+namespace radapter::builtin::plugins {
+${_plugin_table}}
+")
+
 file(GLOB_RECURSE RADAPTER_SRC CONFIGURE_DEPENDS src/*.cpp)
 file(GLOB_RECURSE RADAPTER_HEADERS CONFIGURE_DEPENDS src/*.h src/*.hpp include/*.hpp)
+list(FILTER RADAPTER_SRC EXCLUDE REGEX src/plugins/)
+list(APPEND RADAPTER_SRC "${CMAKE_BINARY_DIR}/_info/builtin_plugins.cpp" ${RADAPTER_PLUGIN_SRC})
 
 if (NOT RADAPTER_GUI)
     list(FILTER RADAPTER_SRC EXCLUDE REGEX src/workers/gui/)
@@ -240,6 +293,14 @@ if (RADAPTER_GUI)
     target_link_libraries(radapter-sdk PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets)
 endif()
 
+set(RADAPTER_PLUGIN_LIBS)
+if ("sqlite" IN_LIST RADAPTER_SQL_PLUGINS)
+    list(APPEND RADAPTER_PLUGIN_LIBS radapter::sqlite3)
+endif()
+if ("pq" IN_LIST RADAPTER_SQL_PLUGINS)
+    list(APPEND RADAPTER_PLUGIN_LIBS radapter::pq)
+endif()
+
 target_link_libraries(radapter-sdk PRIVATE
     rpcxx-json
     radapter-luafs
@@ -247,8 +308,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::zlib
     radapter::curl
     radapter::websockets
-    radapter::sqlite3
-    radapter::pq
+    ${RADAPTER_PLUGIN_LIBS}
     radapter::lightmodbus
     radapter::url
     radapter::zstd
@@ -348,6 +408,24 @@ file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.
 
 foreach(test_file ${RADAPTER_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)
+    set(_skip_test FALSE)
+    if(test_name STREQUAL "can" OR test_name STREQUAL "can_cyphal" OR test_name STREQUAL "can_exit")
+        if(NOT "virtualcan" IN_LIST RADAPTER_CAN_PLUGINS)
+            set(_skip_test TRUE)
+        endif()
+    elseif(test_name STREQUAL "can_socketcan")
+        if(NOT "socketcan" IN_LIST RADAPTER_CAN_PLUGINS)
+            set(_skip_test TRUE)
+        endif()
+    elseif(test_name STREQUAL "sql" OR test_name STREQUAL "smoke")
+        if(NOT "sqlite" IN_LIST RADAPTER_SQL_PLUGINS)
+            set(_skip_test TRUE)
+        endif()
+    endif()
+    if(_skip_test)
+        message(STATUS "Skipping test ${test_name}: its backend plugin is not built")
+        continue()
+    endif()
     set(test_argv "")
     set(test_tail "")
     if(test_name STREQUAL "tags")

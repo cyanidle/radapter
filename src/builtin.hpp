@@ -22,6 +22,15 @@ inline void Push(lua_State* L, radapter::LuaValue const& val) {
 
 namespace radapter::builtin {
 
+namespace plugins {
+struct Entry {
+    char const* name;
+    PluginInit init;
+};
+extern Entry const* selected;
+extern size_t const selectedCount;
+}
+
 int traceback(lua_State* L) noexcept;
 
 namespace help {

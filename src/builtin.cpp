@@ -533,15 +533,6 @@ string_view builtin::help::Sep(lua_State* L, int idx, int argNum, const char* fn
     return sep;
 }
 
-#ifdef RADAPTER_STATIC
-
-int builtin::api::LoadPlugin(lua_State *)
-{
-    Raise("load_plugin() disabled: radapter-sdk is built as static");
-}
-
-#else
-
 static thread_local string pluginError;
 
 void radapter::PluginError(string msg) {
@@ -551,6 +542,34 @@ void radapter::PluginError(string msg) {
 string radapter::PluginTakeError() {
     return std::exchange(pluginError, string{});
 }
+
+int radapter::RunPluginEntry(Instance* inst, PluginInit init, Value const* args, size_t argc, int ver_minor) noexcept
+{
+    if (inst->PluginCompatabilityVersion() != ver_minor) {
+        PluginError("built for a different radapter version");
+        return RadapterPluginVersionMismatch;
+    }
+    try {
+        vector<Value> list;
+        if (argc) {
+            list.assign(args, args + argc);
+        }
+        init(inst, list);
+        return 0;
+    } catch (std::exception& e) {
+        PluginError(e.what());
+        return RadapterPluginFailed;
+    }
+}
+
+#ifdef RADAPTER_STATIC
+
+int builtin::api::LoadPlugin(lua_State *)
+{
+    Raise("load_plugin() disabled: radapter-sdk is built as static");
+}
+
+#else
 
 namespace {
 

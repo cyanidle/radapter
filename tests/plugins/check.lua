@@ -8,6 +8,10 @@ if mode == "load" then
         local ok, err = pcall(load_plugin, alias)
         assert(not ok and err:find("already loaded", 1, true), tostring(err))
     end
+    local rows, err = Sql { type = "test", db = "x" }:Exec("hello"):await()
+    assert(err == nil and rows[1][1] == "hello", "sql backend from plugin: " .. tostring(err))
+    local can = CAN { plugin = "testcan", device = "x" }
+    can:destroy()
     after(1000, function() error("Plugin worker did not emit") end)
     pipe(TestPlugin { delay = 1 }, function(msg)
         assert(msg.from_plugin == "Hello!")

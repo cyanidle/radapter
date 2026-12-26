@@ -5,6 +5,8 @@
 #include <vector>
 #include "builtin.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/can.hpp"
+#include "radapter/sql.hpp"
 #include "tags.hpp"
 
 #ifdef RADAPTER_GUI
@@ -35,6 +37,8 @@ struct radapter::Instance::Impl {
     LogLevel globalLevel = LogLevel::debug;
     std::map<string, LogLevel, std::less<>> perCat;
     std::map<string, ExtraSchema> schemas;
+    FactoryRegistry<sql::SqlBackendFactory> sqlBackends{"Sql: backend"};
+    FactoryRegistry<can::CanBackendFactory> canBackends{"CAN backend"};
     std::vector<LuaFunction> shutdownHandlers;
     bool shutdown = false;
     bool shutdownDone = false;

@@ -98,7 +98,7 @@ public:
         ICanWorker(inst, EnsureName(conf, fmt::format("{}:{}", conf.plugin, conf.device)), "can")
     {
         config = std::move(conf);
-        bus = OpenCanBackend(config, _Inst->GetLoop(), _Inst);
+        bus = OpenCanBackend(_Inst, config, _Inst->GetLoop());
         bus->SetOnFrame([this](BusFrame const& frame) {
             onFrame(frame);
         });

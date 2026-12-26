@@ -1,6 +1,7 @@
-#include "can_backend.hpp"
-#include "../../utils.hpp"
+#include "radapter/can.hpp"
+#include "utils.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/radapter.hpp"
 #include "radapter/logs.hpp"
 
 #if defined(__linux__)
@@ -292,4 +293,11 @@ std::shared_ptr<CanBackend> openSocketCan(CanConfig const& config, Loop* loop, I
 #endif
 }
 
+}
+
+RADAPTER_BUILTIN_PLUGIN(socketcan) {
+    radapter::can::RegisterCanBackend(radapter, "socketcan",
+        [](radapter::can::CanConfig const& config, radapter::Loop* loop, radapter::Instance* inst) {
+            return radapter::can::openSocketCan(config, loop, inst);
+        });
 }

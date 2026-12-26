@@ -138,28 +138,54 @@ protected:
 void RADAPTER_API PluginError(string msg);
 string RADAPTER_API PluginTakeError();
 
+using PluginInit = void(*)(Instance*, vector<Value> const&);
+int RADAPTER_API RunPluginEntry(Instance* inst, PluginInit init, Value const* args, size_t argc, int ver_minor) noexcept;
+
+/// Registry of named factories that plugins add to (workers, SQL/CAN backends, ...).
+template<typename Factory>
+class FactoryRegistry {
+public:
+    explicit FactoryRegistry(string kind) : kind(std::move(kind)) {}
+
+    void Register(string_view name, Factory factory) {
+        auto inserted = entries.emplace(string(name), std::move(factory)).second;
+        if (!inserted) {
+            Raise("{} '{}' is already registered", kind, name);
+        }
+    }
+    Factory const* Find(string_view name) const {
+        auto it = entries.find(name);
+        return it == entries.end() ? nullptr : &it->second;
+    }
+    vector<string> Names() const {
+        vector<string> names;
+        names.reserve(entries.size());
+        for (auto const& entry: entries) {
+            names.push_back(entry.first);
+        }
+        return names;
+    }
+
+private:
+    string kind;
+    map<string, Factory, std::less<>> entries;
+};
+
 }
 
 #define RadapterPluginVersionMismatch 1
 #define RadapterPluginFailed 2
 
 #define RADAPTER_PLUGIN(plugin, iid) \
-static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
-extern "C" RADAPTER_PLUGIN_EXPORT int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
-{ \
-    if (inst->PluginCompatabilityVersion() != radapter::VerMinor) { \
-        radapter::PluginError("built for a different radapter version"); \
-        return RadapterPluginVersionMismatch; \
+    static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
+    extern "C" RADAPTER_PLUGIN_EXPORT int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
+    { \
+        return radapter::RunPluginEntry(inst, &plugin##_radapterPluginInit, args, argc, radapter::VerMinor); \
     } \
-    try { \
-        std::vector<radapter::Value> list(args, args + argc); \
-        plugin##_radapterPluginInit(inst, list); \
-        return 0; \
-    } catch (std::exception& e) { \
-        radapter::PluginError(e.what()); \
-        return RadapterPluginFailed; \
-    } \
-} \
-static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
+    static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
+
+// A plugin linked into the SDK and initialized during Instance construction.
+#define RADAPTER_BUILTIN_PLUGIN(name) \
+    void radapter_builtin_plugin_##name(radapter::Instance* radapter, [[maybe_unused]] radapter::vector<radapter::Value> const& args)
 
 #endif //RADAPTER_WORKER_H
