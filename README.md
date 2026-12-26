@@ -255,7 +255,9 @@ global Qt library paths are changed. Extra Lua arguments still go to the plugin'
 Load failures include each attempted candidate and its Qt error.
 
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
-`RADAPTER_STATIC=OFF` (static SDK builds do not support runtime plugins). Install
+`RADAPTER_STATIC=OFF` (static SDK builds do not support runtime plugins unless
+built with `RADAPTER_MUSL=ON` + `RADAPTER_PLUGINS_WITH_SOLO=ON`, see
+[Fully static musl build](#fully-static-musl-build)). Install
 application plugins under `/usr/lib/radapter/plugins`. Their dependencies,
 including `libradapter-sdk.so`, must still be discoverable by the OS dynamic
 linker; plugin lookup does not configure dependency search paths.
@@ -273,6 +275,33 @@ cmake --build build -j $(nproc)
 ```
 
 JIT mode targets Lua 5.1. Embedded scripts ship as source rather than bytecode.
+
+## Fully static musl build
+
+Clang only, Linux, headless. musl 1.2.6, libc++/libc++abi/libunwind (from LLVM
+sources) and LuaJIT are fetched and built from source; the result is a fully
+static executable (`ldd` reports "not a dynamic executable").
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DRADAPTER_GUI=OFF -DRADAPTER_STATIC=ON \
+    -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
+    -DRADAPTER_MUSL=ON -DRADAPTER_STATIC_LIBCXX=ON \
+    -DRADAPTER_PLUGINS_WITH_SOLO=ON \
+    -DRADAPTER_SQL_PLUGINS=sqlite \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build -j $(nproc)
+```
+
+`RADAPTER_MUSL` implies `RADAPTER_STATIC_LIBCXX` and forbids `RADAPTER_PREFER_SYSTEM_LIBS=ON`
+(plus the `pq` SQL backend and the ROS2 plugin). A local musl tarball can be passed
+as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`.
+
+`RADAPTER_PLUGINS_WITH_SOLO` restores runtime plugins (otherwise `RADAPTER_STATIC`
+disables them) by routing `dlopen`/`dlsym` through the [solo](https://github.com/pg83/solo)
+ELF loader: the executable exports its own symbols to solo, and plugins are
+`-nostdlib` DSOs resolving SDK symbols from it. The symbols are read from the
+executable's static symbol table, so do not strip the binary when using plugins.
 
 ## Examples
 

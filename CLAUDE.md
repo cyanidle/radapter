@@ -91,7 +91,23 @@ off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
   `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the DEB variant.
 - `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (tools/embed) for
   cross-compiles; the normal build builds and runs the tool itself.
-- `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins**.
+- `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (unless
+  `RADAPTER_PLUGINS_WITH_SOLO` is also set).
+- `RADAPTER_STATIC_LIBCXX` (Clang, Linux, headless) — link C++ statically against
+  libc++/libc++abi/libunwind built from the LLVM sources (fetched via CPM, built in the
+  build graph as custom commands under `deps/StaticRuntime.cmake`, archives under
+  `${CMAKE_BINARY_DIR}/_deps/runtime/libcxx/`).
+- `RADAPTER_MUSL` (Clang, Linux, headless, native, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, no
+  `pq`, no `RADAPTER_ROS2`) — target musl 1.2.6 built from source into a sysroot (at
+  configure time, needed for link probes) and link a fully static executable; implies
+  `RADAPTER_STATIC_LIBCXX`; LuaJIT is built from source in the build graph too. The
+  tarball is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>`
+  uses a local copy.
+- `RADAPTER_PLUGINS_WITH_SOLO` (requires `RADAPTER_MUSL`) — re-enables runtime plugins
+  through the solo ELF loader (`dlopen`/`dlsym` on the static executable). The exe
+  registers its own dynamic symbols with solo (`src/plugin_provider.cpp`); a plugin is a
+  plain `-nostdlib` DSO that lists `libradapter-sdk.so` in DT_NEEDED (a stub target with
+  that name satisfies the link and solo routes it to the exe).
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
 - `RADAPTER_SQL_PLUGINS` (default `sqlite;pq`) / `RADAPTER_CAN_PLUGINS` (default
   `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into

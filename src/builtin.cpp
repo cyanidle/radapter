@@ -13,7 +13,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#ifdef RADAPTER_PLUGINS_WITH_SOLO
+#include "dlfcn.h"
+#include "plugin_provider.hpp"
+#else
 #include <dlfcn.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -562,7 +567,7 @@ int radapter::RunPluginEntry(Instance* inst, PluginInit init, Value const* args,
     }
 }
 
-#ifdef RADAPTER_STATIC
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_PLUGINS_WITH_SOLO)
 
 int builtin::api::LoadPlugin(lua_State *)
 {
@@ -679,6 +684,9 @@ string canonicalKey(string const& path) {
 
 int builtin::api::LoadPlugin(lua_State *L)
 {
+#ifdef RADAPTER_PLUGINS_WITH_SOLO
+    RegisterExeSymbols();
+#endif
     size_t len;
     auto* _path = luaL_checklstring(L, 1, &len);
     string path(_path, len);

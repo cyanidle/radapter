@@ -1,0 +1,22 @@
+--- a/src/efsw/FileWatcherInotify.cpp	2026-12-27 00:25:04.278351815 +0200
++++ b/src/efsw/FileWatcherInotify.cpp	2026-12-27 00:25:04.292026902 +0200
+@@ -7,7 +7,10 @@
+ #include <fcntl.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <stdint.h>
++#include <sys/select.h>
+ #include <sys/stat.h>
++#include <sys/time.h>
+ #include <unistd.h>
+ 
+ #ifdef EFSW_INOTIFY_NOSYS
+@@ -270,7 +273,7 @@
+ 	WatchMap::iterator wit;
+ 
+ 	WatcherInotify* currentMoveFrom = NULL;
+-	u_int32_t currentMoveCookie = -1;
++	uint32_t currentMoveCookie = -1;
+ 	bool lastWasMovedFrom = false;
+ 	std::string prevOldFileName;
+ 

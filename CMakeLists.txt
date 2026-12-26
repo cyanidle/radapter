@@ -25,6 +25,10 @@ option(RADAPTER_PREFER_SYSTEM_LIBS
     "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" OFF)
 option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
+option(RADAPTER_STATIC_LIBCXX "Build and link libc++ statically (Clang only)" OFF)
+option(RADAPTER_MUSL "Target musl libc built from source; fully static binary (Clang only)" OFF)
+option(RADAPTER_PLUGINS_WITH_SOLO
+    "Load plugins through the solo ELF loader (requires RADAPTER_MUSL)" OFF)
 
 # Builtin backend plugins are linked into radapter-sdk; excluded plugins are not
 # compiled and their dependencies are not required.
@@ -145,6 +149,9 @@ if (RADAPTER_GUI)
     find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
     set(CMAKE_AUTOMOC ON)
 endif()
+
+include(deps/StaticRuntime.cmake)
+radapter_setup_static_runtime()
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
 include(deps/Ssl.cmake)
@@ -301,6 +308,13 @@ if ("pq" IN_LIST RADAPTER_SQL_PLUGINS)
     list(APPEND RADAPTER_PLUGIN_LIBS radapter::pq)
 endif()
 
+if (RADAPTER_PLUGINS_WITH_SOLO)
+    radapter_setup_solo(RADAPTER_SOLO_INCLUDE_DIR RADAPTER_SOLO_TARGET RADAPTER_SOLO_RUNTIME_TARGET)
+    add_dependencies(radapter_runtime_build ${RADAPTER_SOLO_RUNTIME_TARGET})
+    target_compile_definitions(radapter-sdk PRIVATE RADAPTER_PLUGINS_WITH_SOLO)
+    target_include_directories(radapter-sdk PRIVATE ${RADAPTER_SOLO_INCLUDE_DIR})
+endif()
+
 target_link_libraries(radapter-sdk PRIVATE
     rpcxx-json
     radapter-luafs
@@ -315,6 +329,9 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::pcre2
     Boost::uuid
     Boost::coroutine2)
+if (RADAPTER_PLUGINS_WITH_SOLO)
+    target_link_libraries(radapter-sdk PRIVATE ${RADAPTER_SOLO_TARGET})
+endif()
 
 if (RADAPTER_GUI AND CMAKE_BUILD_TYPE MATCHES "Debug")
     target_compile_definitions(radapter-sdk PUBLIC QT_QML_DEBUG)
@@ -334,7 +351,27 @@ function(create_radapter_plugin name)
     cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${args}" "${multi_args}")
 
     add_library(${name} SHARED ${ARG_FILES})
-    target_link_libraries(${name} PUBLIC radapter-sdk)
+    if (RADAPTER_MUSL AND RADAPTER_PLUGINS_WITH_SOLO)
+        # a musl plugin is a plain ELF DSO: the SDK, libc and libc++ symbols
+        # it imports resolve from the executable through the solo loader. Its
+        # DT_NEEDED names the static provider the executable registers.
+        if (NOT TARGET radapter_plugin_provider)
+            # a stub libradapter-sdk.so: the plugin links against radapter-sdk
+            # as usual and solo satisfies the soname from the executable's
+            # registered symbols
+            set(stub_src "${CMAKE_BINARY_DIR}/_info/radapter_provider_stub.c")
+            file(WRITE "${stub_src}" "int radapter_provider_anchor = 0;\n")
+            add_library(radapter_plugin_provider SHARED "${stub_src}")
+            set_target_properties(radapter_plugin_provider PROPERTIES OUTPUT_NAME radapter-sdk)
+            target_link_options(radapter_plugin_provider PRIVATE -nostdlib)
+        endif()
+        radapter_usage_include_dirs(radapter-sdk RADAPTER_PLUGIN_INCLUDES)
+        target_include_directories(${name} PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
+        target_link_options(${name} PRIVATE -nostdlib -Wl,--no-as-needed)
+        target_link_libraries(${name} PRIVATE radapter_plugin_provider)
+    else()
+        target_link_libraries(${name} PUBLIC radapter-sdk)
+    endif()
 endfunction()
 
 if (NOT RADAPTER_SDK_ONLY)
@@ -345,18 +382,22 @@ if (NOT RADAPTER_SDK_ONLY)
         radapter-sdk)
     install(TARGETS radapter EXPORT radapter-config COMPONENT radapter_runtime)
 
-    create_radapter_plugin(radapter_test_plugin
-        FILES plugins/test.cpp
-    )
+    if (NOT RADAPTER_STATIC OR RADAPTER_PLUGINS_WITH_SOLO)
+        create_radapter_plugin(radapter_test_plugin
+            FILES plugins/test.cpp
+        )
 
-    create_radapter_plugin(radapter_bench_plugin
-        FILES bench/bench_plugin.cpp
-    )
+        create_radapter_plugin(radapter_bench_plugin
+            FILES bench/bench_plugin.cpp
+        )
+    endif()
 
-    add_custom_target(bench
-        COMMAND $<TARGET_FILE:radapter> ${CMAKE_CURRENT_SOURCE_DIR}/bench/run_all.lua
-        DEPENDS radapter radapter_bench_plugin
-        USES_TERMINAL)
+    if (NOT RADAPTER_STATIC)
+        add_custom_target(bench
+            COMMAND $<TARGET_FILE:radapter> ${CMAKE_CURRENT_SOURCE_DIR}/bench/run_all.lua
+            DEPENDS radapter radapter_bench_plugin
+            USES_TERMINAL)
+    endif()
 endif()
 
 if (RADAPTER_ROS2)
@@ -365,6 +406,13 @@ endif()
 
 
 enable_testing()
+
+if (NOT RADAPTER_SDK_ONLY AND RADAPTER_PLUGINS_WITH_SOLO)
+    add_test(NAME plugin_solo
+        COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/check.lua load
+            radapter_test_plugin $<TARGET_FILE_DIR:radapter> $<TARGET_FILE:radapter_test_plugin>)
+    set_tests_properties(plugin_solo PROPERTIES TIMEOUT 30)
+endif()
 
 if (NOT RADAPTER_SDK_ONLY AND NOT RADAPTER_STATIC)
     add_test(NAME plugin_search
@@ -492,6 +540,10 @@ if (NOT RADAPTER_SDK_ONLY)
         )
         add_dependencies(test_golden_all test_golden_${golden_name})
     endforeach()
+endif()
+
+if (TARGET radapter_runtime_build)
+    radapter_add_runtime_dependencies(${CMAKE_SOURCE_DIR})
 endif()
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

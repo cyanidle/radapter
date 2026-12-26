@@ -7,6 +7,7 @@ CPMAddPackage(NAME efsw
   GIT_TAG 0c70ed2
   PATCHES
     ./efsw-char32.patch
+    ./efsw-musl.patch
 )
 
 
@@ -66,6 +67,32 @@ target_link_libraries(efsw-static PUBLIC Threads::Threads)
 include(../cmake/SystemLink.cmake)
 
 if (RADAPTER_JIT OR RADAPTER_JIT_STATIC) #libluajit2-5.1-dev
+  if (RADAPTER_MUSL)
+    # the system LuaJIT is a glibc build; a musl static binary needs its own
+    CPMAddPackage(NAME luajit
+      URL "https://github.com/LuaJIT/LuaJIT/archive/${RADAPTER_LUAJIT_COMMIT}.tar.gz"
+      URL_HASH SHA256=${RADAPTER_LUAJIT_SHA256}
+      DOWNLOAD_ONLY YES
+    )
+    set(luajit_build_dir "${RADAPTER_RUNTIME_DIR}/luajit")
+    set(luajit_archive "${luajit_build_dir}/src/libluajit.a")
+    add_custom_command(OUTPUT "${luajit_archive}"
+      COMMAND ${CMAKE_COMMAND} -E copy_directory "${luajit_SOURCE_DIR}" "${luajit_build_dir}"
+      COMMAND ${CMAKE_COMMAND} -E chdir "${luajit_build_dir}/src"
+        "${RADAPTER_MAKE_EXE}" -j${RADAPTER_RT_JOBS}
+        BUILDMODE=static libluajit.a
+        "CC=${CMAKE_C_COMPILER} ${RADAPTER_MUSL_FLAGS}"
+        "HOST_CC=${CMAKE_C_COMPILER}"
+        TARGET_SYS=Linux
+      COMMENT "Building LuaJIT (musl)"
+      VERBATIM)
+    add_custom_target(radapter_runtime_luajit DEPENDS "${luajit_archive}")
+    add_dependencies(radapter_runtime_build radapter_runtime_luajit)
+    add_library(radapter-lua INTERFACE)
+    target_include_system_directories(radapter-lua INTERFACE "${luajit_build_dir}/src")
+    target_link_libraries(radapter-lua INTERFACE
+      "${luajit_build_dir}/src/libluajit.a" ${CMAKE_DL_LIBS} m)
+  else()
   find_package(luajit)
   if (luajit_FOUND)
     add_library(radapter-lua INTERFACE)
@@ -77,11 +104,21 @@ if (RADAPTER_JIT OR RADAPTER_JIT_STATIC) #libluajit2-5.1-dev
     target_include_system_directories(radapter-lua INTERFACE ${LJIT_INCLUDE_DIRS})
     target_link_directories(radapter-lua INTERFACE ${LJIT_LIBRARY_DIRS})
     if (RADAPTER_JIT_STATIC)
-      target_link_libraries(radapter-lua INTERFACE ${LJIT_STATIC_LIBRARIES})
+      # a bare -lluajit-5.1 picks the shared object when both are installed
+      find_file(RADAPTER_LUAJIT_STATIC NAMES libluajit-5.1.a libluajit.a
+          PATHS ${LJIT_LIBRARY_DIRS} NO_DEFAULT_PATH)
+      if (NOT RADAPTER_LUAJIT_STATIC)
+        message(FATAL_ERROR "RADAPTER_JIT_STATIC requires a static LuaJIT archive "
+            "(libluajit-5.1.a) in ${LJIT_LIBRARY_DIRS}; install libluajit2-5.1-dev")
+      endif()
+      set(_luajit_extra ${LJIT_STATIC_LIBRARIES})
+      list(REMOVE_ITEM _luajit_extra luajit-5.1 luajit)
+      target_link_libraries(radapter-lua INTERFACE ${RADAPTER_LUAJIT_STATIC} ${_luajit_extra})
     else() #RADAPTER_JIT
       target_link_libraries(radapter-lua INTERFACE ${LJIT_LIBRARIES})
     endif()
   endif()
+  endif() #RADAPTER_MUSL
 else()
   CPMAddPackage(NAME lua
     URL https://www.lua.org/ftp/lua-5.4.7.tar.gz
@@ -374,21 +411,34 @@ if (NOT TARGET radapter::curl)
         set(ZLIB_LIBRARY_RELEASE ${_zlib_library} CACHE FILEPATH "zlib library" FORCE)
         set(ZLIB_LIBRARY ${_zlib_library} CACHE FILEPATH "zlib library" FORCE)
     endif()
+    set(_curl_options
+        "BUILD_CURL_EXE OFF"
+        "BUILD_TESTING OFF"
+        "BUILD_EXAMPLES OFF"
+        "CURL_DISABLE_INSTALL ON"
+        "CURL_USE_OPENSSL ON"
+        "HTTP_ONLY ON"
+        "CURL_USE_LIBPSL OFF"
+        "CURL_BROTLI OFF"
+        "CURL_ZSTD OFF"
+        "USE_LIBIDN2 OFF"
+    )
+    if (RADAPTER_MUSL)
+        # the musl sysroot has none of these; the probes would find the host's
+        # glibc libraries and fail to link
+        list(APPEND _curl_options
+            "CURL_DISABLE_LDAP ON"
+            "CURL_DISABLE_LDAPS ON"
+            "CURL_USE_LIBSSH2 OFF"
+            "CURL_USE_LIBSSH OFF"
+            "USE_NGHTTP2 OFF"
+        )
+    endif()
     CPMAddPackage(NAME curl
         GITHUB_REPOSITORY curl/curl
         GIT_TAG curl-8_24_0
         GIT_SHALLOW YES
-        OPTIONS
-            "BUILD_CURL_EXE OFF"
-            "BUILD_TESTING OFF"
-            "BUILD_EXAMPLES OFF"
-            "CURL_DISABLE_INSTALL ON"
-            "CURL_USE_OPENSSL ON"
-            "HTTP_ONLY ON"
-            "CURL_USE_LIBPSL OFF"
-            "CURL_BROTLI OFF"
-            "CURL_ZSTD OFF"
-            "USE_LIBIDN2 OFF"
+        OPTIONS ${_curl_options}
     )
     if (TARGET libcurl_static)
         radapter_alias(curl libcurl_static)

@@ -23,7 +23,6 @@ namespace {
 
 class SocketCanBackend final : public CanBackend, public std::enable_shared_from_this<SocketCanBackend> {
     Loop* loop = nullptr;
-    Instance* inst = nullptr;
     string device;
     int fd = -1;
     Loop::Id pollId = 0;
@@ -34,7 +33,7 @@ class SocketCanBackend final : public CanBackend, public std::enable_shared_from
 
 public:
     SocketCanBackend(CanConfig const& config, Loop* loop, Instance* inst) :
-        loop(loop), inst(inst), device(config.device), canFd(config.can_fd.value)
+        loop(loop), device(config.device), canFd(config.can_fd.value)
     {
         filters = FiltersFromConfig(config.filters.value);
         if (config.bitrate) {
