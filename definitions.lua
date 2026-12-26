@@ -37,8 +37,9 @@ function set(table, key, value, sep) end
 function get_arg(name, ...) end
 
 ---Fail on a named CLI argument missing from the given declaration table (its
----keys are the accepted names). After split_args(), an unknown key is almost
----always a typo.
+---keys are the accepted names). An unknown key in `args` is almost always a
+---typo, and the default the script silently falls back to is never what the
+---operator meant.
 ---@param spec table
 function check_args(spec) end
 

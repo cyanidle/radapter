@@ -83,12 +83,12 @@ function get_arg(name, ...)
     error(("missing CLI argument '%s'"):format(tostring(name)), 2)
 end
 
----Fail on a named CLI argument the script did not declare. After
----split_args(), an unknown key in `args` is almost always a typo, and the
----default the script silently falls back to is never what the operator
----meant. `spec` is the table of accepted argument names (its keys); only
----string keys are checked. Shown by nothing in the engine — the script's
----top-of-file comment is the human-facing interface.
+---Fail on a named CLI argument the script did not declare. An unknown key in
+---`args` is almost always a typo, and the default the script silently falls
+---back to is never what the operator meant. `spec` is the table of accepted
+---argument names (its keys); only string keys are checked. Shown by nothing
+---in the engine — the script's top-of-file comment is the human-facing
+---interface.
 ---@param spec table
 function check_args(spec)
     assert(type(spec) == "table", "table expected as first arg")

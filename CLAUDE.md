@@ -103,10 +103,10 @@ other flags must be added to the argparse parser and read after `cli.parse_args(
 do not add new flags to the pre-scan loop.
 
 `get_arg(name_or_index, ...)` (in `src/scripts/builtins.lua`) is how scripts read the
-CLI. The engine splits the raw tokens before any user code — `key=value` (key of
+CLI. The engine splits the raw tokens in C++ before any user code — `key=value` (key of
 `[a-zA-Z0-9_-]+`) becomes `args.key`, everything else stays positional in the array
-part — in a one-shot `do` block that leaves no helper global behind, so scripts cannot
-re-run the reshape. `get_arg` fails on a missing argument unless an explicit fallback
+part — and registers the resulting table as `args`, so scripts cannot re-run the
+reshape. `get_arg` fails on a missing argument unless an explicit fallback
 is given (pass `nil` for an optional default); `check_args(spec)` rejects unknown named
 keys.
 

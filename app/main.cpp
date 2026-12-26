@@ -53,6 +53,28 @@ static bool g_reloading = false;
 static bool g_exited = false;
 static int g_exit_code = 0;
 
+// Runs before any user code so scripts see `args` already split and cannot re-run it.
+static radapter::Value buildCliArgs(radapter::Instance* inst, Strings const& tokens) {
+    auto L = inst->LuaState();
+    auto args = radapter::Value::Map(L);
+    for (auto const& token: tokens) {
+        auto eq = token.find('=');
+        bool named = eq != std::string::npos && eq > 0;
+        for (size_t i = 0; named && i < eq; ++i) {
+            auto c = token[i];
+            named = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '_' || c == '-';
+        }
+        if (named) {
+            args.Set(std::string_view(token.data(), eq),
+                     radapter::Value::From(L, std::string_view(token.data() + eq + 1, token.size() - eq - 1)));
+        } else {
+            args.Append(radapter::Value::From(L, std::string_view(token)));
+        }
+    }
+    return args;
+}
+
 static std::string executablePath() {
 #ifdef _WIN32
     char buf[MAX_PATH * 4];
@@ -278,36 +300,6 @@ public:
             std::exit(0);
         }
 
-        inst->RegisterGlobal("args", radapter::Value::From(inst->_L, config->lua_args));
-        // key=value CLI tokens become args.<key> before any user code runs; the
-        // array part keeps the positional tokens. A bare `do` block leaves no
-        // helper global behind: scripts read `args` and get_arg(), nothing else.
-        inst->Eval(R"lua(
-do
-    local tokens, count = {}, 0
-    for i = 1, #args do tokens[#tokens + 1] = args[i]; args[i] = nil end
-    for _, token in ipairs(tokens) do
-        local key, value = token:match("^([%w%-_]+)=(.*)$")
-        if key then
-            args[key] = value
-        else
-            count = count + 1
-            args[count] = token
-        end
-    end
-end
-)lua");
-
-        // --pre-script runs before any user script (and re-runs on every reload); local
-        // filesystem only, takes no args of its own.
-        if (auto ps = config->cli.present("pre-script")) {
-            inst->EvalFile(radapter::fs::u8path(*ps));
-        }
-
-        for (auto& e: config->exprs) {
-            inst->Eval(e);
-        }
-
         bool debug = config->cli["debug"] == true;
         bool debugVscode = config->cli["debug-vscode"] == true;
 
@@ -317,6 +309,18 @@ end
             opts.port = config->cli.get<uint16_t>("debug-port");
             opts.vscode = debugVscode;
             inst->DebuggerConnect(opts);
+        }
+
+        inst->RegisterGlobal("args", buildCliArgs(inst.get(), config->lua_args));
+
+        // --pre-script runs before any user script (and re-runs on every reload); local
+        // filesystem only, takes no args of its own.
+        if (auto ps = config->cli.present("pre-script")) {
+            inst->EvalFile(radapter::fs::u8path(*ps));
+        }
+
+        for (auto& e: config->exprs) {
+            inst->Eval(e);
         }
 
         if (auto f = config->cli.present("file")) {
