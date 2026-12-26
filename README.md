@@ -93,8 +93,9 @@ build/bin/radapter tests/smoke.lua   # smoke test (self-checking, no hardware ne
 Set `CPM_SOURCE_CACHE=$HOME/.cache/CPM` to cache dependencies across builds.
 
 TLS is fetched and built in-tree as a slim AWS-LC, so no OpenSSL development packages
-are needed. Pass `-D RADAPTER_PREFER_SYSTEM_LIBS=ON` to build against the system
-OpenSSL and the other installed CPM dependencies instead (needs `libssl-dev`).
+are needed. Pass `-D RADAPTER_PREFER_SYSTEM_LIBS=ON` to use the system OpenSSL (when
+installed, needs `libssl-dev`) and the other installed CPM dependencies; a missing
+library still falls back to the fetched copy.
 
 GUI support is detected, not assumed: `RADAPTER_GUI` defaults to `AUTO`, and the plain
 configure above builds with GUI when `qt6-base-dev` / `qt6-declarative-dev` are installed

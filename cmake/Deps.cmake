@@ -210,6 +210,9 @@ if (NOT TARGET radapter::websockets)
     set(LWS_WITH_SHARED OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_SSL ON CACHE BOOL "" FORCE)
     set(DISABLE_WERROR ON CACHE BOOL "" FORCE)
+    set(_lws_awslc_missing_probes
+        EVP_aes_128_wrap EVP_aes_128_xts SSL_CTX_EVP_PKEY_new_raw_private_key
+        SSL_CTX_load_verify_dir SSL_CTX_load_verify_file)
     if (RADAPTER_FETCHED_SSL)
         set(LWS_WITH_AWSLC ON CACHE BOOL "" FORCE)
         set(LWS_WITH_BORINGSSL OFF CACHE BOOL "" FORCE)
@@ -217,10 +220,16 @@ if (NOT TARGET radapter::websockets)
         set(LWS_OPENSSL_INCLUDE_DIRS "${RADAPTER_FETCHED_SSL_INCLUDE_DIR}" CACHE PATH "" FORCE)
         # lws probes by linking, which at configure time resolves the host's OpenSSL:
         # these APIs aws-lc lacks would be reported present and then fail the build
-        foreach(_lws_missing
-                EVP_aes_128_wrap EVP_aes_128_xts SSL_CTX_EVP_PKEY_new_raw_private_key
-                SSL_CTX_load_verify_dir SSL_CTX_load_verify_file)
-            set(LWS_HAVE_${_lws_missing} "" CACHE INTERNAL "" FORCE)
+        foreach(_lws_probe IN LISTS _lws_awslc_missing_probes)
+            set(LWS_HAVE_${_lws_probe} "" CACHE INTERNAL "" FORCE)
+        endforeach()
+    else()
+        # switching the tree from fetched to system SSL: drop the forced results so
+        # lws probes them again
+        foreach(_lws_probe IN LISTS _lws_awslc_missing_probes)
+            if (DEFINED LWS_HAVE_${_lws_probe} AND "${LWS_HAVE_${_lws_probe}}" STREQUAL "")
+                unset(LWS_HAVE_${_lws_probe} CACHE)
+            endif()
         endforeach()
     endif()
     set(LWS_WITHOUT_CLIENT OFF CACHE BOOL "" FORCE)

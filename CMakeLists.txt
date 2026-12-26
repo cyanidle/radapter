@@ -35,7 +35,7 @@ endif()
 option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
 option(RADAPTER_ROS2 "Develop ROS2 plugin" OFF)
 option(RADAPTER_PREFER_SYSTEM_LIBS
-    "Use installed system libraries when found; a CPM fetch is the fallback" OFF)
+    "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" OFF)
 
 if (RADAPTER_JIT_STATIC)
     set(RADAPTER_JIT ON)

@@ -54,8 +54,8 @@ System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for th
 build, the Qt6 dev packages (`qt6-base-dev qt6-declarative-dev qt6-charts-dev
 qml6-module-qtquick-controls`). TLS is fetched and built in-tree as small-aws-lc
 (`cmake/Ssl.cmake`, exposed as `OpenSSL::SSL`/`OpenSSL::Crypto` and `radapter::ssl`);
-`RADAPTER_PREFER_SYSTEM_LIBS=ON` uses the system OpenSSL (then `libssl-dev`) and the
-system copies of the CPM deps when installed. Full list in README.md.
+`RADAPTER_PREFER_SYSTEM_LIBS=ON` prefers the system OpenSSL (then `libssl-dev`) and the
+system copies of the CPM deps when installed, falling back to the fetch. Full list in README.md.
 
 ### DEB packaging
 

@@ -1,13 +1,25 @@
-# TLS stack. RADAPTER_PREFER_SYSTEM_LIBS=ON uses the installed OpenSSL; otherwise
-# a slim AWS-LC (https://github.com/kelbon/small-aws-lc) is fetched and built
-# in-tree. Both expose OpenSSL::SSL / OpenSSL::Crypto, so hiredis, curl and
-# libwebsockets need no per-backend branch, and radapter::ssl / radapter::crypto
-# for the SDK.
-if (RADAPTER_PREFER_SYSTEM_LIBS)
-    find_package(OpenSSL REQUIRED)
-    set(RADAPTER_FETCHED_SSL OFF)
-    message(STATUS "radapter: ssl <- system (OpenSSL ${OPENSSL_VERSION})")
+# TLS stack. A slim AWS-LC (https://github.com/kelbon/small-aws-lc) is fetched and
+# built in-tree unless the system OpenSSL is found (always in
+# RADAPTER_PREFER_SYSTEM_LIBS mode) or the superproject already provided
+# OpenSSL::SSL / OpenSSL::Crypto. Both backends expose those two targets, so
+# hiredis, curl and libwebsockets need no per-backend branch, and radapter::ssl /
+# radapter::crypto for the SDK.
+set(radapter_use_fetched_ssl OFF)
+set(RADAPTER_FETCHED_SSL OFF)
+if (TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
+    message(STATUS "radapter: ssl <- OpenSSL::SSL/OpenSSL::Crypto already provided")
+elseif (RADAPTER_PREFER_SYSTEM_LIBS)
+    find_package(OpenSSL QUIET)
+    if (TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
+        message(STATUS "radapter: ssl <- system (OpenSSL ${OPENSSL_VERSION})")
+    else()
+        set(radapter_use_fetched_ssl ON)
+    endif()
 else()
+    set(radapter_use_fetched_ssl ON)
+endif()
+
+if (radapter_use_fetched_ssl)
     # aws-lc reads the cache-level ENABLE_CLANG_TIDY and points clang-tidy at a .clang-tidy
     # the slim tree does not ship
     set(ENABLE_CLANG_TIDY OFF)
