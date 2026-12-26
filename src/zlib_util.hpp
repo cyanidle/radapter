@@ -52,6 +52,8 @@ inline Bytes ZstdCompress(string_view data, int level = -1) {
     return Bytes(std::move(out));
 }
 
+// Only frames that declare their content size (ZstdCompress always does); a
+// streamed frame without one is rejected rather than decoded incrementally.
 inline Bytes ZstdUncompress(Bytes const& in) {
     unsigned long long expected = ZSTD_getFrameContentSize(in.data(), in.size());
     if (expected == ZSTD_CONTENTSIZE_ERROR) {

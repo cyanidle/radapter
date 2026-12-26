@@ -24,15 +24,12 @@
 
 namespace radapter::ws {
 
-using WsProtocol = wire::Protocol;
-using WsCompression = wire::Compression;
-
 struct WsConfig : WorkerConfig {
     WithDefault<string> origin = "radapter";
     WithDefault<string> cert_file = "";
     WithDefault<string> key_file = "";
-    optional<WsCompression> compression;
-    WithDefault<WsProtocol> protocol = wire::json;
+    optional<wire::Compression> compression;
+    WithDefault<wire::Protocol> protocol = wire::json;
     WithDefault<int> compression_level = -1;
 };
 
