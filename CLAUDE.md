@@ -73,9 +73,10 @@ cmake -G Ninja -D CMAKE_BUILD_TYPE=Release -D RADAPTER_GUI=ON -D CMAKE_INSTALL_P
 cmake --build build-gui -j $(nproc) && (cd build-gui && cpack -G DEB)
 ```
 
-QML module deps (invisible to dpkg-shlibdeps) are declared explicitly in CMakeLists.txt
-via CPACK_DEBIAN_PACKAGE_DEPENDS. When adding new QML imports, update the
-RADAPTER_DEB_GUI_QML_DEPS list.
+Runtime dependencies are declared explicitly in `cmake/Packaging.cmake` (shlibdeps is
+off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
+`RADAPTER_DEB_GUI_QML_DEPS`. When adding new QML imports, update
+`RADAPTER_DEB_GUI_QML_DEPS`.
 
 ### Key CMake options
 

@@ -142,9 +142,11 @@ Both configure lines set `RADAPTER_GUI` explicitly on purpose: the default `AUTO
 the variant from whatever Qt is installed, and packaging must not.
 
 The packages install to `/usr/bin/radapter`, `/usr/lib/`, and `/usr/include/radapter/`.
-Shared library dependencies are auto-detected by `dpkg-shlibdeps`; QML module dependencies
-(`qml-module-qtquick2`, `qml-module-qtcharts`, etc.) are declared explicitly since they're
-loaded dynamically at runtime.
+Runtime dependencies are declared explicitly in `cmake/Packaging.cmake` (shlibdeps is
+off): the common set is `libc6`, `libstdc++6`, `libgcc-s1`, `libpq5` (the GUI variant
+adds the Qt6 C++ libraries and the QML modules loaded dynamically at runtime). With
+`RADAPTER_PREFER_SYSTEM_LIBS=ON` the matching system libraries (`libssl3`,
+`libpcre2-8-0`, ...) are shared and must be installed on the target.
 
 Built packages:
 - `build-headless/radapter-headless_3.0_amd64.deb`

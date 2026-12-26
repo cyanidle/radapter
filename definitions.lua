@@ -247,7 +247,7 @@ function json_encode(data, opts) end
 ---@return any
 function json_decode(json) end
 
----An immutable binary buffer (C++ QByteArray). This is how workers deliver binary
+---An immutable binary buffer (C++ radapter::Bytes). This is how workers deliver binary
 ---payloads to Lua (process stdout, serial reads, websocket binary frames, msgpack
 ---binary fields). Reading: `b[i]`/`b:byte(i)` return the byte value at a 1-based
 ---index (negative counts from the end, nil out of range), `#b` is the size.
