@@ -150,13 +150,37 @@ public:
 };
 
 static std::mutex g_states_mut;
-static std::unordered_map<Instance*, RosState*> g_states;
+static std::unordered_map<Instance*, std::shared_ptr<RosState>> g_states;
 
-static RosState* StateFor(Instance* inst) {
+static std::shared_ptr<RosState> StateFor(Instance* inst) {
     std::lock_guard lock(g_states_mut);
     auto it = g_states.find(inst);
     return it == g_states.end() ? nullptr : it->second;
 }
+
+// Anchors the ROS state to the instance lifetime: the worker is deleted by ~Instance
+// even when the instance never goes through Shutdown, releasing the executor thread
+// before the loop and the Lua state are torn down.
+class StateKeeper final : public radapter::Worker {
+    std::weak_ptr<RosState> m_state;
+public:
+    StateKeeper(Instance* inst, std::shared_ptr<RosState> state) :
+        Worker(inst, "ros2_state"),
+        m_state(state)
+    {
+    }
+    ~StateKeeper() override {
+        if (auto state = m_state.lock()) {
+            std::lock_guard lock(g_states_mut);
+            auto it = g_states.find(_Inst);
+            if (it != g_states.end() && it->second == state) {
+                g_states.erase(it);
+            }
+        }
+    }
+    void OnMsg(Value const&) override {
+    }
+};
 
 using MessageMembers = rosidl_typesupport_introspection_cpp::MessageMembers;
 using MessageMember = rosidl_typesupport_introspection_cpp::MessageMember;
@@ -218,7 +242,7 @@ static void* make_ros_msg(jv::Arena& arena, const MessageMembers* members) {
 class NodeWorker final : public radapter::Worker {
 
     Config m_config;
-    RosState* m_state;
+    std::shared_ptr<RosState> m_state;
     rclcpp::Node::SharedPtr m_node;
     std::vector<rclcpp::GenericSubscription::SharedPtr> m_subs;
 
@@ -429,7 +453,7 @@ RADAPTER_PLUGIN(Ros2, "radapter.plugins.Test") {
         argv.push_back(v.data());
     }
 
-    auto state = new RosState(radapter);
+    auto state = std::make_shared<RosState>(radapter);
     state->context = std::make_shared<rclcpp::Context>();
     state->context->init(argv.size(), argv.data(), init_options);
     auto exec_opts = rclcpp::ExecutorOptions{};
@@ -441,16 +465,9 @@ RADAPTER_PLUGIN(Ros2, "radapter.plugins.Test") {
         std::lock_guard lock(ros2::g_states_mut);
         ros2::g_states[radapter] = state;
     }
+    new ros2::StateKeeper(radapter, state);
     radapter->sigShutdownDone.connect([radapter]{
-        RosState* state = nullptr;
-        {
-            std::lock_guard lock(ros2::g_states_mut);
-            auto it = ros2::g_states.find(radapter);
-            if (it != ros2::g_states.end()) {
-                state = it->second;
-                ros2::g_states.erase(it);
-            }
-        }
-        delete state;
+        std::lock_guard lock(ros2::g_states_mut);
+        ros2::g_states.erase(radapter);
     });
 }

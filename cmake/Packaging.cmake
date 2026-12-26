@@ -43,7 +43,8 @@ set(RADAPTER_DEB_COMMON_DEPS
 # Fetched deps are linked statically; only the system-libs mode pulls them in
 # as shared libraries (zstd, pcre2, llhttp, ...).
 if(RADAPTER_PREFER_SYSTEM_LIBS)
-    string(APPEND RADAPTER_DEB_COMMON_DEPS ", libpcre2-8-0")
+    string(APPEND RADAPTER_DEB_COMMON_DEPS
+        ", libpcre2-8-0, libuv1, libzstd1, liblz4-1, libcurl4, zlib1g")
 endif()
 
 set(radapter_package_prefix "radapter")
