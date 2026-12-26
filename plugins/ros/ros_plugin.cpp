@@ -1,10 +1,14 @@
 ﻿#include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
-#include "radapter/qt_bridge.hpp"
+#include "radapter/loop.hpp"
 #include "rclcpp/rclcpp.hpp"
-#include <QMetaObject>
-#include <QCoreApplication>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <list>
 #include <memory_resource>
+#include <mutex>
+#include <unordered_map>
 #include <rosidl_typesupport_introspection_cpp/message_introspection.hpp>
 #include <rosidl_typesupport_introspection_cpp/service_introspection.hpp>
 #include <rosidl_typesupport_introspection_cpp/field_types.hpp>
@@ -36,19 +40,18 @@ using SrvTS = std::pair<TS, TS>;
 
 static thread_local RosState* _t_state;
 
-class RosState : public QObject
+class RosState
 {
-    Q_OBJECT
 public:
-    RosState(Instance* parent) : QObject(parent) {
-        inst = parent;
+    RosState(Instance* parent) : inst(parent) {
     }
 
-    QPointer<radapter::Instance> inst;
+    Instance* inst;
     rclcpp::executors::SingleThreadedExecutor::SharedPtr executor;
     rclcpp::Context::SharedPtr context;
     std::thread thread;
     std::unordered_map<std::string, std::shared_ptr<rcpputils::SharedLibrary>> libcache;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     void start() {
         thread = std::thread([this]{
@@ -59,6 +62,7 @@ public:
     }
 
     ~RosState() {
+        alive->store(false);
         context->shutdown("Shutdown");
         if (thread.joinable())
             thread.join();
@@ -77,7 +81,6 @@ public:
             rcutils_logging_console_output_handler(location, severity, name, timestamp, format, args);
             return;
         }
-        Instance* inst = _t_state->inst;
         char buffer[2048];
         int sz = vsnprintf(buffer, sizeof(buffer), format, *args);
         auto msg = std::string_view{buffer, (size_t)sz};
@@ -89,9 +92,16 @@ public:
         case RCUTILS_LOG_SEVERITY_ERROR: level = LogLevel::error; break;
         case RCUTILS_LOG_SEVERITY_FATAL: level = LogLevel::error; break;
         }
-        QMetaObject::invokeMethod(inst, [inst, level, name=std::string{"ros2:"}+name, msg=std::string{msg}]{
-            inst->Log(level, name.c_str(), "{}", fmt::make_format_args(msg));
-        }, Qt::ConnectionType::QueuedConnection);
+        auto* inst = _t_state->inst;
+        auto alive = _t_state->alive;
+        auto category = std::string{"ros2:"} + name;
+        auto text = std::string{msg};
+        inst->GetLoop()->Post([inst, alive, level, category = std::move(category), text = std::move(text)]{
+            if (!alive->load()) {
+                return;
+            }
+            inst->Log(level, category.c_str(), "{}", fmt::make_format_args(text));
+        });
     }
 
     TS get_typesupport(bool is_introspect, const std::string& package, const std::string& subfolder, const std::string& msg_name) {
@@ -113,38 +123,40 @@ public:
         return get_ts_func();
     }
 
-    TS get_msg_typesupport(bool is_introspection, std::string const& full_name) {
-        static QRegularExpression re("(\\w+)\\/msg\\/(\\w+)");
-        auto match = re.match(QString::fromStdString(full_name));
-        if (!match.hasMatch()) {
-            Raise("Invalid msg name: {}", full_name);
+    static std::pair<std::string, std::string> split_name(std::string const& full_name, char const* kind) {
+        auto first = full_name.find('/');
+        auto second = first == std::string::npos ? first : full_name.find('/', first + 1);
+        if (first == std::string::npos || second == std::string::npos
+            || full_name.find('/', second + 1) != std::string::npos
+            || full_name.compare(first + 1, second - first - 1, kind) != 0
+            || first == 0 || second == full_name.size() - 1)
+        {
+            Raise("Invalid {} name: {}", kind, full_name);
         }
-        return get_typesupport(is_introspection,
-            match.capturedView(1).toString().toStdString(),
-            "msg",
-            match.capturedView(2).toString().toStdString()
-        );
+        return { full_name.substr(0, first), full_name.substr(second + 1) };
+    }
+
+    TS get_msg_typesupport(bool is_introspection, std::string const& full_name) {
+        auto [pkg, msg] = split_name(full_name, "msg");
+        return get_typesupport(is_introspection, pkg, "msg", msg);
     }
 
     SrvTS get_srv_typesupport(bool is_introspection, std::string const& full_name) {
-        static QRegularExpression re("(\\w+)\\/srv\\/(\\w+)");
-        auto match = re.match(QString::fromStdString(full_name));
-        if (!match.hasMatch()) {
-            Raise("Invalid srv name: {}", full_name);
-        }
-        auto req = get_typesupport(is_introspection,
-            match.capturedView(1).toString().toStdString(),
-            "srv",
-            match.capturedView(2).toString().toStdString() + "_Request"
-        );
-        auto res = get_typesupport(is_introspection,
-            match.capturedView(1).toString().toStdString(),
-            "srv",
-            match.capturedView(2).toString().toStdString() + "_Response"
-        );
+        auto [pkg, srv] = split_name(full_name, "srv");
+        auto req = get_typesupport(is_introspection, pkg, "srv", srv + "_Request");
+        auto res = get_typesupport(is_introspection, pkg, "srv", srv + "_Response");
         return {req, res};
     }
 };
+
+static std::mutex g_states_mut;
+static std::unordered_map<Instance*, RosState*> g_states;
+
+static RosState* StateFor(Instance* inst) {
+    std::lock_guard lock(g_states_mut);
+    auto it = g_states.find(inst);
+    return it == g_states.end() ? nullptr : it->second;
+}
 
 using MessageMembers = rosidl_typesupport_introspection_cpp::MessageMembers;
 using MessageMember = rosidl_typesupport_introspection_cpp::MessageMember;
@@ -204,7 +216,6 @@ static void* make_ros_msg(jv::Arena& arena, const MessageMembers* members) {
 }
 
 class NodeWorker final : public radapter::Worker {
-    Q_OBJECT
 
     Config m_config;
     RosState* m_state;
@@ -216,24 +227,23 @@ class NodeWorker final : public radapter::Worker {
         const rosidl_message_type_support_t* ts;
         const rosidl_message_type_support_t* its;
     };
-    std::unordered_map<QString, PubState> m_pubs;
+    std::unordered_map<std::string, PubState> m_pubs;
 
     struct ClientState {
         rclcpp::GenericClient::SharedPtr client;
         SrvTS ts;
         SrvTS its;
     };
-    std::unordered_map<QString, ClientState> m_clients;
+    std::unordered_map<std::string, ClientState> m_clients;
     rclcpp::TimerBase::SharedPtr m_poller;
 
     struct PendingState {
         rclcpp::GenericClient::FutureAndRequestId fut;
-        fut::Promise<QVariant> recv;
+        fut::Promise<Value> recv;
         ClientState* client;
     };
 
     std::list<PendingState> m_pending;
-    std::mutex m_pending_mut;
 public:
     ~NodeWorker() {
         m_state->executor->remove_node(m_node, true);
@@ -242,7 +252,10 @@ public:
         Worker(inst, "ros2"),
         m_config(std::move(config))
     {
-        m_state = inst->findChild<RosState*>(QString(), Qt::FindDirectChildrenOnly);
+        m_state = StateFor(inst);
+        if (!m_state) {
+            Raise("ROS2 plugin is not initialized");
+        }
         rclcpp::NodeOptions opts;
         opts.context(m_state->context);
         if (m_config.namespace_) {
@@ -250,49 +263,68 @@ public:
         } else {
             m_node = std::make_shared<rclcpp::Node>(m_config.name, opts);
         }
+        auto* loop = _Inst->GetLoop();
+        auto alive = m_state->alive;
         for (auto& [topic, sub]: m_config.subs.value) {
             auto ts = m_state->get_msg_typesupport(false, sub.type);
             auto its = m_state->get_msg_typesupport(true, sub.type);
+            auto handle = Handle();
             m_subs.emplace_back(
                 m_node->create_generic_subscription(topic, sub.type, rclcpp::QoS(sub.qos),
-                [h = sub.handler ? &sub.handler.value() : nullptr, ts, its, this, topic=QString::fromStdString(topic)](rclcpp::SerializedMessage msg){
-                    try {
-                        rclcpp::SerializationBase serialization_engine(ts);
-                        const auto* members = static_cast<const MessageMembers*>(its->data);
-                        jv::DefaultArena<> arena;
-                        void* ros_msg = make_ros_msg(arena, members);
-                        serialization_engine.deserialize_message(&msg, ros_msg);
-                        auto var = ros_to_qt(ros_msg, members);
-                        members->fini_function(ros_msg);
-                        QMetaObject::invokeMethod(this, [this, topic, var = std::move(var), h]{
-                            if (h)
-                                h->CallNoWait({var}, "ros");
-                            SendMsgField(topic.toStdString(), FromQVariant(_Inst->_L, var));
-                        }, Qt::QueuedConnection);
-                    } catch (std::exception& e) {
-                        std::string msg = e.what();
-                        QMetaObject::invokeMethod(this, [this, msg = std::move(msg), topic]{
-                            Error("While deserializing msg from topic: {} -> {}", topic, msg);
-                        }, Qt::QueuedConnection);
-                    }
+                [topic = topic, ts, its, its_handle = handle, loop, alive](rclcpp::SerializedMessage msg) {
+                    loop->Post([topic, ts, its, its_handle, alive, msg = std::move(msg)]() mutable {
+                        if (!alive->load()) {
+                            return;
+                        }
+                        auto* w = static_cast<NodeWorker*>(its_handle.get());
+                        if (!w) {
+                            return;
+                        }
+                        try {
+                            rclcpp::SerializationBase serialization_engine(ts);
+                            const auto* members = static_cast<const MessageMembers*>(its->data);
+                            jv::DefaultArena<> arena;
+                            void* ros_msg = make_ros_msg(arena, members);
+                            serialization_engine.deserialize_message(&msg, ros_msg);
+                            Value value = ros_to_value(w->_Inst->_L, ros_msg, members);
+                            members->fini_function(ros_msg);
+                            auto it = w->m_config.subs.value.find(topic);
+                            if (it != w->m_config.subs.value.end() && it->second.handler) {
+                                it->second.handler->CallNoWait({value}, "ros");
+                            }
+                            w->SendMsgField(topic, value);
+                        } catch (std::exception& e) {
+                            w->Error("While deserializing msg from topic: {} -> {}", topic, e.what());
+                        }
+                    });
                 }));
         }
         for (auto& [topic, pub]: m_config.pubs.value) {
             auto ts = m_state->get_msg_typesupport(false, pub.type);
             auto its = m_state->get_msg_typesupport(true, pub.type);
             auto gpub = m_node->create_generic_publisher(topic, pub.type, rclcpp::QoS(pub.qos));
-            m_pubs[QString::fromStdString(topic)] = PubState{gpub, ts, its};
+            m_pubs[topic] = PubState{gpub, ts, its};
         }
         for (auto& [service, client]: m_config.clients.value) {
             auto ts = m_state->get_srv_typesupport(false, client.type);
             auto its = m_state->get_srv_typesupport(true, client.type);
             auto gclient = m_node->create_generic_client(service, client.type); //qos?
-            m_clients[QString::fromStdString(service)] = ClientState{gclient, ts, its};
+            m_clients[service] = ClientState{gclient, ts, its};
         }
         m_state->executor->add_node(m_node, true);
+        auto handle = Handle();
         m_poller = m_node->create_wall_timer(
             std::chrono::milliseconds(5),
-            std::bind(&NodeWorker::pollFutures, this)
+            [handle, loop, alive]{
+                if (!alive->load()) {
+                    return;
+                }
+                loop->Post([handle]{
+                    if (auto* w = static_cast<NodeWorker*>(handle.get())) {
+                        w->pollFutures();
+                    }
+                });
+            }
         );
         if (TagsEnabled()) {
             vector<string> fields;
@@ -302,13 +334,11 @@ public:
         }
     }
     void OnMsg(Value const& raw) override {
-        auto map = ToQVariant(raw).toMap();
-        for (auto it = map.constKeyValueBegin(); it != map.constKeyValueEnd(); ++it) {
-            const auto& [k, v] = *it;
-            auto p = m_pubs.find(k);
+        for (auto const& [topic, v]: raw.Fields()) {
+            auto p = m_pubs.find(topic);
             if (p == m_pubs.end())
             {
-                Warn("Publisher topic with name {} not registered", k);
+                Warn("Publisher topic with name {} not registered", topic);
                 continue;
             }
             auto& [pub, ts, its] = p->second;
@@ -317,15 +347,13 @@ public:
             rclcpp::SerializationBase serialization_engine(ts);
             jv::DefaultArena<> arena;
             void* ros_msg = make_ros_msg(arena, members);
-            qt_to_ros(ros_msg, v, members);
+            value_to_ros(ros_msg, v, members);
             serialization_engine.serialize_message(ros_msg, &serialized);
             members->fini_function(ros_msg);
             pub->publish(serialized);
         }
     }
     void pollFutures() {
-        
-        std::lock_guard<std::mutex> lock(m_pending_mut);
         if (m_pending.empty()) return;
 
         auto it = m_pending.begin();
@@ -338,18 +366,18 @@ public:
             auto& [_, ts, its] = *it->client;
             try {
                 std::shared_ptr<void> ros_msg = it->fut.get();
-                auto var = ros_to_qt(ros_msg.get(), static_cast<const MessageMembers*>(its.second->data));
-                it->recv(std::move(var));
+                Value value = ros_to_value(_Inst->_L, ros_msg.get(), static_cast<const MessageMembers*>(its.second->data));
+                it->recv(std::move(value));
             } catch (...) {
                 it->recv(std::current_exception());
             }
             it = m_pending.erase(it);
         }
     }
-    Value Request(QString clientName, QVariant data, std::optional<LuaFunction> cb)
+    Value Request(std::string clientName, Value data, std::optional<LuaFunction> cb)
     {
-        fut::Promise<QVariant> prom;
-        fut::Future<QVariant> future = prom.GetFuture();
+        fut::Promise<Value> prom;
+        fut::Future<Value> future = prom.GetFuture();
         auto it = m_clients.find(clientName);
         if (it == m_clients.end())
             Raise("Unknown client: {}", clientName);
@@ -357,12 +385,9 @@ public:
         const auto* members = static_cast<const MessageMembers*>(its.first->data);
         jv::DefaultArena<> arena;
         void* ros_msg = make_ros_msg(arena, members);
-        qt_to_ros(ros_msg, data, members);
+        value_to_ros(ros_msg, data, members);
         auto req = client->async_send_request(ros_msg);
-        {
-            std::lock_guard lock(m_pending_mut);
-            m_pending.emplace_back(PendingState{std::move(req), std::move(prom), &it->second});
-        }
+        m_pending.emplace_back(PendingState{std::move(req), std::move(prom), &it->second});
         members->fini_function(ros_msg);
         if (cb) {
             ResolveLuaCallback(this, future, *cb);
@@ -412,6 +437,20 @@ RADAPTER_PLUGIN(Ros2, "radapter.plugins.Test") {
     state->executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>(std::move(exec_opts));
     rcutils_logging_set_output_handler(RosState::logging_handler);
     state->start();
+    {
+        std::lock_guard lock(ros2::g_states_mut);
+        ros2::g_states[radapter] = state;
+    }
+    radapter->sigShutdownDone.connect([radapter]{
+        RosState* state = nullptr;
+        {
+            std::lock_guard lock(ros2::g_states_mut);
+            auto it = ros2::g_states.find(radapter);
+            if (it != ros2::g_states.end()) {
+                state = it->second;
+                ros2::g_states.erase(it);
+            }
+        }
+        delete state;
+    });
 }
-
-#include "ros_plugin.moc"

@@ -57,7 +57,7 @@ filter("")               -- identity: disable filtering
 after(1000, fn)          -- one-shot
 each(500, fn)            -- repeating
 
--- Async/await across the Qt event loop (every Lua entry runs on a fiber,
+-- Async/await across the event loop (every Lua entry runs on a fiber,
 -- so any function can await directly - no callbacks required)
 local rows, err = sql:Exec("SELECT * FROM users LIMIT 10"):await()
 
