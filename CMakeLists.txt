@@ -114,10 +114,10 @@ if (RADAPTER_GUI)
     set(CMAKE_AUTOMOC ON)
 endif()
 
-list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
-include(cmake/Ssl.cmake)
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
+include(deps/Ssl.cmake)
 add_subdirectory(deps)
-include(cmake/Deps.cmake)
+include(deps/Deps.cmake)
 
 get_build_identity(RADAPTER)
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)

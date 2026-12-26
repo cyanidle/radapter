@@ -364,7 +364,7 @@ static RegValue decodeRegister(PreparedRegister const& reg, uint16_t (&data)[2])
     case bit: return RegValue::fromBool(data[0] != 0);
     case uint16: return RegValue::fromInt(parseWords<uint16_t>(reg.packing, data));
     case uint32: return RegValue::fromInt(parseWords<uint32_t>(reg.packing, data));
-    case float32: return RegValue::fromDouble(parseWords<float>(reg.packing, data));
+    case float32: return RegValue::fromDouble(double(parseWords<float>(reg.packing, data)));
     }
     return {};
 }
@@ -444,8 +444,8 @@ static bool encodeRegister(PreparedRegister const& reg, Value const& v, vector<u
 [[maybe_unused]]
 static RegValue decodeWords(PreparedRegister const& reg, vector<uint16_t> const& words) {
     uint16_t data[2] = {
-        words.empty() ? 0 : words[0],
-        words.size() > 1 ? words[1] : 0,
+        uint16_t(words.empty() ? 0 : words[0]),
+        uint16_t(words.size() > 1 ? words[1] : 0),
     };
     return decodeRegister(reg, data);
 }
