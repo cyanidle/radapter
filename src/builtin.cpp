@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
 #include "radapter/json.hpp"
+#include "radapter/utils.hpp"
 #include "worker_impl.hpp"
 #include "instance_impl.hpp"
 #include "utils.hpp"
@@ -578,69 +579,6 @@ int builtin::api::LoadPlugin(lua_State *)
 
 namespace {
 
-string trimView(string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
-        s.remove_prefix(1);
-    }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
-        s.remove_suffix(1);
-    }
-    return string(s);
-}
-
-string exeDirPath() {
-#ifdef _WIN32
-    char buf[MAX_PATH * 4];
-    auto n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
-    if (n == 0) return ".";
-    return fs::path(string(buf, n)).parent_path().string();
-#else
-    std::error_code ec;
-    auto p = fs::read_symlink("/proc/self/exe", ec);
-    if (ec) return ".";
-    return p.parent_path().string();
-#endif
-}
-
-vector<string> configuredPluginDirs(string const& exeDir)
-{
-    vector<string> dirs;
-    // qt.conf next to the executable: [Paths] Plugins=<dir>
-    std::ifstream conf(fs::path(exeDir) / "qt.conf");
-    string line;
-    while (std::getline(conf, line)) {
-        auto eq = line.find('=');
-        if (eq == string::npos) continue;
-        if (trimView(string_view(line).substr(0, eq)) != "Plugins") continue;
-        auto val = trimView(string_view(line).substr(eq + 1));
-        if (val.empty()) continue;
-        fs::path p(val);
-        if (p.is_relative()) {
-            p = fs::path(exeDir) / p;
-        }
-        dirs.push_back(p.lexically_normal().string());
-    }
-    if (auto* env = std::getenv("QT_PLUGIN_PATH")) {
-        string_view all = env;
-#ifdef _WIN32
-        constexpr string_view separators = ";";
-#else
-        constexpr string_view separators = ":";
-#endif
-        size_t pos = 0;
-        while (pos <= all.size()) {
-            auto sep = all.find_first_of(separators, pos);
-            auto part = all.substr(pos, sep == string_view::npos ? string_view::npos : sep - pos);
-            if (!part.empty()) {
-                dirs.push_back(string(part));
-            }
-            if (sep == string_view::npos) break;
-            pos = sep + 1;
-        }
-    }
-    return dirs;
-}
-
 #ifdef _WIN32
 constexpr char const* libPrefix = "";
 constexpr char const* libSuffix = ".dll";
@@ -694,15 +632,13 @@ int builtin::api::LoadPlugin(lua_State *L)
     auto* self = Instance::FromLua(L);
     auto* d = self->_GetPrivate();
     vector<string> candidates{path};
-    if (!path.empty() && path.find('/') == string::npos && path.find('\\') == string::npos) {
-        auto exeDir = exeDirPath();
-        for (auto const& dir: configuredPluginDirs(exeDir)) {
+    bool shortName = !path.empty() && path.find('/') == string::npos && path.find('\\') == string::npos;
+    if (shortName) {
+        for (auto const& dir: PluginSearchDirs()) {
             candidates.push_back((fs::path(dir) / path).string());
         }
-        candidates.push_back((fs::path("/usr/lib/radapter/plugins") / path).string());
-        candidates.push_back((fs::path(exeDir) / path).string());
-        candidates.push_back((fs::path(exeDir) / "plugins" / path).string());
     }
+    self->Debug("plugin", "load_plugin('{}'): {} candidate(s)", path, candidates.size());
     struct Attempt {
         string file;
         string shown;
@@ -731,9 +667,11 @@ int builtin::api::LoadPlugin(lua_State *L)
         string err;
         handle = openLib(att.file, err);
         if (!handle) {
+            self->Debug("plugin", "  {}: {}", att.file, err);
             errors.push_back(fmt::format("{} => {}", att.shown, err));
             continue;
         }
+        self->Debug("plugin", "  {}: loaded", att.file);
         loaded = att.shown;
         key = canonicalKey(att.file);
         break;
@@ -759,6 +697,7 @@ int builtin::api::LoadPlugin(lua_State *L)
         Raise("Could not load {} => {}", path, msg.empty() ? string("plugin failed to initialize") : msg);
     }
     d->loadedPlugins.insert(key);
+    self->Debug("plugin", "initialized {}", loaded);
     return 0;
 }
 

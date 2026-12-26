@@ -459,6 +459,9 @@ int main (int argc, char **argv) try {
         .help("On hot reload, re-exec the (rebuilt) binary instead of rebuilding "
               "the instance in-process (POSIX only); picks up changes baked into "
               "the executable such as embedded QML/scripts");
+    cli.add_argument("--plugin-dirs")
+        .flag()
+        .help("Print the plugin search directories in lookup order, then exit");
     cli.add_argument("--schema")
         .nargs(argparse::nargs_pattern::any)
         .default_value(std::vector<std::string>{})
@@ -497,6 +500,13 @@ int main (int argc, char **argv) try {
         std::cerr << "Error: " << e.what() << std::endl;
         std::cerr << cli << std::endl;
         return 1;
+    }
+    if (cli.is_used("plugin-dirs")) {
+        std::cerr << "# short names are also tried first as a bare file name via the loader's default search paths\n";
+        for (auto const& dir: radapter::PluginSearchDirs()) {
+            std::cout << dir << '\n';
+        }
+        return 0;
     }
     if constexpr (!radapter::GUI) {
         for (auto flag : {"gui", "gui-no-auto-quit", "gui-record", "gui-replay"}) {

@@ -10,4 +10,9 @@ Value RADAPTER_API BuildCliArgs(lua_State* L, vector<string> const& tokens);
 
 string RADAPTER_API RandomUuid();
 
+/// Directories searched for a short plugin name (`load_plugin("name")`), in order:
+/// qt.conf `[Paths] Plugins=` entries, `QT_PLUGIN_PATH` entries, /usr/lib/radapter/plugins,
+/// the executable's directory, its `plugins` subdirectory.
+vector<string> RADAPTER_API PluginSearchDirs();
+
 }

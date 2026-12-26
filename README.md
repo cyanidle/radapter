@@ -241,18 +241,22 @@ Config structs are plain C++ structs annotated with `RAD_DESCRIBE`/`RAD_MEMBER`.
 `load_plugin("gaz_nav")` can load `libgaz_nav.so` without a hard-coded path.
 Short names (no directory separators) are tried in this order:
 
-1. Existing `QPluginLoader` lookup, including Qt's configured library paths
-   (`QT_PLUGIN_PATH`, `qt.conf`, and the executable directory).
+1. `[Paths] Plugins=` entries of `qt.conf` next to the executable, then
+   `QT_PLUGIN_PATH` entries.
 2. `/usr/lib/radapter/plugins`.
-3. The executable directory, explicitly.
+3. The executable directory.
 4. The executable's `plugins` subdirectory.
 
-Qt handles platform library prefixes and suffixes; `gaz_nav` and `libgaz_nav.so`
-both work on Linux. Absolute paths and relative paths containing directory
-separators are passed to Qt unchanged, without the additional fallbacks. No
-global Qt library paths are changed. Extra Lua arguments still go to the plugin's
-`Initialize` method, and loading the same plugin twice in one instance is an error.
-Load failures include each attempted candidate and its Qt error.
+The platform library prefix and suffix are added when the name has no extension;
+`gaz_nav` and `libgaz_nav.so` both work on Linux. Absolute paths and relative
+paths containing directory separators are used as-is, without the additional
+fallbacks. Extra Lua arguments still go to the plugin's `Initialize` method, and
+loading the same plugin twice in one instance is an error. Load failures include
+each attempted candidate and its error.
+`radapter --plugin-dirs` prints the search directories in lookup order (a short
+name is first tried as a bare file name via the loader's default paths, noted on
+stderr) and exits; per-candidate resolution attempts are logged at debug level
+(category `plugin`).
 
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
 `RADAPTER_STATIC=OFF` (static SDK builds do not support runtime plugins unless
