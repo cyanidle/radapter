@@ -94,7 +94,7 @@ Value AsExtraMethod(Worker* w, vector<Value> const& argList) {
 void RADAPTER_API PushFunction(lua_State* L, ExtraFunction func);
 
 class TagRegistry;
-class FiberPool;
+struct FiberPool;
 class Loop;
 
 class RADAPTER_API Instance

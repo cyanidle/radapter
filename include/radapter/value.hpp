@@ -219,16 +219,14 @@ void PushValue(lua_State* L, T const& v) {
         lua_pushinteger(L, lua_Integer(v));
     } else if constexpr (std::is_floating_point_v<U>) {
         lua_pushnumber(L, lua_Number(v));
-    } else if constexpr (std::is_same_v<U, string> || std::is_same_v<U, string_view>) {
-        lua_pushlstring(L, v.data(), v.size());
-    } else if constexpr (std::is_same_v<U, char const*> || std::is_same_v<U, char*>) {
-        if (v) {
-            lua_pushstring(L, v);
-        } else {
-            lua_pushnil(L);
-        }
     } else if constexpr (std::is_same_v<U, std::nullptr_t>) {
         lua_pushnil(L);
+    } else if constexpr (std::is_constructible_v<string_view, U>) {
+        auto str = string_view(v);
+        if (str.data() == nullptr)
+            lua_pushnil(L);
+        else
+            lua_pushlstring(L, str.data(), str.size());
     } else if constexpr (std::is_same_v<U, Bytes>) {
         PushBytes(L, v);
     } else if constexpr (std::is_base_of_v<Value, U>) {

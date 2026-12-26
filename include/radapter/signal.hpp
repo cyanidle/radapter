@@ -8,13 +8,11 @@
 
 namespace radapter {
 
-namespace detail {
+template<typename Sig = void()>
+class Signal;
 
-template<typename Sig>
-class SignalBase;
-
-template<typename... Args>
-class SignalBase<void(Args...)> {
+template<typename R, typename... Args>
+class Signal<R(Args...)> {
 public:
     using Slot = std::function<void(Args...)>;
     struct Connection {
@@ -22,13 +20,19 @@ public:
         explicit operator bool() const { return id != 0; }
     };
 
-    SignalBase() = default;
-    SignalBase(SignalBase const&) = delete;
-    SignalBase& operator=(SignalBase const&) = delete;
+    Signal() = default;
+    Signal(Signal const&) = delete;
+    Signal& operator=(Signal const&) = delete;
 
     Connection connect(Slot fn) {
         auto id = nextId++;
-        entries.emplace_back(id, std::make_shared<Slot>(std::move(fn)));
+        auto entry = std::make_pair(id, std::make_shared<Slot>(std::move(fn)));
+        if (emitDepth > 0) {
+            ensureCopy();
+            pending.push_back(std::move(entry));
+        } else {
+            entries.push_back(std::move(entry));
+        }
         return {id};
     }
 
@@ -36,44 +40,53 @@ public:
         if (!c.id) {
             return;
         }
-        for (auto it = entries.begin(); it != entries.end(); ++it) {
+        auto& list = emitDepth > 0 ? (ensureCopy(), pending) : entries;
+        for (auto it = list.begin(); it != list.end(); ++it) {
             if (it->first == c.id) {
-                entries.erase(it);
+                list.erase(it);
                 return;
             }
         }
     }
 
     void operator()(Args... args) const {
-        std::vector<std::shared_ptr<Slot>> copy;
-        copy.reserve(entries.size());
+        struct Guard {
+            Signal const* self;
+            explicit Guard(Signal const* s) : self(s) {
+                ++self->emitDepth;
+            }
+            ~Guard() {
+                if (--self->emitDepth == 0 && self->copied) {
+                    self->entries.swap(self->pending);
+                    self->copied = false;
+                }
+            }
+        } guard(this);
         for (auto const& entry: entries) {
-            copy.push_back(entry.second);
-        }
-        for (auto& fn: copy) {
-            if (fn && *fn) {
-                (*fn)(args...);
+            auto const& fn = *entry.second;
+            if (fn) {
+                fn(args...);
             }
         }
     }
 
-    bool empty() const { return entries.empty(); }
+    bool empty() const { return (copied ? pending : entries).empty(); }
 
 private:
-    std::vector<std::pair<uint64_t, std::shared_ptr<Slot>>> entries;
+    using Entry = std::pair<uint64_t, std::shared_ptr<Slot>>;
+
+    void ensureCopy() const {
+        if (!copied) {
+            pending = entries;
+            copied = true;
+        }
+    }
+
+    mutable std::vector<Entry> entries;
+    mutable std::vector<Entry> pending;
+    mutable int emitDepth = 0;
+    mutable bool copied = false;
     uint64_t nextId = 1;
-};
-
-}
-
-/// A signal with the signature T (`void(Args...)`); `void`, the default, is a
-/// signal without arguments.
-template<typename T = void>
-class Signal : public detail::SignalBase<std::conditional_t<std::is_void_v<T>, void(), T>> {
-    using Base = detail::SignalBase<std::conditional_t<std::is_void_v<T>, void(), T>>;
-public:
-    using Slot = typename Base::Slot;
-    using Connection = typename Base::Connection;
 };
 
 }

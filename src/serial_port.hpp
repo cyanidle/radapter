@@ -1,6 +1,6 @@
 #pragma once
 #include "radapter/common.hpp"
-#include <functional>
+#include "future/move_func.hpp"
 #include <memory>
 
 namespace radapter {
@@ -21,8 +21,8 @@ public:
         bool read = true;
         bool write = true;
     };
-    using DataFn = std::function<void(char const* data, size_t len)>;
-    using ErrorFn = std::function<void(string const& error)>;
+    using DataFn = fut::MoveFunc<void(char const* data, size_t len)>;
+    using ErrorFn = fut::MoveFunc<void(string const& error)>;
 
     SerialPort(Loop* loop, Options const& opts);
     ~SerialPort();

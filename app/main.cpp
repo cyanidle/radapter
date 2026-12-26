@@ -202,7 +202,7 @@ public:
     bool sigterm = false;
     bool wantReload = false;
     bool execOnReload = false;
-    std::function<void()> onStopped;
+    fut::MoveFunc<void()> onStopped;
 #ifdef RADAPTER_GUI
     QObject qtContext;
 #endif
@@ -212,7 +212,8 @@ public:
         auto* loop = inst->GetLoop();
         inst->sigShutdownDone.connect([this]{
             inst->GetLoop()->Stop();
-            if (auto fn = std::exchange(onStopped, {})) {
+            if (auto fn = std::move(onStopped)) {
+                onStopped = {};
                 fn();
             }
         });
@@ -558,7 +559,7 @@ int main (int argc, char **argv) try {
     if (qobject_cast<QGuiApplication*>(app.get())) {
         UvPump pump;
         std::unique_ptr<AppState> state;
-        std::function<bool()> startState;
+        fut::MoveFunc<bool()> startState;
         startState = [&]() -> bool {
             try {
                 state = std::make_unique<AppState>(&cfg);

@@ -23,7 +23,7 @@ public:
     using Fn = fut::MoveFunc<void()>;
 
     /// status < 0 means the poll failed and was removed (no further callbacks)
-    using PollFn = std::function<void(int fd, int status, int revents)>;
+    using PollFn = fut::MoveFunc<void(int fd, int status, int revents)>;
 
     enum PollEvents : int {
         Read = 1,

@@ -78,7 +78,7 @@ public:
         string channel;
         string message;
     };
-    using Subscriber = std::function<void(SubEvent)>;
+    using Subscriber = fut::MoveFunc<void(SubEvent)>;
     void PSubscribe(string_view glob, Subscriber sub);
     fut::Future<Value> Execute(RedisCmd const& args) {
         return Execute(args.args.data(), args.args.size());

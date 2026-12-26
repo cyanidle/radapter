@@ -617,6 +617,9 @@ nested described structs all compose recursively.
   `log.set_handler(fn)`.
 - Raise errors in SDK/worker code with `radapter::Raise("msg {}", x)` (throws
   `std::runtime_error`, caught at the eval boundary) — don't return error codes.
+- Use `fut::MoveFunc` (move-only) instead of `std::function` for callbacks that are not
+  copied; keep `std::function` only where the callable is genuinely copied (e.g.
+  `Signal::Slot`, modbus state subscribers, anything captured per post).
 - **Fail fast; don't silence the unexpected.** Don't add defensive `if (x == null) …`
   guards or `x || default` fallbacks for conditions that shouldn't happen — they hide bugs
   behind plausible-looking output. Let it crash, or assert/`Raise` with a clear message.

@@ -2,12 +2,13 @@
 #include "modbus_settings.hpp"
 #include "modbus_proto.hpp"
 #include "modbus_units.hpp"
+#include "future/move_func.hpp"
 #include <functional>
 #include <memory>
 
 namespace radapter::modbus {
 
-using ModbusCallback = std::function<void(DataUnit, std::exception_ptr)>;
+using ModbusCallback = fut::MoveFunc<void(DataUnit, std::exception_ptr)>;
 
 struct Request {
     int slave_id = 0;
@@ -45,7 +46,7 @@ private:
 
 class SlaveDevice {
 public:
-    using WrittenFn = std::function<void(RegisterType, uint16_t, uint16_t)>;
+    using WrittenFn = fut::MoveFunc<void(RegisterType, uint16_t, uint16_t)>;
 
     SlaveDevice(Instance* inst, TcpDevice const& cfg);
     SlaveDevice(Instance* inst, RtuDevice const& cfg);
