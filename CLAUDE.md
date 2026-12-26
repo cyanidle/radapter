@@ -103,10 +103,10 @@ other flags must be added to the argparse parser and read after `cli.parse_args(
 do not add new flags to the pre-scan loop.
 
 `get_arg(name_or_index, ...)` (in `src/scripts/builtins.lua`) is how scripts read the
-CLI. The engine splits the raw tokens in C++ before any user code — `key=value` (key of
-`[a-zA-Z0-9_-]+`) becomes `args.key`, everything else stays positional in the array
-part — and registers the resulting table as `args`, so scripts cannot re-run the
-reshape. `get_arg` fails on a missing argument unless an explicit fallback
+CLI. The engine splits the raw tokens in C++ before any user code — `BuildCliArgs`
+(`include/radapter/utils.hpp`) turns `key=value` (key of `[a-zA-Z0-9_-]+`) into
+`args.key`, everything else stays positional in the array part — and registers the
+resulting table as `args`, so scripts cannot re-run the reshape. `get_arg` fails on a missing argument unless an explicit fallback
 is given (pass `nil` for an optional default); `check_args(spec)` rejects unknown named
 keys.
 
@@ -331,7 +331,7 @@ QML { url = "...", properties = { persistUi = false, ... } }
   This is the engine: Lua VM wrapper, config/schema system, and all built-in workers.
 - `include/radapter/` → the public SDK headers installed for SDK consumers and plugin
   authors (`radapter.hpp`, `worker.hpp`, `config.hpp`, `function.hpp`, `value.hpp`,
-  `async_helpers.hpp`, `logs.hpp`).
+  `async_helpers.hpp`, `utils.hpp`, `logs.hpp`).
 - `plugins/` → independently-linked `.so`s depending only on `radapter-sdk`, built with the
   `create_radapter_plugin()` CMake helper. `plugins/test.cpp` is the reference;
   `plugins/ros/` is a full external-style plugin (own CMakeLists, finds rclcpp).

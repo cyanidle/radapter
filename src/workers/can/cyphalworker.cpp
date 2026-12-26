@@ -5,6 +5,7 @@
 #include <list>
 #include "json_view/alloc.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/utils.hpp"
 #include "utils.hpp"
 
 #include "radapter_info.hpp"
@@ -69,7 +70,7 @@ struct CyphalNodeInfo
     WithDefault<CyphalNodeInfoVersion> hardware_version = CyphalNodeInfoVersion{VerMajor, VerMinor};
     WithDefault<CyphalNodeInfoVersion> software_version = CyphalNodeInfoVersion{1, 0};
     WithDefault<uint64_t> software_vcs_revision_id = BuildId ? std::strtoull(BuildId, nullptr, 16) : 0;
-    WithDefault<string> unique_id = detail::RandomUuid();
+    WithDefault<string> unique_id = RandomUuid();
     WithDefault<string> name = "org.radapter";
     WithDefault<std::vector<uint64_t>> software_image_crc;
     WithDefault<string> certificate_of_authenticity;

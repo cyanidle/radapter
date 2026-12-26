@@ -2,6 +2,7 @@
 // bytes userdata and the fail-fast mismatch errors.
 
 #include "radapter/value.hpp"
+#include "radapter/utils.hpp"
 #include <cstdio>
 #include <stdexcept>
 
@@ -178,6 +179,22 @@ int main() {
             raises([&]{ Value::From(L2, foreign); }, "push a value from another state");
         }
         lua_close(L2);
+    }
+
+    {
+        auto args = BuildCliArgs(L, {"alpha", "beta=2", "ws://127.0.0.1:9", "x=a=b", "=odd", "1=2", "a-b=", "_k=1"});
+        check(args.At(1).get<string>() == "alpha", "cli positional 1");
+        check(args.At(2).get<string>() == "ws://127.0.0.1:9", "cli positional with ://");
+        check(args.At(3).get<string>() == "=odd", "cli empty key stays positional");
+        check(args.Size() == 3, "cli positional count");
+        check(args.Get("beta").get<string>() == "2", "cli named value");
+        check(args.Get("x").get<string>() == "a=b", "cli splits at first =");
+        check(args.Get("1").get<string>() == "2", "cli numeric key stays a string key");
+        check(args.Get("a-b").get<string>() == "", "cli dashed key with empty value");
+        check(args.Get("_k").get<string>() == "1", "cli underscore key");
+        auto a = RandomUuid();
+        auto b = RandomUuid();
+        check(a.size() == 36 && a != b, "random uuid");
     }
 
     lua_close(L);

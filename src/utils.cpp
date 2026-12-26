@@ -1,11 +1,33 @@
 #include "utils.hpp"
 #include "radapter/radapter.hpp"
+#include "radapter/utils.hpp"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 
 using namespace radapter;
 
-string radapter::detail::RandomUuid() {
+Value radapter::BuildCliArgs(lua_State* L, vector<string> const& tokens)
+{
+    auto args = Value::Map(L);
+    for (auto const& token: tokens) {
+        auto eq = token.find('=');
+        bool named = eq != string::npos && eq > 0;
+        for (size_t i = 0; named && i < eq; ++i) {
+            auto c = token[i];
+            named = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '_' || c == '-';
+        }
+        if (named) {
+            args.Set(string_view(token.data(), eq),
+                     Value::From(L, string_view(token.data() + eq + 1, token.size() - eq - 1)));
+        } else {
+            args.Append(Value::From(L, string_view(token)));
+        }
+    }
+    return args;
+}
+
+string radapter::RandomUuid() {
     static thread_local boost::uuids::random_generator gen;
     return boost::uuids::to_string(gen());
 }

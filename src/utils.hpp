@@ -3,7 +3,6 @@
 #include <cerrno>
 
 namespace radapter::detail {
-string RandomUuid();
 inline bool IsWouldBlock(int err) {
 #if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
     return err == EAGAIN || err == EWOULDBLOCK;
