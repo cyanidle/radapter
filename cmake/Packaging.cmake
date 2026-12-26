@@ -36,7 +36,8 @@ else()
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
-# Runtime libs shared by both variants (the Qt-free core links OpenSSL and libpq)
+# Runtime libs shared by both variants (libpq pulls in libssl3; TLS itself is
+# static small-aws-lc unless RADAPTER_PREFER_SYSTEM_LIBS=ON)
 set(RADAPTER_DEB_COMMON_DEPS
     "libc6, libstdc++6, libgcc-s1, libssl3, libpq5")
 # Fetched deps are linked statically; only the system-libs mode pulls them in

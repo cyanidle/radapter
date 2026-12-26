@@ -34,6 +34,8 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND DEFINED CACHE{RADAPTE
 endif()
 option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
 option(RADAPTER_ROS2 "Develop ROS2 plugin" OFF)
+option(RADAPTER_PREFER_SYSTEM_LIBS
+    "Use installed system libraries when found; a CPM fetch is the fallback" OFF)
 
 if (RADAPTER_JIT_STATIC)
     set(RADAPTER_JIT ON)
@@ -112,6 +114,8 @@ if (RADAPTER_GUI)
     set(CMAKE_AUTOMOC ON)
 endif()
 
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+include(cmake/Ssl.cmake)
 add_subdirectory(deps)
 include(cmake/Deps.cmake)
 
@@ -215,6 +219,11 @@ target_include_directories(radapter-sdk PUBLIC include ${CMAKE_BINARY_DIR}/_info
 target_include_directories(radapter-sdk PRIVATE src)
 target_link_system_libraries(radapter-sdk PRIVATE hiredis hiredis_ssl)
 
+# The fetched AWS-LC is static and exports its OpenSSL-compatible symbols; keep them
+# inside the SDK so they cannot interpose over a host's own libssl/libcrypto.
+if (RADAPTER_FETCHED_SSL AND NOT RADAPTER_STATIC AND UNIX AND NOT APPLE)
+    target_link_options(radapter-sdk PRIVATE LINKER:--exclude-libs,libssl.a:libcrypto.a:libjitterentropy.a)
+endif()
 if (MSVC)
     target_compile_options(radapter-sdk PRIVATE /Zc:__cplusplus)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")

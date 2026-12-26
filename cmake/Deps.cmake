@@ -4,9 +4,6 @@
 #
 # Each dependency is exposed as radapter::<name> for the code that uses it.
 
-option(RADAPTER_PREFER_SYSTEM_LIBS
-    "Use installed system libraries when found; a CPM fetch is the fallback" OFF)
-
 find_package(PkgConfig QUIET)
 
 # radapter::<name> for a target that may itself be an alias: an alias of an alias is not allowed
@@ -212,6 +209,20 @@ if (NOT TARGET radapter::websockets)
     set(LWS_WITH_STATIC ON CACHE BOOL "" FORCE)
     set(LWS_WITH_SHARED OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_SSL ON CACHE BOOL "" FORCE)
+    set(DISABLE_WERROR ON CACHE BOOL "" FORCE)
+    if (RADAPTER_FETCHED_SSL)
+        set(LWS_WITH_AWSLC ON CACHE BOOL "" FORCE)
+        set(LWS_WITH_BORINGSSL OFF CACHE BOOL "" FORCE)
+        set(LWS_OPENSSL_LIBRARIES "ssl;crypto" CACHE STRING "" FORCE)
+        set(LWS_OPENSSL_INCLUDE_DIRS "${RADAPTER_FETCHED_SSL_INCLUDE_DIR}" CACHE PATH "" FORCE)
+        # lws probes by linking, which at configure time resolves the host's OpenSSL:
+        # these APIs aws-lc lacks would be reported present and then fail the build
+        foreach(_lws_missing
+                EVP_aes_128_wrap EVP_aes_128_xts SSL_CTX_EVP_PKEY_new_raw_private_key
+                SSL_CTX_load_verify_dir SSL_CTX_load_verify_file)
+            set(LWS_HAVE_${_lws_missing} "" CACHE INTERNAL "" FORCE)
+        endforeach()
+    endif()
     set(LWS_WITHOUT_CLIENT OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_EXPORT_LWSTARGETS OFF CACHE BOOL "" FORCE)
     set(LWS_WITH_SECURE_STREAMS OFF CACHE BOOL "" FORCE)

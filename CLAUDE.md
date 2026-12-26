@@ -50,9 +50,12 @@ Known limitation; don't try to "fix" it inside hook callbacks.
 Set `CPM_SOURCE_CACHE` (e.g. `export CPM_SOURCE_CACHE="$HOME/.cache/CPM"`) to cache fetched
 packages across builds/clones.
 
-System deps (Ubuntu): `cmake ninja-build build-essential` plus Qt6 dev packages
-(`qt6-base-dev qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev`, the `libqt6sql6-*`
-drivers, `qt6-declarative-dev qml6-module-qtquick-controls`). Full list in README.md.
+System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for the GUI
+build, the Qt6 dev packages (`qt6-base-dev qt6-declarative-dev qt6-charts-dev
+qml6-module-qtquick-controls`). TLS is fetched and built in-tree as small-aws-lc
+(`cmake/Ssl.cmake`, exposed as `OpenSSL::SSL`/`OpenSSL::Crypto` and `radapter::ssl`);
+`RADAPTER_PREFER_SYSTEM_LIBS=ON` uses the system OpenSSL (then `libssl-dev`) and the
+system copies of the CPM deps when installed. Full list in README.md.
 
 ### DEB packaging
 
@@ -575,7 +578,7 @@ nested described structs all compose recursively.
   awaits are unbounded. At teardown `FiberPool::stop(timeout)` pumps the event loop until
   every entry parked and unwinds the ones that outlast the budget. `radapter::RunOnLoop`
   (`include/radapter/async_helpers.hpp`) runs `op` on
-  `ctx`'s thread through the event loop; from a fiber the caller parks until the op
+  the instance's loop thread through the event loop; from a fiber the caller parks until the op
   completes. **All QML access from Lua must go through it** (QML worker ctor body, `OnMsg`,
   QML_Tester action methods): Qt's V4 engine checks each JS frame against the native
   stack window below `__libc_stack_end` and throws `Maximum call stack size exceeded`
