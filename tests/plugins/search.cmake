@@ -14,9 +14,15 @@ function(copy_plugin dir name)
     configure_file("${PLUGIN}" "${dir}/${PREFIX}${name}${SUFFIX}" COPYONLY)
 endfunction()
 
-function(check mode name resolved)
+function(check_env env1 env2 mode name resolved)
+    if (env1 STREQUAL "")
+        set(env1 "RADAPTER_PLUGIN_TEST=1")
+    endif()
+    if (env2 STREQUAL "")
+        set(env2 "RADAPTER_PLUGIN_TEST=1")
+    endif()
     execute_process(
-        COMMAND ${CMAKE_COMMAND} -E env "QT_PLUGIN_PATH=${env_path}"
+        COMMAND ${CMAKE_COMMAND} -E env "RADAPTER_PLUGIN_DIRS=${env_path}" "${env1}" "${env2}"
             ${sandbox} "${exe}" "${script}" "${mode}" "${name}"
             "${TEST_DIR}/bin" "${resolved}"
         WORKING_DIRECTORY "${TEST_DIR}/cwd"
@@ -25,6 +31,10 @@ function(check mode name resolved)
         message(FATAL_ERROR "${mode} ${name}: ${result}\n${out}\n${err}")
     endif()
     message(STATUS "PASS: ${mode} ${name}")
+endfunction()
+
+function(check mode name resolved)
+    check_env("" "" "${mode}" "${name}" "${resolved}")
 endfunction()
 
 copy_plugin("${TEST_DIR}/bin" "search_beside")
@@ -51,13 +61,18 @@ check(explicit_missing "${TEST_DIR}/cwd/search_subdir" "")
 configure_file("${SDK}" "${TEST_DIR}/bin/plugins/${PREFIX}search_invalid${SUFFIX}" COPYONLY)
 check(invalid search_invalid "")
 
-# qt.conf and QT_PLUGIN_PATH must still win over the new fallback directories.
+# RADAPTER_PLUGIN_DIR and RADAPTER_PLUGIN_DIRS win over the fallback directories;
+# DIR (single) wins over DIRS, whose entries are tried in order.
 copy_plugin("${TEST_DIR}/bin/plugins" "search_env")
 copy_plugin("${TEST_DIR}/bin/plugins" "search_configured")
-file(WRITE "${TEST_DIR}/bin/qt.conf" "[Paths]\nPlugins=../configured\n")
-check(load search_configured "${TEST_DIR}/configured/${PREFIX}search_configured${SUFFIX}")
-check(load search_env "${TEST_DIR}/env/${PREFIX}search_env${SUFFIX}")
-file(REMOVE "${TEST_DIR}/bin/qt.conf")
+copy_plugin("${TEST_DIR}/configured" "search_env")
+check_env("RADAPTER_PLUGIN_DIR=${TEST_DIR}/configured" "" load search_configured
+    "${TEST_DIR}/configured/${PREFIX}search_configured${SUFFIX}")
+check_env("RADAPTER_PLUGIN_DIR=${TEST_DIR}/configured"
+    "RADAPTER_PLUGIN_DIRS=${TEST_DIR}/env" load search_env
+    "${TEST_DIR}/configured/${PREFIX}search_env${SUFFIX}")
+check_env("RADAPTER_PLUGIN_DIRS=${TEST_DIR}/configured;${TEST_DIR}/env" "" load search_env
+    "${TEST_DIR}/configured/${PREFIX}search_env${SUFFIX}")
 
 # Exercise the literal system path in a private mount namespace, never /usr on
 # the host. Other platforms and restricted CI still run all tests above.

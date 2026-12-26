@@ -241,12 +241,12 @@ Config structs are plain C++ structs annotated with `RAD_DESCRIBE`/`RAD_MEMBER`.
 `load_plugin("gaz_nav")` can load `libgaz_nav.so` without a hard-coded path.
 Short names (no directory separators) are tried in this order:
 
-1. `[Paths] Plugins=` entries of `qt.conf` next to the executable, then
-   `QT_PLUGIN_PATH` entries.
-2. The executable directory.
-3. The executable's `plugins` subdirectory.
-4. `/usr/lib/radapter/plugins`.
-5. The bare file name, resolved by the dynamic loader's own search paths as a
+1. `RADAPTER_PLUGIN_DIR` (a single directory, highest priority).
+2. `RADAPTER_PLUGIN_DIRS` (`;`-separated list, in order).
+3. The executable directory.
+4. The executable's `plugins` subdirectory.
+5. `/usr/lib/radapter/plugins`.
+6. The bare file name, resolved by the dynamic loader's own search paths as a
    last resort.
 
 The platform library prefix and suffix are added when the name has no extension;

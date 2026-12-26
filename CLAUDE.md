@@ -488,11 +488,13 @@ In a plugin, use the `RADAPTER_PLUGIN(Name, "iid")` macro (`worker.hpp`); its bo
 Value const*, size_t)` with `RADAPTER_PLUGIN_EXPORT` (dllexport on Win32 — `RADAPTER_API`
 would be dllimport there) and checks `Instance::PluginCompatabilityVersion()` (the minor
 version) against `radapter::VerMinor`. Lua loads it with `load_plugin("path/to/lib")`:
-`dlopen`/`LoadLibrary` over a candidate list (bare name: cwd, `qt.conf` `[Paths]
-Plugins=`, `QT_PLUGIN_PATH`, `/usr/lib/radapter/plugins`, exe dir, exe dir/plugins, with
-the platform `lib<name>.so`/`<name>.dll` form when the name has no extension). Handles
-are never `dlclose`d — the loader may hand back an already-loaded library of the same
-soname.
+`dlopen`/`LoadLibrary` over a candidate list (short name: `RADAPTER_PLUGIN_DIR`,
+`;`-separated `RADAPTER_PLUGIN_DIRS`, exe dir, exe dir/plugins,
+`/usr/lib/radapter/plugins`, then the bare name via the loader's own paths; with the
+platform `lib<name>.so`/`<name>.dll` form when the name has no extension). Handles are
+never `dlclose`d — the loader may hand back an already-loaded library of the same soname.
+`radapter --plugin-dirs` prints the directories; resolution attempts are debug-logged
+under the `plugin` category.
 
 ### HTTP: HttpServer, Lua routes and QML pages
 

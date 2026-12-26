@@ -4,7 +4,6 @@
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <cstdlib>
-#include <fstream>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -41,16 +40,6 @@ string radapter::RandomUuid() {
 
 namespace {
 
-string trimView(string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
-        s.remove_prefix(1);
-    }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
-        s.remove_suffix(1);
-    }
-    return string(s);
-}
-
 string exeDirPath() {
 #ifdef _WIN32
     char buf[MAX_PATH * 4];
@@ -65,35 +54,18 @@ string exeDirPath() {
 #endif
 }
 
-vector<string> configuredPluginDirs(string const& exeDir)
+vector<string> envPluginDirs()
 {
     vector<string> dirs;
-    // qt.conf next to the executable: [Paths] Plugins=<dir>
-    std::ifstream conf(fs::path(exeDir) / "qt.conf");
-    string line;
-    while (std::getline(conf, line)) {
-        auto eq = line.find('=');
-        if (eq == string::npos) continue;
-        if (trimView(string_view(line).substr(0, eq)) != "Plugins") continue;
-        auto val = trimView(string_view(line).substr(eq + 1));
-        if (val.empty()) continue;
-        fs::path p(val);
-        if (p.is_relative()) {
-            p = fs::path(exeDir) / p;
-        }
-        dirs.push_back(p.lexically_normal().string());
+    if (auto* dir = std::getenv("RADAPTER_PLUGIN_DIR"); dir && *dir) {
+        dirs.push_back(dir);
     }
-    if (auto* env = std::getenv("QT_PLUGIN_PATH")) {
-        string_view all = env;
-#ifdef _WIN32
-        constexpr string_view separators = ";";
-#else
-        constexpr string_view separators = ":";
-#endif
+    if (auto* all = std::getenv("RADAPTER_PLUGIN_DIRS")) {
+        string_view list = all;
         size_t pos = 0;
-        while (pos <= all.size()) {
-            auto sep = all.find_first_of(separators, pos);
-            auto part = all.substr(pos, sep == string_view::npos ? string_view::npos : sep - pos);
+        while (pos <= list.size()) {
+            auto sep = list.find(';', pos);
+            auto part = list.substr(pos, sep == string_view::npos ? string_view::npos : sep - pos);
             if (!part.empty()) {
                 dirs.push_back(string(part));
             }
@@ -108,7 +80,7 @@ vector<string> configuredPluginDirs(string const& exeDir)
 
 vector<string> radapter::PluginSearchDirs() {
     auto exeDir = exeDirPath();
-    vector<string> dirs = configuredPluginDirs(exeDir);
+    vector<string> dirs = envPluginDirs();
     dirs.push_back(exeDir);
     dirs.push_back((fs::path(exeDir) / "plugins").string());
     dirs.push_back("/usr/lib/radapter/plugins");
