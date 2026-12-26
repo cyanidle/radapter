@@ -535,7 +535,7 @@ string_view builtin::help::Sep(lua_State* L, int idx, int argNum, const char* fn
 
 #ifdef RADAPTER_STATIC
 
-int builtin::api::LoadPlugin(lua_State *L)
+int builtin::api::LoadPlugin(lua_State *)
 {
     Raise("load_plugin() disabled: radapter-sdk is built as static");
 }

@@ -49,6 +49,7 @@ public:
     void OnMsg(Value const& msg) override {
         auto sender = CurrentSender();
         if (auto* w = builtin::help::ToWorker(sender)) {
+            (void)w;
             assert(w == this);
         }
         Info("Msg => '{}'", msg.IsValid() ? JsonOf(msg) : string("nil"));

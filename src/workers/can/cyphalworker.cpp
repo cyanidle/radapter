@@ -9,7 +9,7 @@
 
 #include "radapter_info.hpp"
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma warning( push )
 #pragma warning( disable : 4296 )
 #endif
@@ -17,7 +17,7 @@
 #include "uavcan/node/GetInfo_1_0.h"
 #include "uavcan/node/Heartbeat_1_0.h"
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma warning( pop )
 #endif
 
@@ -91,7 +91,7 @@ struct CyphalConfig : WorkerConfig
 {
     WorkerHandle can;
     CanardNodeID node_id;
-    WithDefault<int> heartbeat_period = 1000;
+    WithDefault<unsigned> heartbeat_period = 1000u;
     WithDefault<int> tx_timeout = 200;
     WithDefault<size_t> tx_cap = 100ull;
     WithDefault<std::map<string, CyphalTopic>> subscribe;

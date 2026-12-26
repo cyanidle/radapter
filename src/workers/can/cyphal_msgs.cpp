@@ -1,5 +1,5 @@
 ﻿//CYPHAL_HEADERS_BEGIN
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma warning( push )
 #pragma warning( disable : 4296 )
 #endif
@@ -218,11 +218,17 @@
 #include <uavcan/primitive/Unstructured_1_0.h>
 
 
-#ifdef _WIN32
+#ifdef _MSC_VER
 #pragma warning( pop )
 #endif
 //CYPHAL_HEADERS_END
 
+#ifdef __clang__
+#if __has_warning("-Wc2y-extensions")
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc2y-extensions"
+#endif
+#endif
 
 #include "cyphal_helpers.h"
 
@@ -1103,3 +1109,9 @@ std::pair<const CanardMessageDynamic*, const CanardMessageDynamic*> lookup_servi
 }
 
 }
+
+#ifdef __clang__
+#if __has_warning("-Wc2y-extensions")
+#pragma clang diagnostic pop
+#endif
+#endif

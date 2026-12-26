@@ -54,7 +54,8 @@ void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::
             args.push_back(Value::From(L, string_view(e.what())));
         }
         if (ctx.empty()) {
-            ctx = "worker callback: " + (worker ? worker->_Origin : "<dead>");
+            auto* w = worker.get();
+            ctx = w ? "worker callback: " + w->_Origin : string("worker callback: <dead>");
         }
         cb.CallNoWait(std::move(args), std::move(ctx));
     });

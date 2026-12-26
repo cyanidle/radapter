@@ -50,7 +50,7 @@ struct Client::Impl
                     lua_settop(L, top);
                     throw;
                 }
-                lua_rawseti(L, -2, lua_Integer(i + 1));
+                compat::rawseti(L, -2, lua_Integer(i + 1));
             }
             break;
         }

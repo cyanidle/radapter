@@ -56,7 +56,7 @@ MasterProto::~MasterProto() {
 }
 
 vector<uint8_t> MasterProto::build(QuerySpec const& q, bool tcp) {
-    ModbusErrorInfo err = MODBUS_NO_ERROR();
+    ModbusErrorInfo err{MODBUS_ERROR_SOURCE_GENERAL, MODBUS_OK};
     auto s = q.slave;
     if (!q.write) {
         switch (q.bank) {

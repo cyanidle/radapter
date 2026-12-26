@@ -2,6 +2,7 @@
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
 #include "../binary_worker.hpp"
+#include "../../utils.hpp"
 #include <cstdio>
 #include <cstring>
 #include <cerrno>
@@ -51,7 +52,7 @@ class StdioWorker final : public BinaryWorker
             SendEventField("closed", Value::From(_Inst->_L, true));
         } else {
 #ifndef _WIN32
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (detail::IsWouldBlock(errno)) {
                 return;
             }
 #endif

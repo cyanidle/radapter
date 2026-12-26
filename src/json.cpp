@@ -220,7 +220,7 @@ private:
             out += '[';
             bool first = true;
             for (lua_Integer i = 1;; ++i) {
-                lua_rawgeti(L, idx, i);
+                compat::rawgeti(L, idx, i);
                 if (lua_isnil(L, -1)) {
                     lua_pop(L, 1);
                     break;

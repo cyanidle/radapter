@@ -1,4 +1,4 @@
-﻿#ifndef _WIN32
+﻿#ifndef _MSC_VER
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -10,7 +10,7 @@
 #include "hiredis.h"
 #include "async.h"
 #include "adapters/libuv.h"
-#ifndef _WIN32
+#ifndef _MSC_VER
 #pragma GCC diagnostic pop
 #else
 #pragma warning(pop)

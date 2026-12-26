@@ -1,5 +1,7 @@
 #pragma once
 
+#include "radapter_info.hpp"
+
 #if !defined(RADAPTER_API)
 #  if defined(RADAPTER_STATIC)
 #    define RADAPTER_API

@@ -163,7 +163,7 @@ struct HttpImpl {
     Loop::Id timer = 0;
     std::set<Req*> active;
 
-    void action(int sockfd, int events);
+    void action(curl_socket_t sockfd, int events);
     void checkDone();
 };
 
@@ -243,7 +243,7 @@ static int onSocket(CURL* easy, curl_socket_t s, int what, void* userp, void* so
                 ev |= CURL_CSELECT_OUT;
             }
         }
-        d->action(sock, ev);
+        d->action(static_cast<curl_socket_t>(sock), ev);
     });
     d->polls[int(s)] = id;
     return 0;
@@ -265,7 +265,7 @@ static int onTimer(CURLM* multi, long timeout_ms, void* userp) {
     return 0;
 }
 
-void HttpImpl::action(int sockfd, int events) {
+void HttpImpl::action(curl_socket_t sockfd, int events) {
     if (!multi) {
         return;
     }

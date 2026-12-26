@@ -30,6 +30,10 @@ CPMAddPackage(NAME Boost
     URL https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.7z
     URL_HASH SHA256=158852d45a7ce23de167a3dc2e57b04490829b233f06e835d5c81a65547ef68b
 )
+# Boost's in-tree targets export their include dirs as plain -I; passing the same dirs
+# as SYSTEM (GCC/Clang then ignore the -I) keeps Boost's own headers out of our warnings.
+file(GLOB RADAPTER_BOOST_INCLUDE_DIRS LIST_DIRECTORIES true "${Boost_SOURCE_DIR}/libs/*/include")
+set(RADAPTER_BOOST_INCLUDE_DIRS ${RADAPTER_BOOST_INCLUDE_DIRS} PARENT_SCOPE)
 
 CPMAddPackage(NAME rpcxx
   GITHUB_REPOSITORY Neolant-Service/rpcxx
@@ -338,6 +342,11 @@ if (NOT TARGET radapter::sqlite3)
     target_include_directories(sqlite3_static PUBLIC ${sqlite3_SOURCE_DIR})
     target_compile_definitions(sqlite3_static PRIVATE SQLITE_THREADSAFE=1)
     target_link_libraries(sqlite3_static PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
+    if (MSVC)
+        target_compile_options(sqlite3_static PRIVATE /w)
+    else()
+        target_compile_options(sqlite3_static PRIVATE -w)
+    endif()
     radapter_alias(sqlite3 sqlite3_static)
     message(STATUS "radapter: sqlite3 <- fetched")
 endif()

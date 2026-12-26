@@ -278,7 +278,7 @@ Value Value::At(int64_t i) const
         lua_pop(_L, 1);
         Raise("Value::At({}): not a table, but a {}", i, TypeName());
     }
-    lua_rawgeti(_L, top, lua_Integer(i));
+    compat::rawgeti(_L, top, lua_Integer(i));
     Value res(_L, ConsumeTop);
     lua_pop(_L, 1);
     return res;
@@ -307,7 +307,7 @@ vector<Value> Value::Items() const
     auto n = rawLen(_L, top);
     res.reserve(n);
     for (size_t i = 1; i <= n; ++i) {
-        lua_rawgeti(_L, top, lua_Integer(i));
+        compat::rawgeti(_L, top, lua_Integer(i));
         res.emplace_back(_L, ConsumeTop);
     }
     lua_pop(_L, 1);
@@ -386,7 +386,7 @@ void Value::Append(Value const& v) const
     }
     auto n = rawLen(_L, top);
     pushOrNil(_L, v);
-    lua_rawseti(_L, top, lua_Integer(n + 1));
+    compat::rawseti(_L, top, lua_Integer(n + 1));
     lua_pop(_L, 1);
 }
 

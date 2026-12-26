@@ -141,10 +141,20 @@ static void lwsLogEmit(lws_log_cx_t* cx, int level, char const* line, size_t len
 }
 
 static string peerAddress(lws* wsi) {
-    int fd = static_cast<int>(lws_get_socket_fd(wsi));
+#ifdef _WIN32
+    SOCKET fd = lws_get_socket_fd(wsi);
+    if (fd == INVALID_SOCKET) {
+        return "unknown";
+    }
+#else
+    int fd = lws_get_socket_fd(wsi);
+    if (fd < 0) {
+        return "unknown";
+    }
+#endif
     sockaddr_storage ss{};
     socklen_t len = sizeof(ss);
-    if (fd < 0 || getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) != 0) {
+    if (getpeername(fd, reinterpret_cast<sockaddr*>(&ss), &len) != 0) {
         return "unknown";
     }
     char host[INET6_ADDRSTRLEN] = {};

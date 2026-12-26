@@ -18,7 +18,7 @@ struct QmlPageConfig : WorkerConfig {
     WithDefault<std::string> title;
     /// Port of the json view hub the page connects to on its own host; 0 leaves
     /// the connection to the page.
-    WithDefault<uint16_t> hub = 0;
+    WithDefault<uint16_t> hub;
     /// The hub namespace this page consumes (default: the component name).
     WithDefault<std::string> view;
     /// More hub namespaces, as `{ page_property = namespace }`: a page hosting

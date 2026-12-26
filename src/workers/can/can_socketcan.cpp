@@ -1,4 +1,5 @@
 #include "can_backend.hpp"
+#include "../../utils.hpp"
 #include "radapter/loop.hpp"
 #include "radapter/logs.hpp"
 
@@ -208,7 +209,7 @@ private:
             }
             return;
         }
-        if (::setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FILTER, kf.data(), int(kf.size() * sizeof(can_filter))) < 0) {
+        if (::setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FILTER, kf.data(), static_cast<socklen_t>(kf.size() * sizeof(can_filter))) < 0) {
             Raise("Could not set CAN filters: {}", std::strerror(errno));
         }
     }
@@ -225,7 +226,7 @@ private:
                 if (errno == EINTR) {
                     continue;
                 }
-                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (detail::IsWouldBlock(errno)) {
                     return;
                 }
                 reportError(fmt::format("CAN read failed: {}", std::strerror(errno)));

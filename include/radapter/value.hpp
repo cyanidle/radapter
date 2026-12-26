@@ -222,7 +222,7 @@ void PushValue(lua_State* L, T const& v) {
     } else if constexpr (std::is_same_v<U, std::nullptr_t>) {
         lua_pushnil(L);
     } else if constexpr (std::is_constructible_v<string_view, U>) {
-        if constexpr (std::is_pointer_v<U>) {
+        if constexpr (std::is_pointer_v<U> && !std::is_array_v<T>) {
             if (v)
                 lua_pushstring(L, v);
             else

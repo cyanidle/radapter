@@ -50,7 +50,7 @@ static void setListItem(Value const& table, int64_t index1, Value const& v)
     }
     table.Push(L);
     v.Push(L);
-    lua_rawseti(L, -2, lua_Integer(index1));
+    compat::rawseti(L, -2, lua_Integer(index1));
     lua_pop(L, 1);
 }
 

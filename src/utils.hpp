@@ -1,8 +1,16 @@
 #pragma once
 #include "radapter/common.hpp"
+#include <cerrno>
 
 namespace radapter::detail {
 string RandomUuid();
+inline bool IsWouldBlock(int err) {
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+    return err == EAGAIN || err == EWOULDBLOCK;
+#else
+    return err == EAGAIN;
+#endif
+}
 }
 
 [[maybe_unused]]

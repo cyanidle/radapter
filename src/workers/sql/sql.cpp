@@ -99,9 +99,9 @@ static Value rowsToLua(lua_State* L, Rows const& rows)
             lua_createtable(L, int(rows[r].size()), 0);
             for (size_t c = 0; c < rows[r].size(); ++c) {
                 pushCell(L, rows[r][c]);
-                lua_rawseti(L, -2, lua_Integer(c + 1));
+                compat::rawseti(L, -2, lua_Integer(c + 1));
             }
-            lua_rawseti(L, -2, lua_Integer(r + 1));
+            compat::rawseti(L, -2, lua_Integer(r + 1));
         }
         return Value(L, ConsumeTop);
     } catch (...) {

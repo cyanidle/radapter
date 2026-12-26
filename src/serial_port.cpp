@@ -287,6 +287,7 @@ void SerialPort::Close() {
 
 #include "radapter/loop.hpp"
 #include "radapter/logs.hpp"
+#include "utils.hpp"
 #include <uv.h>
 #include <cerrno>
 #include <cstring>
@@ -346,7 +347,7 @@ int openSerial(SerialPort::Options const& opts) {
     }
     cfsetispeed(&tty, speed_t(speed));
     cfsetospeed(&tty, speed_t(speed));
-    tty.c_cflag &= ~CSIZE;
+    tty.c_cflag &= ~static_cast<tcflag_t>(CSIZE);
     switch (opts.data_bits) {
     case 5: tty.c_cflag |= CS5; break;
     case 6: tty.c_cflag |= CS6; break;
@@ -356,7 +357,7 @@ int openSerial(SerialPort::Options const& opts) {
         ::close(fd);
         Raise("unsupported data bits {}", opts.data_bits);
     }
-    tty.c_cflag &= ~(PARENB | PARODD | CMSPAR);
+    tty.c_cflag &= ~static_cast<tcflag_t>(PARENB | PARODD | CMSPAR);
     switch (opts.parity) {
     case 0: break;
     case 2: tty.c_cflag |= PARENB; break;
@@ -368,7 +369,7 @@ int openSerial(SerialPort::Options const& opts) {
         Raise("unsupported parity {}", opts.parity);
     }
     if (opts.stop_bits == 1) {
-        tty.c_cflag &= ~CSTOPB;
+        tty.c_cflag &= ~static_cast<tcflag_t>(CSTOPB);
     } else if (opts.stop_bits == 2) {
         tty.c_cflag |= CSTOPB;
     } else {
@@ -378,14 +379,14 @@ int openSerial(SerialPort::Options const& opts) {
     tty.c_cflag |= CLOCAL | CREAD;
     if (opts.flow == 1) {
         tty.c_cflag |= CRTSCTS;
-        tty.c_iflag &= ~(IXON | IXOFF | IXANY);
+        tty.c_iflag &= ~static_cast<tcflag_t>(IXON | IXOFF | IXANY);
     } else if (opts.flow == 2) {
         tty.c_cflag &= ~CRTSCTS;
-        tty.c_iflag &= ~IXANY;
+        tty.c_iflag &= ~static_cast<tcflag_t>(IXANY);
         tty.c_iflag |= IXON | IXOFF;
     } else if (opts.flow == 0) {
         tty.c_cflag &= ~CRTSCTS;
-        tty.c_iflag &= ~(IXON | IXOFF | IXANY);
+        tty.c_iflag &= ~static_cast<tcflag_t>(IXON | IXOFF | IXANY);
     } else {
         ::close(fd);
         Raise("unsupported flow control {}", opts.flow);
@@ -442,7 +443,7 @@ struct SerialPort::Impl : std::enable_shared_from_this<SerialPort::Impl> {
             if (n < 0 && errno == EINTR) {
                 continue;
             }
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (n < 0 && detail::IsWouldBlock(errno)) {
                 break;
             }
             fail(fmt::format("serial write failed: {}", std::strerror(errno)));
@@ -467,7 +468,7 @@ struct SerialPort::Impl : std::enable_shared_from_this<SerialPort::Impl> {
             if (n < 0 && errno == EINTR) {
                 continue;
             }
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (n < 0 && detail::IsWouldBlock(errno)) {
                 return;
             }
             if (n == 0) {
