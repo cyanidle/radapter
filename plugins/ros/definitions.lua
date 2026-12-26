@@ -6,7 +6,8 @@
 ---A subscribed/published topic. `type` is a ROS message type like
 ---"geometry_msgs/msg/Twist". Inbound messages arrive as { [topic] = <fields> }
 ---(nested ROS messages become nested tables keyed by field name); a per-sub
----`handler` is also called with just the message.
+---`handler` is also called with just the message. Lua numbers are 64-bit signed
+---integers, so a `uint64` field above 2^63-1 does not round-trip.
 ---@generic T
 ---@class ROS2Sub<T>
 ---@field type string -- ROS message type ("pkg/msg/Name")

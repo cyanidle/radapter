@@ -128,6 +128,7 @@ public:
         auto second = first == std::string::npos ? first : full_name.find('/', first + 1);
         if (first == std::string::npos || second == std::string::npos
             || full_name.find('/', second + 1) != std::string::npos
+            || second - first - 1 != std::string_view(kind).size()
             || full_name.compare(first + 1, second - first - 1, kind) != 0
             || first == 0 || second == full_name.size() - 1)
         {
