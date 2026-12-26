@@ -5,11 +5,12 @@
 -- from it truncates the answer to all-default fields (and a port-only dispatch
 -- used to crash the requester instead of answering at all).
 
-local DEVICE = "radapter_test_cyphal"
+local PLUGIN = get_arg("plugin", "virtualcan")
+local DEVICE = get_arg("device", "radapter_test_cyphal")
 
 local function new_can()
     return CAN {
-        plugin = "virtualcan", device = DEVICE,
+        plugin = PLUGIN, device = DEVICE,
         bitrate = 1000000, data_bitrate = 5000000, can_fd = true,
     }
 end
@@ -25,6 +26,7 @@ local server = Cyphal {
             type = "uavcan.node.ExecuteCommand.1.2",
             port = 401,
             handler = function(req)
+                sleep(100)
                 assert(req.command == 65529 and req.parameter == "kekus",
                     "ExecuteCommand request: " .. json_encode(req))
                 return { status = 7 }
