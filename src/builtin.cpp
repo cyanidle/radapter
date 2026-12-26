@@ -735,6 +735,8 @@ int builtin::api::LoadPlugin(lua_State *L)
     return 0;
 }
 
+#endif
+
 namespace radapter::builtin::workers
 {
 
@@ -749,5 +751,3 @@ InitSystem* all = _all;
 size_t count = std::size(_all);
 
 }
-
-#endif
