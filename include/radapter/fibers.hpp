@@ -38,6 +38,9 @@ public:
     // Must not be called from a Fiber
     void Stop(unsigned timeout);
 
+    // Existing fiber Lua threads (a fiber that never ran Lua has none)
+    void ForEachThread(fut::MoveFunc<void(lua_State*)> fn);
+
 private:
     friend class Fiber;
     struct StepGuard;

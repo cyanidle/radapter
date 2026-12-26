@@ -33,6 +33,9 @@ void radapter::Instance::DebuggerConnect(DebuggerOpts opts)
     lua_pop(L, 1);
     d->debuggerActive = opts.vscode ? 2 : 1;
     d->newThreadCreated(L);
+    Fibers()->ForEachThread([this](lua_State* T){
+        d->newThreadCreated(T);
+    });
 }
 
 

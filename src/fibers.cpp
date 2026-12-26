@@ -177,6 +177,26 @@ void FiberPool::Run(fut::MoveFunc<void(Fiber*)> closure)
     fiber->d->afterStep(false);
 }
 
+void FiberPool::ForEachThread(fut::MoveFunc<void(lua_State*)> fn)
+{
+    auto* L = d->inst->LuaState();
+    auto visit = [&](Fiber* f) {
+        if (!f->d->thread) {
+            return;
+        }
+        f->d->thread.Push(L);
+        auto* T = lua_tothread(L, -1);
+        lua_pop(L, 1);
+        fn(T);
+    };
+    for (auto& f: d->parked) {
+        visit(f.get());
+    }
+    for (auto* f: d->flying) {
+        visit(f);
+    }
+}
+
 void FiberPool::Stop(unsigned timeout)
 {
     assert(Fiber::Current() == nullptr);
