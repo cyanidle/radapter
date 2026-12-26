@@ -60,7 +60,7 @@ public:
     virtual void SetFilters(vector<FilterSpec> const& filters) = 0;
     virtual vector<FilterSpec> const& Filters() const = 0;
 
-    Signal<BusFrame const&> sigGotFrame;
+    Signal<void(BusFrame const&)> sigGotFrame;
 };
 
 }

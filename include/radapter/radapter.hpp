@@ -194,10 +194,10 @@ public:
     void _scheduleWorkerDelete(Worker* w);
     void _workerDestroyed(Worker* w);
 
-    Signal<> sigShutdownRequest;
-    Signal<Worker*> sigWorkerCreated;
-    Signal<> sigShutdownDone;
-    Signal<> sigReloadRequest;
+    Signal<void()> sigShutdownRequest;
+    Signal<void(Worker*)> sigWorkerCreated;
+    Signal<void()> sigShutdownDone;
+    Signal<void()> sigReloadRequest;
 
     void ShutdownRequest() { sigShutdownRequest(); }
     void WorkerCreated(Worker* w) { sigWorkerCreated(w); }

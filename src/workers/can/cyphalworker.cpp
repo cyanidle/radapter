@@ -137,7 +137,7 @@ private:
     CanardInstance canard;
     CanardTxQueue tx;
     WorkerHandle can;
-    Signal<BusFrame const&>::Connection frameConn;
+    Signal<void(BusFrame const&)>::Connection frameConn;
     std::chrono::steady_clock::time_point start;
     Loop::Id heartbeatTimer = 0;
     Loop::Id checkerTimer = 0;

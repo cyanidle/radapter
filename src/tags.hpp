@@ -41,7 +41,7 @@ public:
     void onWorkerCreated(Worker* w);
 
     // name, value, quality — for the GUI's tags proxy
-    Signal<string const&, Value const&, string const&> tagChanged;
+    Signal<void(string const&, Value const&, string const&)> tagChanged;
 
 private:
     void setWorkerQuality(Worker* w, Quality q);
@@ -51,7 +51,7 @@ private:
     Instance* _inst;
     std::map<string, Tag> _tags;
     std::map<string, LuaValue> _perTag; // per-tag changed-listener lists
-    Signal<Worker*>::Connection _workerCreatedConn;
+    Signal<void(Worker*)>::Connection _workerCreatedConn;
 };
 
 } // namespace radapter

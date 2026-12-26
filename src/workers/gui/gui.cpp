@@ -167,7 +167,7 @@ public:
 private:
     QQmlPropertyMap* _quality;
     radapter::TagRegistry* _reg;
-    Signal<string const&, Value const&, string const&>::Connection _conn;
+    Signal<void(string const&, Value const&, string const&)>::Connection _conn;
 };
 
 class GuiInstanceProxy : public QObject {

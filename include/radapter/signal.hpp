@@ -2,23 +2,25 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace radapter {
 
+namespace detail {
+
+template<typename Sig>
+class SignalBase;
+
 template<typename... Args>
-class Signal {
+class SignalBase<void(Args...)> {
 public:
     using Slot = std::function<void(Args...)>;
     struct Connection {
         uint64_t id = 0;
         explicit operator bool() const { return id != 0; }
     };
-
-    Signal() = default;
-    Signal(Signal const&) = delete;
-    Signal& operator=(Signal const&) = delete;
 
     Connection connect(Slot fn) {
         auto id = nextId++;
@@ -39,9 +41,6 @@ public:
     }
 
     void operator()(Args... args) const {
-        if (entries.empty()) {
-            return;
-        }
         std::vector<std::shared_ptr<Slot>> copy;
         copy.reserve(entries.size());
         for (auto const& entry: entries) {
@@ -59,6 +58,18 @@ public:
 private:
     std::vector<std::pair<uint64_t, std::shared_ptr<Slot>>> entries;
     uint64_t nextId = 1;
+};
+
+}
+
+/// A signal with the signature T (`void(Args...)`); `void`, the default, is a
+/// signal without arguments.
+template<typename T = void>
+class Signal : public detail::SignalBase<std::conditional_t<std::is_void_v<T>, void(), T>> {
+    using Base = detail::SignalBase<std::conditional_t<std::is_void_v<T>, void(), T>>;
+public:
+    using Slot = typename Base::Slot;
+    using Connection = typename Base::Connection;
 };
 
 }

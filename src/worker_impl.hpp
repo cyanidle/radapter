@@ -9,8 +9,8 @@ namespace radapter {
 struct WorkerImpl {
     lua_State* L;
     WorkerHandle self{};
-    Signal<Value const&>::Connection msgConn{};
-    Signal<Value const&>::Connection eventConn{};
+    Signal<void(Value const&)>::Connection msgConn{};
+    Signal<void(Value const&)>::Connection eventConn{};
     Value currentSender = {};
     bool dropLogged = false;
     LuaValue listeners = {};

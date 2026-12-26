@@ -120,15 +120,15 @@ public:
     void SendEventField(string key, Value const& data);
     void ShutdownDone();
 
-    Signal<Value const&> sigSendMsg;
-    Signal<Value const&> sigSendEvent;
-    Signal<> sigShutdownDone;
+    Signal<void(Value const&)> sigSendMsg;
+    Signal<void(Value const&)> sigSendEvent;
+    Signal<void()> sigShutdownDone;
 
     WorkerHandle Handle() const;
     std::shared_ptr<WorkerToken> _token;
     bool _deleteScheduled = false;
     std::vector<fut::SharedPromise<void>> _deleteWaiters;
-    Signal<>::Connection _shutdownConn;
+    Signal<void()>::Connection _shutdownConn;
 
     virtual ~Worker();
 protected:
