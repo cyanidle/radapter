@@ -1,3 +1,4 @@
+#include "radapter/radapter.hpp"
 #include "radapter/json.hpp"
 #include "radapter/logs.hpp"
 #include <algorithm>
@@ -211,7 +212,7 @@ private:
         if (depth > 1000) {
             Raise("json_encode: table nesting is too deep");
         }
-        idx = lua_absindex(L, idx);
+        idx = compat::lua_absindex(L, idx);
         lua_rawgeti(L, idx, 1);
         auto isList = !lua_isnil(L, -1);
         lua_pop(L, 1);
