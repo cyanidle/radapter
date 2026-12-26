@@ -502,7 +502,6 @@ int main (int argc, char **argv) try {
         return 1;
     }
     if (cli.is_used("plugin-dirs")) {
-        std::cerr << "# short names are also tried first as a bare file name via the loader's default search paths\n";
         for (auto const& dir: radapter::PluginSearchDirs()) {
             std::cout << dir << '\n';
         }

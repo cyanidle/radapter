@@ -631,12 +631,16 @@ int builtin::api::LoadPlugin(lua_State *L)
     auto args = help::toArgs(L, 2);
     auto* self = Instance::FromLua(L);
     auto* d = self->_GetPrivate();
-    vector<string> candidates{path};
+    vector<string> candidates;
     bool shortName = !path.empty() && path.find('/') == string::npos && path.find('\\') == string::npos;
     if (shortName) {
         for (auto const& dir: PluginSearchDirs()) {
             candidates.push_back((fs::path(dir) / path).string());
         }
+        // last resort: let the dynamic loader's own paths resolve the bare name
+        candidates.push_back(path);
+    } else {
+        candidates.push_back(path);
     }
     self->Debug("plugin", "load_plugin('{}'): {} candidate(s)", path, candidates.size());
     struct Attempt {

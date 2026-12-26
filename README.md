@@ -243,20 +243,21 @@ Short names (no directory separators) are tried in this order:
 
 1. `[Paths] Plugins=` entries of `qt.conf` next to the executable, then
    `QT_PLUGIN_PATH` entries.
-2. `/usr/lib/radapter/plugins`.
-3. The executable directory.
-4. The executable's `plugins` subdirectory.
+2. The executable directory.
+3. The executable's `plugins` subdirectory.
+4. `/usr/lib/radapter/plugins`.
+5. The bare file name, resolved by the dynamic loader's own search paths as a
+   last resort.
 
 The platform library prefix and suffix are added when the name has no extension;
-`gaz_nav` and `libgaz_nav.so` both work on Linux. Absolute paths and relative
-paths containing directory separators are used as-is, without the additional
-fallbacks. Extra Lua arguments still go to the plugin's `Initialize` method, and
-loading the same plugin twice in one instance is an error. Load failures include
-each attempted candidate and its error.
-`radapter --plugin-dirs` prints the search directories in lookup order (a short
-name is first tried as a bare file name via the loader's default paths, noted on
-stderr) and exits; per-candidate resolution attempts are logged at debug level
-(category `plugin`).
+`gaz_nav` and `libgaz_nav.so` both work on Linux. Local paths win over
+system-wide ones. Absolute paths and relative paths containing directory
+separators are used as-is, without the additional fallbacks. Extra Lua arguments
+still go to the plugin's `Initialize` method, and loading the same plugin twice
+in one instance is an error. Load failures include each attempted candidate and
+its error.
+`radapter --plugin-dirs` prints the search directories in lookup order and exits;
+per-candidate resolution attempts are logged at debug level (category `plugin`).
 
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
 `RADAPTER_STATIC=OFF` (static SDK builds do not support runtime plugins unless

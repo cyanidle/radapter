@@ -109,9 +109,9 @@ vector<string> configuredPluginDirs(string const& exeDir)
 vector<string> radapter::PluginSearchDirs() {
     auto exeDir = exeDirPath();
     vector<string> dirs = configuredPluginDirs(exeDir);
-    dirs.push_back("/usr/lib/radapter/plugins");
     dirs.push_back(exeDir);
     dirs.push_back((fs::path(exeDir) / "plugins").string());
+    dirs.push_back("/usr/lib/radapter/plugins");
     return dirs;
 }
 
