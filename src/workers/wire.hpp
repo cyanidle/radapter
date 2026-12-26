@@ -9,8 +9,8 @@
 #include <optional>
 
 // Shared message codec for framed transports: json|msgpack payloads with optional
-// zlib compression (the same scheme the WebSocket worker uses). Stream transports
-// (e.g. local sockets) prepend a length to each Encode() result; see FrameInto.
+// zlib or zstd compression. Stream transports (e.g. local sockets) prepend a
+// length to each Encode() result; see FrameInto.
 namespace radapter::wire {
 
 enum Protocol { json, msgpack };
@@ -19,9 +19,10 @@ RAD_DESCRIBE(Protocol) {
     MEMBER("msgpack", msgpack);
 }
 
-enum Compression { zlib };
+enum Compression { zlib, zstd };
 RAD_DESCRIBE(Compression) {
     MEMBER("zlib", zlib);
+    MEMBER("zstd", zstd);
 }
 
 inline vector<uint8_t> Encode(Protocol proto, std::optional<Compression> comp, Value const& v, int level = -1) {
@@ -37,9 +38,9 @@ inline vector<uint8_t> Encode(Protocol proto, std::optional<Compression> comp, V
         }
         out = buff.Consume();
     }
-    if (comp && *comp == zlib) {
+    if (comp) {
         auto sv = string_view(reinterpret_cast<char const*>(out.data()), out.size());
-        out = zcodec::Compress(sv, level).bytes;
+        out = (*comp == zlib ? zcodec::Compress(sv, level) : zcodec::ZstdCompress(sv, level)).bytes;
     }
     return out;
 }
@@ -52,9 +53,9 @@ std::optional<Value> Decode(lua_State* L, Protocol proto, std::optional<Compress
     try {
         if (msg.empty()) Raise("empty payload");
         auto payload = msg;
-        if (comp && *comp == zlib) {
-            payload = zcodec::Uncompress(Bytes(msg)).bytes;
-            if (payload.empty()) Raise("could not uncompress (zlib)");
+        if (comp) {
+            payload = (*comp == zlib ? zcodec::Uncompress(Bytes(msg)) : zcodec::ZstdUncompress(Bytes(msg))).bytes;
+            if (payload.empty()) Raise("could not uncompress");
         }
         auto sv = string_view(reinterpret_cast<char const*>(payload.data()), payload.size());
         jv::JsonView recv;

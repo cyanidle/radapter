@@ -11,6 +11,7 @@ local checks = {
     pipe = true,
     ws_roundtrip = true,
     ws_binary_roundtrip = true,
+    ws_zstd_roundtrip = true,
     sql_roundtrip = true,
     service = true,
     async_unhandled = true,
@@ -90,6 +91,26 @@ end)
 pipe(client2.events, function(ev)
     if ev.state == "ConnectedState" then
         client2 { hello = "smoke" }
+    end
+end)
+
+-- Websocket pair: msgpack + zstd
+local server3 = WebsocketServer { port = PORT + 2, protocol = "msgpack", compression = "zstd" }
+local client3 = WebsocketClient { url = "ws://127.0.0.1:" .. (PORT + 2), protocol = "msgpack", compression = "zstd" }
+
+pipe(server3, function(msg)
+    if msg.hello == "smoke" then
+        server3 { reply = "smoke", arr = { 1, 2, 3 } }
+    end
+end)
+pipe(client3, function(msg)
+    if msg.reply == "smoke" and msg.arr[3] == 3 then
+        pass("ws_zstd_roundtrip")
+    end
+end)
+pipe(client3.events, function(ev)
+    if ev.state == "ConnectedState" then
+        client3 { hello = "smoke" }
     end
 end)
 

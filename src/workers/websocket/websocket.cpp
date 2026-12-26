@@ -3,7 +3,7 @@
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
 #include "../../url.hpp"
-#include "../../zlib_util.hpp"
+#include "../wire.hpp"
 #include <libwebsockets.h>
 #include <cstdlib>
 #include <cstring>
@@ -24,30 +24,15 @@
 
 namespace radapter::ws {
 
-enum WsProtocol {
-    json,
-    msgpack,
-};
-
-RAD_DESCRIBE(WsProtocol) {
-    MEMBER("json", json);
-    MEMBER("msgpack", msgpack);
-}
-
-enum WsCompression {
-    zlib,
-};
-
-RAD_DESCRIBE(WsCompression) {
-    MEMBER("zlib", zlib);
-}
+using WsProtocol = wire::Protocol;
+using WsCompression = wire::Compression;
 
 struct WsConfig : WorkerConfig {
     WithDefault<string> origin = "radapter";
     WithDefault<string> cert_file = "";
     WithDefault<string> key_file = "";
     optional<WsCompression> compression;
-    WithDefault<WsProtocol> protocol = json;
+    WithDefault<WsProtocol> protocol = wire::json;
     WithDefault<int> compression_level = -1;
 };
 
@@ -90,51 +75,16 @@ RAD_DESCRIBE(WsServerConfig) {
 using namespace jv;
 
 static bool isBinary(WsConfig const& config) {
-    return bool(config.compression) || config.protocol != json;
+    return bool(config.compression) || config.protocol != wire::json;
 }
 
 static vector<uint8_t> prepareMsg(WsConfig const& config, Value const& state) {
-    vector<uint8_t> toSend;
-    {
-        jv::DefaultArena alloc;
-        auto j = ToJson(state, alloc);
-        membuff::StringOut<std::vector<uint8_t>> buff;
-        if (config.protocol == msgpack) {
-            DumpMsgPackInto(buff, j);
-        } else {
-            DumpJsonInto(buff, j);
-        }
-        toSend = buff.Consume();
-    }
-    if (config.compression && *config.compression == zlib) {
-        auto sv = string_view(reinterpret_cast<char const*>(toSend.data()), toSend.size());
-        toSend = zcodec::Compress(sv, config.compression_level.value).bytes;
-    }
-    return toSend;
+    return wire::Encode(config.protocol.value, config.compression, state, config.compression_level.value);
 }
 
 static optional<Value> decodeMsg(WsConfig const& config, vector<uint8_t> payload, lua_State* L, string& err) {
-    try {
-        if (payload.empty()) Raise("Empty msg");
-        if (config.compression && *config.compression == zlib) {
-            payload = zcodec::Uncompress(Bytes(payload)).bytes;
-            if (payload.empty()) Raise("Could not uncompress using zlib");
-        }
-        DefaultArena alloc;
-        auto sv = string_view(reinterpret_cast<char const*>(payload.data()), payload.size());
-        JsonView recv;
-        if (config.protocol == msgpack) {
-            auto res = ParseMsgPackInPlace(sv, alloc);
-            if (res.consumed != sv.size()) Raise("Not whole msgpack consumed");
-            recv = res.result;
-        } else {
-            recv = ParseJsonInPlace(reinterpret_cast<char*>(payload.data()), payload.size(), alloc);
-        }
-        return FromJson(L, recv);
-    } catch (std::exception& e) {
-        err = e.what();
-        return std::nullopt;
-    }
+    return wire::Decode(L, config.protocol.value, config.compression, payload,
+                        [&](string_view msg) { err = string(msg); });
 }
 
 class Server;

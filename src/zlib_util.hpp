@@ -1,6 +1,7 @@
 #pragma once
 #include "radapter/radapter.hpp"
 #include <zlib.h>
+#include <zstd.h>
 
 // The wire format Qt's qCompress/qUncompress produced: 4-byte big-endian
 // uncompressed size followed by a zlib stream.
@@ -37,6 +38,34 @@ inline Bytes Uncompress(Bytes const& in) {
         Raise("zlib decompress failed: {}", rc);
     }
     out.resize(size_t(destLen));
+    return Bytes(std::move(out));
+}
+
+inline Bytes ZstdCompress(string_view data, int level = -1) {
+    vector<uint8_t> out(ZSTD_compressBound(data.size()));
+    int lvl = level < 0 ? ZSTD_CLEVEL_DEFAULT : level;
+    size_t got = ZSTD_compress(out.data(), out.size(), data.data(), data.size(), lvl);
+    if (ZSTD_isError(got)) {
+        Raise("zstd compress failed: {}", ZSTD_getErrorName(got));
+    }
+    out.resize(got);
+    return Bytes(std::move(out));
+}
+
+inline Bytes ZstdUncompress(Bytes const& in) {
+    unsigned long long expected = ZSTD_getFrameContentSize(in.data(), in.size());
+    if (expected == ZSTD_CONTENTSIZE_ERROR) {
+        Raise("zstd: invalid frame");
+    }
+    if (expected == ZSTD_CONTENTSIZE_UNKNOWN) {
+        Raise("zstd: frame has no content size");
+    }
+    vector<uint8_t> out(static_cast<size_t>(expected));
+    size_t got = ZSTD_decompress(out.data(), out.size(), in.data(), in.size());
+    if (ZSTD_isError(got)) {
+        Raise("zstd decompress failed: {}", ZSTD_getErrorName(got));
+    }
+    out.resize(got);
     return Bytes(std::move(out));
 }
 

@@ -789,9 +789,9 @@ function RedisStream(params) end
 ---@field origin string? -- Origin header value (default "radapter")
 ---@field cert_file string? -- PEM certificate for wss://
 ---@field key_file string? -- PEM private key for wss://
----@field compression "zlib"? -- optional payload compression
+---@field compression ("zlib"|"zstd")? -- optional payload compression
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression_level integer? -- zlib level (default -1)
+---@field compression_level integer? -- zlib level (default -1) / zstd level (default 3)
 
 ---@class WebsocketClientParams : WorkerConfig
 ---@field url string -- websocket server URL (ws:// or wss://)
@@ -799,9 +799,9 @@ function RedisStream(params) end
 ---@field origin string? -- Origin header value (default "radapter")
 ---@field cert_file string? -- PEM certificate for wss://
 ---@field key_file string? -- PEM private key for wss://
----@field compression "zlib"? -- optional payload compression
+---@field compression ("zlib"|"zstd")? -- optional payload compression
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression_level integer? -- zlib level (default -1)
+---@field compression_level integer? -- zlib level (default -1) / zstd level (default 3)
 
 ---@return Worker
 ---@param params WebsocketServerParams
@@ -814,13 +814,13 @@ function WebsocketClient(params) end
 ---@class LocalServerConfig : WorkerConfig
 ---@field socket string -- local socket / named-pipe name to listen on
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression "zlib"? -- optional payload compression
+---@field compression ("zlib"|"zstd")? -- optional payload compression
 ---@field per_client boolean? -- route per connection ({id=msg}); else broadcast (default false)
 
 ---@class LocalClientConfig : WorkerConfig
 ---@field socket string -- server socket name to connect to
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression "zlib"? -- optional payload compression
+---@field compression ("zlib"|"zstd")? -- optional payload compression
 ---@field reconnect_timeout integer? -- ms between reconnect attempts (default 300)
 
 ---Per-client routed local-IPC server (QLocalServer). Inbound arrives as

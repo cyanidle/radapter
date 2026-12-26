@@ -1,7 +1,8 @@
 -- LocalServer/LocalClient round-trips over Qt local IPC, in one process. Covers
--- both server modes and both wire protocols:
+-- both server modes, both wire protocols and both compressions:
 --   * per_client=true + json  : keyed routing — server echoes { [id] = payload }
 --   * per_client=false + msgpack+zlib : broadcast — server echoes the raw payload
+--   * per_client=false + msgpack+zstd : broadcast — server echoes the raw payload
 -- A structured payload must survive the round-trip; the server must observe the
 -- connect and the disconnect (on client :destroy()).
 -- Uses awaits to sequence events instead of fixed delays.
@@ -60,9 +61,10 @@ local function run(label, opts)
     match_msg(server.events, function(ev) return ev.disconnected end):await()
 end
 
--- Kick off both variants in parallel; wait for both then verify.
+-- Kick off all variants in parallel; wait for all then verify.
 local p1 = spawn(run, "perclient_json", { per_client = true })
 local p2 = spawn(run, "broadcast_msgpack", { per_client = false, protocol = "msgpack", compression = "zlib" })
+local p3 = spawn(run, "broadcast_msgpack_zstd", { per_client = false, protocol = "msgpack", compression = "zstd" })
 
 after(5000, function()
     local missing = {}
@@ -81,6 +83,7 @@ end)
 
 p1:await()
 p2:await()
+p3:await()
 for label, r in pairs(results) do
     assert(r.connected, label .. ": server should report a connection")
     assert(r.echo, label .. ": client should receive its echoed structured payload")
