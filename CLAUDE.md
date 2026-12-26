@@ -78,13 +78,15 @@ RADAPTER_DEB_GUI_QML_DEPS list.
 
 - `RADAPTER_JIT` / `RADAPTER_JIT_STATIC` — use LuaJit instead of PUC-Rio Lua 5.4. JIT mode
   is **Lua 5.1 only**; embedded scripts ship as source instead of precompiled bytecode.
-- `RADAPTER_GUI` (default `AUTO`) — enables Qt Gui/Qml/Quick/Widgets and the `QML`
-  worker. `AUTO` enables GUI when those dev packages are found at configure time and
-  builds headless otherwise; `ON` requires them and fails the configure (naming the
-  missing components) without them; `OFF` forces headless. Every configure prints the
-  resolved build kind, the setting, and the found/missing Qt GUI components. Package
-  builds always pass `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the
-  DEB variant.
+- `RADAPTER_GUI` (default `AUTO`) — enables Qt (Core/Gui/Qml/Quick/Widgets) and the
+  `QML` worker; the headless build links and includes no Qt at all. `AUTO` enables GUI
+  when those dev packages are found at configure time and builds headless otherwise;
+  `ON` requires them and fails the configure (naming the missing components) without
+  them; `OFF` forces headless. Every configure prints the resolved build kind, the
+  setting, and the found/missing Qt GUI components. Package builds always pass
+  `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the DEB variant.
+- `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (tools/embed) for
+  cross-compiles; the normal build builds and runs the tool itself.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins**.
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
 
@@ -306,11 +308,14 @@ QML { url = "...", properties = { persistUi = false, ... } }
 
 ### Layers
 
-- `app/main.cpp` → the `radapter` executable. Owns the event loop
-  (`QCoreApplication` headless; `QApplication` under `--gui` — a widget-capable app is
-  required because QtCharts' QML module renders through QtWidgets' `QGraphicsScene`),
-  CLI parsing (argparse), signal handling (qctrl), and the `--watch-dir`
-  hot-reload loop (which destroys the `Instance` and builds a fresh one on file change).
+- `app/main.cpp` → the `radapter` executable. Owns CLI parsing (argparse) and the
+  `--watch-dir` hot-reload loop (which destroys the `Instance` and builds a fresh one on
+  file change). The headless build links no Qt: it drives the instance's own libuv loop
+  (`Loop::Run()`), SIGINT/SIGTERM go through `Loop::StartSignal`, and efsw posts file
+  events into that loop. The GUI build (`RADAPTER_GUI`) creates a `QCoreApplication` /
+  `QApplication` (`QApplication` under `--gui` — a widget-capable app is required because
+  QtCharts' QML module renders through QtWidgets' `QGraphicsScene`) and pumps the uv loop
+  from the Qt event loop (`UvPump`).
   `--pre-reload "<cmd>"` runs a shell command (e.g. `cmake --build build`) before each
   reload and skips the reload — keeping the current instance live — if the command fails.
   `--reload-exec` makes reload `execv` the (rebuilt) binary instead of rebuilding the
@@ -339,8 +344,11 @@ from any `lua_State` via a registry lightuserdata key. Shutdown is cooperative: 
 `ShutdownDone`.
 
 Only **fundamental** Lua scripts are embedded: they live in `src/scripts/*.lua`, are
-compiled to bytecode by the `radapter-luac` host tool, and baked into a Qt resource
-(`:/scripts/...`) at build time — except under JIT/cross builds, where they ship as source.
+compiled to bytecode by the `radapter-luac` host tool, and packed by the `radapter-embed`
+tool (`tools/embed/`, zstd) into one bundle linked in as `.S` `.incbin` (Unix) or an
+RCDATA resource (Windows) — `src/embedded.cpp` reads it via `embedded::Find(name)`.
+Under JIT/cross builds the scripts ship as source; a cross build needs a host-built
+`radapter-embed` via `-DRADAPTER_EMBED_TOOL=<path>`.
 `builtins.lua` defines the pipeline primitives; `async.lua` provides the promise
 plumbing (`promise:await()` suspends the current fiber; there are no Lua coroutines —
 every Lua entry already runs on a fiber); `mobdebug*.lua` is the remote debugger; `socket.lua` is luasocket glue.
@@ -380,14 +388,19 @@ imperatively writes the control's property and **breaks any inline binding** on 
 
 ### Workers and the message model
 
-A `Worker` (`include/radapter/worker.hpp`) is a `QObject` with one inbound entry point and
-outbound signals:
+A `Worker` (`include/radapter/worker.hpp`) is a plain C++ object (no `QObject` in the
+core — `Signal<T>` lives in `include/radapter/signal.hpp`, a weak `WorkerHandle` replaces
+`QPointer`) with one inbound entry point and outbound signals:
 
 - inbound: `virtual void OnMsg(Value const& msg)` — a message arrived for this worker.
 - outbound: `SendMsg` / `SendMsgField(key, v)` (data channel) and `SendEvent` /
   `SendEventField(key, v)` (event channel). The `*Field` variants wrap the value in a
   single-key map. In Lua, the data channel feeds the worker's normal listeners; the event
   channel feeds `worker.events` (see `radWorkerEvents` / `worker_index` in `src/worker.cpp`).
+- lifecycle: `Destroy()` emits `sigShutdownDone`, which schedules the worker's deletion on
+  the loop (`Instance::_scheduleWorkerDelete`); `shutdown()` returns a future that settles
+  once the worker is deleted. `sigSendMsg`/`sigSendEvent` are `Signal<void(Value const&)>`
+  members; slots are connected with `sig.connect(fn)` and run synchronously on emit.
 
 Messages are `radapter::Value` (`include/radapter/value.hpp`, `src/value.cpp`): a handle
 to a Lua value (a registry ref, tied to the instance's `lua_State`) — typically a Lua
@@ -400,9 +413,10 @@ and `Value::List(L)` make new tables, `Value::From(L, x)` pushes a native value.
 `FromJson`, `ParseJson`). Binary data is `radapter::Bytes` (the `bytes` Lua userdata).
 
 `Instance` exposes the state as its first public member `lua_State* _L` and is implicitly
-convertible to `lua_State*`; `LuaState()` returns the same. `ToQVariant(Value)` /
-`FromQVariant(L, QVariant)` in `radapter.hpp` are temporary bridges for the parts still
-using QVariant.
+convertible to `lua_State*`; `LuaState()` returns the same. The GUI-only
+`ToQVariant(Value)` / `FromQVariant(L, QVariant)` bridge lives in
+`src/workers/gui/qt_bridge.cpp` (`include/radapter/qt_bridge.hpp` for the Qt config
+types); the headless build never compiles it.
 
 **Pipelines are pure Lua** (`src/scripts/builtins.lua`):
 - `pipe(a, b, c)` subscribes each target to the previous one's listener list and returns
@@ -436,7 +450,15 @@ worker) and `RegisterGlobal`.
 
 In a plugin, use the `RADAPTER_PLUGIN(Name, "iid")` macro (`worker.hpp`); its body is the
 `Initialize(Instance*, vector<Value> args)` implementation where you call
-`RegisterWorker`/etc. Lua loads it with `load_plugin("path/to/lib")`.
+`RegisterWorker`/etc. The macro exports the C-ABI entry `radapter_plugin_entry(Instance*,
+Value const*, size_t)` with `RADAPTER_PLUGIN_EXPORT` (dllexport on Win32 — `RADAPTER_API`
+would be dllimport there) and checks `Instance::PluginCompatabilityVersion()` (the minor
+version) against `radapter::VerMinor`. Lua loads it with `load_plugin("path/to/lib")`:
+`dlopen`/`LoadLibrary` over a candidate list (bare name: cwd, `qt.conf` `[Paths]
+Plugins=`, `QT_PLUGIN_PATH`, `/usr/lib/radapter/plugins`, exe dir, exe dir/plugins, with
+the platform `lib<name>.so`/`<name>.dll` form when the name has no extension). Handles
+are never `dlclose`d — the loader may hand back an already-loaded library of the same
+soname.
 
 ### HTTP: HttpServer, Lua routes and QML pages
 
@@ -479,10 +501,10 @@ http:Route("/", page:CreateHttpHandler())       -- serves that QML as a browser 
 ```
 
 `QmlPage` needs no GUI: it never instantiates QML, it only compiles the file with the
-engine's qmlcore (QtCore only), so a headless build serves the same page the desktop
+engine's qmlcore (no Qt at all), so a headless build serves the same page the desktop
 windows are built from. The handler serves `/` (bootstrap page — `<title>` from `title`,
 and with `hub` set the page opens the json view hub on its own hostname), `/app.js` (the
-compiled component) and `/qmlcore/runtime.js` (the JS runtime — a Qt resource, `qrc`,
+compiled component) and `/qmlcore/runtime.js` (the JS runtime — in the embedded bundle,
 never a file on disk). The runtime gives the page the same `model` contract the desktop
 windows get from the GuiModel (`model.params`, `model.send(msg)`), plus
 `__qc.connect(url)` for the hub, so one QML source can run as a desktop window and as a

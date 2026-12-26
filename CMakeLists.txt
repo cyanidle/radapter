@@ -49,8 +49,6 @@ if (NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY)
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Network)
-
 # Probe the Qt GUI components once, then resolve RADAPTER_GUI to a plain ON/OFF that the
 # rest of the build (and Packaging.cmake) sees. Every configure reports the outcome.
 set(RADAPTER_GUI_COMPONENTS Gui Qml Quick Widgets)
@@ -108,10 +106,14 @@ endif()
 string(APPEND RADAPTER_GUI_REPORT ")")
 message(STATUS "${RADAPTER_GUI_REPORT}")
 
+# Qt is linked only into the GUI build; the headless build has no Qt at all.
+if (RADAPTER_GUI)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+    set(CMAKE_AUTOMOC ON)
+endif()
+
 add_subdirectory(deps)
 include(cmake/Deps.cmake)
-
-set(CMAKE_AUTOMOC ON)
 
 get_build_identity(RADAPTER)
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
@@ -221,18 +223,8 @@ else()
     target_compile_options(radapter-sdk PRIVATE -Wno-old-style-cast -Wno-stringop-overflow)
 endif()
 
-add_library(radapter-qt INTERFACE)
-
-target_link_libraries(radapter-qt INTERFACE
-    Qt6::Core Qt6::Network
-    llhttp
-)
-if (RADAPTER_GUI)
-    target_link_libraries(radapter-qt INTERFACE Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets)
-endif()
-
 target_link_libraries(radapter-sdk PUBLIC
-    radapter-qt
+    llhttp
     radapter::uv
     rpcxx-future
     glua
@@ -240,6 +232,10 @@ target_link_libraries(radapter-sdk PUBLIC
     describe
     fmt
     libcxxcanard)
+
+if (RADAPTER_GUI)
+    target_link_libraries(radapter-sdk PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Widgets)
+endif()
 
 target_link_libraries(radapter-sdk PRIVATE
     rpcxx-json
@@ -253,9 +249,10 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::lightmodbus
     radapter::url
     radapter::zstd
+    radapter::pcre2
     Boost::coroutine2)
 
-if (CMAKE_BUILD_TYPE MATCHES "Debug")
+if (RADAPTER_GUI AND CMAKE_BUILD_TYPE MATCHES "Debug")
     target_compile_definitions(radapter-sdk PUBLIC QT_QML_DEBUG)
 endif()
 

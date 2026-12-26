@@ -1,12 +1,16 @@
 #include "radapter/qmlcore.hpp"
 #include "radapter/logs.hpp"
 #include "embedded.hpp"
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QRegularExpression>
-#include <QSet>
-#include <QStringList>
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <set>
+#include <system_error>
 #include <vector>
 
 // The compiler/runtime pair follows pureqml/qmlcore's shape (component factories
@@ -20,71 +24,185 @@ namespace radapter::qmlcore
 namespace
 {
 
+bool isLetter(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+        || static_cast<unsigned char>(c) >= 0x80;
+}
+
+bool isDigit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+bool isLetterOrNumber(char c) {
+    return isLetter(c) || isDigit(c);
+}
+
+bool isUpper(char c) {
+    return c >= 'A' && c <= 'Z';
+}
+
+bool isSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+char toLower(char c) {
+    return isUpper(c) ? char(c - 'A' + 'a') : c;
+}
+
+bool startsWith(std::string const& text, char const* prefix) {
+    return text.rfind(prefix, 0) == 0;
+}
+
+std::string trim(std::string const& text) {
+    std::size_t start = 0;
+    std::size_t end = text.size();
+    while (start < end && isSpace(text[start])) ++start;
+    while (end > start && isSpace(text[end - 1])) --end;
+    return text.substr(start, end - start);
+}
+
+std::string join(std::vector<std::string> const& parts, char const* sep) {
+    std::string out;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i) out += sep;
+        out += parts[i];
+    }
+    return out;
+}
+
+std::vector<std::string> split(std::string const& text, char sep) {
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (true) {
+        auto end = text.find(sep, start);
+        if (end == std::string::npos) {
+            parts.push_back(text.substr(start));
+            return parts;
+        }
+        parts.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+}
+
+struct RegexFree {
+    void operator()(pcre2_code* code) const { pcre2_code_free(code); }
+};
+
+struct MatchFree {
+    void operator()(pcre2_match_data* data) const { pcre2_match_data_free(data); }
+};
+
+/// One compiled pattern: capture group 1 of every global match, and of the
+/// match anchored at the start of a subject.
+class Pattern {
+    std::unique_ptr<pcre2_code, RegexFree> code;
+    std::unique_ptr<pcre2_match_data, MatchFree> data;
+public:
+    explicit Pattern(char const* source) {
+        int error = 0;
+        PCRE2_SIZE offset = 0;
+        code.reset(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(source), PCRE2_ZERO_TERMINATED, 0,
+                                 &error, &offset, nullptr));
+        if (!code) {
+            Raise("qmlcore: bad pattern '{}' (error {} at {})", source, error,
+                  static_cast<int>(offset));
+        }
+        data.reset(pcre2_match_data_create_from_pattern(code.get(), nullptr));
+    }
+
+    template<typename Fn>
+    void Each(std::string const& subject, Fn&& onMatch) const {
+        auto const* bytes = reinterpret_cast<PCRE2_SPTR>(subject.data());
+        auto size = static_cast<PCRE2_SIZE>(subject.size());
+        PCRE2_SIZE start = 0;
+        while (start <= size) {
+            auto rc = pcre2_match(code.get(), bytes, size, start, 0, data.get(), nullptr);
+            if (rc < 0) return;
+            auto const* ovec = pcre2_get_ovector_pointer(data.get());
+            if (rc >= 2) {
+                onMatch(subject.substr(ovec[2], ovec[3] - ovec[2]));
+            }
+            start = ovec[1];
+            if (ovec[0] == ovec[1]) ++start;
+        }
+    }
+
+    std::optional<std::string> Match(std::string const& subject) const {
+        auto const* bytes = reinterpret_cast<PCRE2_SPTR>(subject.data());
+        auto size = static_cast<PCRE2_SIZE>(subject.size());
+        if (pcre2_match(code.get(), bytes, size, 0, 0, data.get(), nullptr) < 2) {
+            return std::nullopt;
+        }
+        auto const* ovec = pcre2_get_ovector_pointer(data.get());
+        return subject.substr(ovec[2], ovec[3] - ovec[2]);
+    }
+};
+
 struct Token {
     enum Kind { Ident, Number, String, Punct, End } kind = End;
-    QString text;
+    std::string text;
     int line = 0;
 };
 
 class Lexer {
-    QString const& src;
-    int pos = 0;
+    std::string const& src;
+    std::size_t pos = 0;
     int line = 1;
 public:
-    explicit Lexer(QString const& source) : src(source) {}
+    explicit Lexer(std::string const& source) : src(source) {}
 
     Token next() {
         skipSpace();
         if (pos >= src.size()) return {Token::End, {}, line};
-        auto c = src.at(pos);
+        auto c = src[pos];
         if (c == '"' || c == '\'') {
             auto start = pos;
             auto quote = c;
             ++pos;
-            while (pos < src.size() && src.at(pos) != quote) {
-                if (src.at(pos) == '\\') ++pos;
+            while (pos < src.size() && src[pos] != quote) {
+                if (src[pos] == '\\') ++pos;
                 ++pos;
             }
             if (pos >= src.size()) Raise("unterminated string at line {}", line);
             ++pos;
-            return {Token::String, src.mid(start, pos - start), line};
+            return {Token::String, src.substr(start, pos - start), line};
         }
-        if (c.isLetter() || c == '_' || c == '$') {
+        if (isLetter(c) || c == '_' || c == '$') {
             auto start = pos;
             while (pos < src.size()) {
-                auto d = src.at(pos);
-                if (!d.isLetterOrNumber() && d != '_' && d != '$') break;
+                auto d = src[pos];
+                if (!isLetterOrNumber(d) && d != '_' && d != '$') break;
                 ++pos;
             }
-            return {Token::Ident, src.mid(start, pos - start), line};
+            return {Token::Ident, src.substr(start, pos - start), line};
         }
-        if (c.isDigit() || (c == '.' && pos + 1 < src.size() && src.at(pos + 1).isDigit())) {
+        if (isDigit(c) || (c == '.' && pos + 1 < src.size() && isDigit(src[pos + 1]))) {
             auto start = pos;
-            while (pos < src.size() && (src.at(pos).isLetterOrNumber() || src.at(pos) == '.')) ++pos;
-            return {Token::Number, src.mid(start, pos - start), line};
+            while (pos < src.size() && (isLetterOrNumber(src[pos]) || src[pos] == '.')) ++pos;
+            return {Token::Number, src.substr(start, pos - start), line};
         }
         ++pos;
-        return {Token::Punct, QString(c), line};
+        return {Token::Punct, std::string(1, c), line};
     }
 
 private:
     void skipSpace() {
         while (pos < src.size()) {
-            auto c = src.at(pos);
+            auto c = src[pos];
             if (c == '\n') {
                 ++line;
                 ++pos;
-            } else if (c.isSpace()) {
+            } else if (isSpace(c)) {
                 ++pos;
-            } else if (c == '/' && pos + 1 < src.size() && src.at(pos + 1) == '/') {
-                while (pos < src.size() && src.at(pos) != '\n') ++pos;
-            } else if (c == '/' && pos + 1 < src.size() && src.at(pos + 1) == '*') {
+            } else if (c == '/' && pos + 1 < src.size() && src[pos + 1] == '/') {
+                while (pos < src.size() && src[pos] != '\n') ++pos;
+            } else if (c == '/' && pos + 1 < src.size() && src[pos + 1] == '*') {
                 pos += 2;
-                while (pos + 1 < src.size() && !(src.at(pos) == '*' && src.at(pos + 1) == '/')) {
-                    if (src.at(pos) == '\n') ++line;
+                while (pos + 1 < src.size() && !(src[pos] == '*' && src[pos + 1] == '/')) {
+                    if (src[pos] == '\n') ++line;
                     ++pos;
                 }
-                pos = qMin(pos + 2, int(src.size()));
+                pos = std::min(pos + 2, src.size());
             } else {
                 return;
             }
@@ -94,17 +212,17 @@ private:
 
 struct Stmt {
     enum Kind { Property, Function, Binding, Handler, Signal, Child, Component } kind = Binding;
-    QString name;
-    QString type;
-    QString expr;
-    QString var;      //!< assigned JS variable of a child element
-    QStringList params;
+    std::string name;
+    std::string type;
+    std::string expr;
+    std::string var;      //!< assigned JS variable of a child element
+    std::vector<std::string> params;
     std::vector<Stmt> children;
     int line = 0;
 };
 
 struct Element {
-    QString type;
+    std::string type;
     std::vector<Stmt> body;
 };
 
@@ -113,10 +231,10 @@ class Parser {
     Token tok;
     Token lookahead;
     bool hasLookahead = false;
-    QString file;
+    std::string file;
     int childCounter = 0;
 public:
-    Parser(QString const& source, QString const& name) : lex(source), file(name) {
+    Parser(std::string const& source, std::string const& name) : lex(source), file(name) {
         tok = lex.next();
     }
 
@@ -132,7 +250,7 @@ public:
         Element root{type, {}};
         parseBody(root, false);
         if (tok.kind != Token::End) {
-            fail(QStringLiteral("trailing content after the root element"));
+            fail("trailing content after the root element");
         }
         return root;
     }
@@ -156,20 +274,20 @@ private:
         return lookahead;
     }
 
-    [[noreturn]] void fail(QString const& message) const {
-        Raise("{}:{}: {}", file.toStdString(), tok.line, message.toStdString());
+    [[noreturn]] void fail(std::string const& message) const {
+        Raise("{}:{}: {}", file, tok.line, message);
     }
 
-    void expect(QString const& punct) {
+    void expect(std::string const& punct) {
         if (tok.kind != Token::Punct || tok.text != punct) {
-            fail(QStringLiteral("expected '%1', got '%2'").arg(punct, tok.text));
+            fail(fmt::format("expected '{}', got '{}'", punct, tok.text));
         }
         advance();
     }
 
-    QString expectIdent(char const* what) {
+    std::string expectIdent(char const* what) {
         if (tok.kind != Token::Ident) {
-            fail(QStringLiteral("expected %1, got '%2'").arg(what, tok.text));
+            fail(fmt::format("expected {}, got '{}'", what, tok.text));
         }
         auto text = tok.text;
         advance();
@@ -179,11 +297,11 @@ private:
     void parseBody(Element& element, bool topLevel) {
         while (true) {
             if (tok.kind == Token::End) {
-                if (!topLevel) fail(QStringLiteral("unexpected end of file"));
+                if (!topLevel) fail("unexpected end of file");
                 return;
             }
             if (tok.kind == Token::Punct && tok.text == "}") {
-                if (topLevel) fail(QStringLiteral("unexpected '}'"));
+                if (topLevel) fail("unexpected '}'");
                 advance();
                 return;
             }
@@ -192,7 +310,7 @@ private:
                 continue;
             }
             if (tok.kind != Token::Ident) {
-                fail(QStringLiteral("expected a statement, got '%1'").arg(tok.text));
+                fail(fmt::format("expected a statement, got '{}'", tok.text));
             }
             auto word = tok.text;
             auto line = tok.line;
@@ -209,7 +327,7 @@ private:
                 Stmt stmt;
                 stmt.kind = Stmt::Child;
                 stmt.type = word;
-                stmt.var = "child" + QString::number(++childCounter);
+                stmt.var = "child" + std::to_string(++childCounter);
                 stmt.line = line;
                 Element child{word, {}};
                 parseBody(child, false);
@@ -225,16 +343,16 @@ private:
                     stmt.kind = Stmt::Handler;
                     stmt.name = "completed";
                     stmt.type = "component";
-                } else if (word.startsWith("Keys.on") && word.size() > 7) {
+                } else if (startsWith(word, "Keys.on") && word.size() > 7) {
                     stmt.kind = Stmt::Handler;
                     stmt.type = "keys";
-                    stmt.name = word.mid(7);
-                    stmt.name[0] = stmt.name.at(0).toLower();
-                } else if (word.startsWith("on") && word.size() > 2 && word.at(2).isUpper()
-                           && !word.contains('.')) {
+                    stmt.name = word.substr(7);
+                    stmt.name[0] = toLower(stmt.name[0]);
+                } else if (startsWith(word, "on") && word.size() > 2 && isUpper(word[2])
+                           && word.find('.') == std::string::npos) {
                     stmt.kind = Stmt::Handler;
-                    stmt.name = word.mid(2);
-                    stmt.name[0] = stmt.name.at(0).toLower();
+                    stmt.name = word.substr(2);
+                    stmt.name[0] = toLower(stmt.name[0]);
                 } else {
                     stmt.kind = Stmt::Binding;
                     stmt.name = word;
@@ -282,18 +400,18 @@ private:
                 element.body.push_back(std::move(stmt));
                 continue;
             }
-            fail(QStringLiteral("unexpected '%1'").arg(word));
+            fail(fmt::format("unexpected '{}'", word));
         }
     }
 
-    QString captureBlock() {
+    std::string captureBlock() {
         if (!(tok.kind == Token::Punct && tok.text == "{")) {
-            fail(QStringLiteral("expected a '{' block"));
+            fail("expected a '{' block");
         }
         return captureBraced();
     }
 
-    QString captureBlockOrValue() {
+    std::string captureBlockOrValue() {
         if (tok.kind == Token::Punct && tok.text == "{") {
             return captureBraced();
         }
@@ -325,7 +443,7 @@ private:
                 expect("{");
                 stmt.kind = Stmt::Component;
                 stmt.type = type;
-                stmt.var = "child" + QString::number(++childCounter);
+                stmt.var = "child" + std::to_string(++childCounter);
                 Element child{type, {}};
                 parseBody(child, false);
                 stmt.children = std::move(child.body);
@@ -335,30 +453,30 @@ private:
         stmt.expr = captureBlockOrValue();
     }
 
-    QString captureValue() {
-        QString out;
+    std::string captureValue() {
+        std::string out;
         int depth = 0;
         int pendingTernary = 0;
         // a `function(...) { … }` value is a literal whose body closes it: there
         // is no ';' after it, so its final '}' ends the value
         bool functionValue = tok.kind == Token::Ident && tok.text == "function";
         while (true) {
-            if (tok.kind == Token::End) fail(QStringLiteral("unexpected end of file in an expression"));
+            if (tok.kind == Token::End) fail("unexpected end of file in an expression");
             if (depth == 0 && tok.kind == Token::Punct && tok.text == ";") {
                 advance();
-                return out.trimmed();
+                return trim(out);
             }
             // an expression value ends with the element body it lives in: a
             // `function(...) { ... }` value has no ';' after it
             if (depth == 0 && tok.kind == Token::Punct && tok.text == "}") {
-                return out.trimmed();
+                return trim(out);
             }
             // `name:` at the top level of a value is the next property, not a
             // part of this expression: the value was not terminated
             if (depth == 0 && tok.kind == Token::Ident) {
                 auto const& next = peek();
                 if (next.kind == Token::Punct && next.text == ":" && pendingTernary == 0) {
-                    fail(QStringLiteral("missing ';' after the value ('%1:' follows)").arg(tok.text));
+                    fail(fmt::format("missing ';' after the value ('{}:' follows)", tok.text));
                 }
             }
             if (depth == 0 && tok.kind == Token::Punct && tok.text == "?") ++pendingTernary;
@@ -366,49 +484,49 @@ private:
             if (tok.kind == Token::Punct && (tok.text == "(" || tok.text == "[" || tok.text == "{")) ++depth;
             if (tok.kind == Token::Punct && (tok.text == ")" || tok.text == "]" || tok.text == "}")) --depth;
             auto const wasClose = tok.kind == Token::Punct && tok.text == "}";
-            if (!out.isEmpty() && needsSpace(out.back(), tok)) out += ' ';
+            if (!out.empty() && needsSpace(out.back(), tok)) out += ' ';
             out += tok.text;
             advance();
-            if (functionValue && wasClose && depth == 0) return out.trimmed();
+            if (functionValue && wasClose && depth == 0) return trim(out);
         }
     }
 
-    QString captureBraced() {
-        QString out = "{";
+    std::string captureBraced() {
+        std::string out = "{";
         advance();
         int depth = 1;
         while (depth > 0) {
-            if (tok.kind == Token::End) fail(QStringLiteral("unterminated '{' block"));
+            if (tok.kind == Token::End) fail("unterminated '{' block");
             if (tok.kind == Token::Punct && tok.text == "{") ++depth;
             if (tok.kind == Token::Punct && tok.text == "}") --depth;
             if (depth > 0) {
-                if (!out.isEmpty() && needsSpace(out.back(), tok)) out += ' ';
+                if (!out.empty() && needsSpace(out.back(), tok)) out += ' ';
                 out += tok.text;
             }
             advance();
         }
-        out += "}";
+        out += '}';
         return out;
     }
 
-    static bool needsSpace(QChar const& prev, Token const& next) {
+    static bool needsSpace(char prev, Token const& next) {
         if (next.kind == Token::Punct) return false;
-        return prev.isLetterOrNumber() || prev == '_' || prev == '$' || prev == '"' || prev == '\'';
+        return isLetterOrNumber(prev) || prev == '_' || prev == '$' || prev == '"' || prev == '\'';
     }
 };
 
 struct Scope {
-    QSet<QString> ids;
-    QSet<QString> props;
+    std::set<std::string> ids;
+    std::set<std::string> props;
     /// The component root's own methods: QML resolves an unqualified call to
     /// one of them through the component's scope, JS only through the object.
-    QSet<QString> functions;
+    std::set<std::string> functions;
 };
 
-static QString idName(QString const& expr) {
-    auto name = expr.trimmed();
+static std::string idName(std::string const& expr) {
+    auto name = trim(expr);
     if (name.size() >= 2 && (name.front() == '"' || name.front() == '\'')) {
-        name = name.mid(1, name.size() - 2);
+        name = name.substr(1, name.size() - 2);
     }
     return name;
 }
@@ -417,8 +535,8 @@ static QString idName(QString const& expr) {
 /// `height`, `visible`) exactly as it does its own, so they belong to the scope;
 /// without them a binding compiles to a bare `width` — a ReferenceError that
 /// leaves the item on its default.
-static QSet<QString> const& itemPropertyNames() {
-    static QSet<QString> const names = {
+static std::set<std::string> const& itemPropertyNames() {
+    static std::set<std::string> const names = {
         "x", "y", "z", "width", "height", "opacity", "visible", "enabled", "focus",
         "activeFocus", "rotation", "scale", "clip", "anchors", "children",
         "resources", "states", "implicitWidth", "implicitHeight", "objectName"
@@ -427,15 +545,15 @@ static QSet<QString> const& itemPropertyNames() {
 }
 
 /// The methods the base items carry; QML resolves a bare call in the item.
-static QSet<QString> const& itemMethodNames() {
-    static QSet<QString> const names = { "requestPaint", "forceActiveFocus", "update" };
+static std::set<std::string> const& itemMethodNames() {
+    static std::set<std::string> const names = { "requestPaint", "forceActiveFocus", "update" };
     return names;
 }
 
 /// The properties a MouseArea has: the shared panels read them bare inside the
 /// area's own handlers and bindings (`pressedButtons`, `containsMouse`).
-static QSet<QString> const& mouseAreaPropertyNames() {
-    static QSet<QString> const names = {
+static std::set<std::string> const& mouseAreaPropertyNames() {
+    static std::set<std::string> const names = {
         "pressed", "pressedButtons", "acceptedButtons", "containsMouse", "hoverEnabled",
         "mouseX", "mouseY", "cursorShape", "propagateComposedEvents", "preventStealing",
         "dragThreshold"
@@ -446,10 +564,10 @@ static QSet<QString> const& mouseAreaPropertyNames() {
 static void collectScope(std::vector<Stmt> const& body, Scope& scope) {
     // `model` and `index` are the repeater delegate's implicit names (QML gives
     // a delegate both); they are read bare, exactly like a property.
-    scope.props.insert(QStringLiteral("model"));
-    scope.props.insert(QStringLiteral("index"));
-    scope.props.unite(itemPropertyNames());
-    scope.props.unite(mouseAreaPropertyNames());
+    scope.props.insert("model");
+    scope.props.insert("index");
+    scope.props.insert(itemPropertyNames().begin(), itemPropertyNames().end());
+    scope.props.insert(mouseAreaPropertyNames().begin(), mouseAreaPropertyNames().end());
     for (auto& stmt: body) {
         if (stmt.kind == Stmt::Binding && stmt.name == "id") {
             scope.ids.insert(idName(stmt.expr));
@@ -470,33 +588,33 @@ static void collectFunctions(std::vector<Stmt> const& body, Scope& scope) {
 
 /// Identifiers an expression really reads: strings skipped, member accesses
 /// (`.name`) and calls (`name(`) are not references to the component itself.
-static QStringList identifiersOf(QString const& expr) {
-    QStringList out;
-    int i = 0;
-    QChar prev;
+static std::vector<std::string> identifiersOf(std::string const& expr) {
+    std::vector<std::string> out;
+    std::size_t i = 0;
+    char prev = 0;
     while (i < expr.size()) {
-        auto c = expr.at(i);
+        auto c = expr[i];
         if (c == '"' || c == '\'') {
             auto quote = c;
             ++i;
-            while (i < expr.size() && expr.at(i) != quote) {
-                if (expr.at(i) == '\\') ++i;
+            while (i < expr.size() && expr[i] != quote) {
+                if (expr[i] == '\\') ++i;
                 ++i;
             }
             ++i;
             prev = quote;
-        } else if (c.isLetter() || c == '_' || c == '$') {
+        } else if (isLetter(c) || c == '_' || c == '$') {
             auto start = i;
             while (i < expr.size()) {
-                auto d = expr.at(i);
-                if (!d.isLetterOrNumber() && d != '_' && d != '$') break;
+                auto d = expr[i];
+                if (!isLetterOrNumber(d) && d != '_' && d != '$') break;
                 ++i;
             }
-            auto isCall = i < expr.size() && expr.at(i) == '(';
+            auto isCall = i < expr.size() && expr[i] == '(';
             if (prev != '.' && !isCall) {
-                out << expr.mid(start, i - start);
+                out.push_back(expr.substr(start, i - start));
             }
-            prev = expr.at(i - 1);
+            prev = expr[i - 1];
         } else {
             prev = c;
             ++i;
@@ -508,104 +626,104 @@ static QStringList identifiersOf(QString const& expr) {
 /// The nodes an expression reads: ids by name, properties of the enclosing
 /// element as the element itself (over-invalidates, never misses), and `parent`
 /// as the runtime marker the binding resolves to the real parent node.
-static QStringList depsOf(QString const& expr, Scope const& scope, QString const& selfVar) {
-    QStringList deps;
+static std::vector<std::string> depsOf(std::string const& expr, Scope const& scope,
+                                       std::string const& selfVar) {
+    std::vector<std::string> deps;
     for (auto& name: identifiersOf(expr)) {
         if (name == "parent") {
-            deps << QStringLiteral("\"@parent\"");
-        } else if (name == selfVar || scope.ids.contains(name)) {
-            deps << name;
-        } else if (scope.props.contains(name)) {
-            deps << selfVar;
+            deps.push_back("\"@parent\"");
+        } else if (name == selfVar || scope.ids.count(name)) {
+            deps.push_back(name);
+        } else if (scope.props.count(name)) {
+            deps.push_back(selfVar);
         }
     }
-    deps.removeDuplicates();
+    std::set<std::string> seen;
+    deps.erase(std::remove_if(deps.begin(), deps.end(), [&](std::string const& dep) {
+        return !seen.insert(dep).second;
+    }), deps.end());
     return deps;
 }
 
 /// Names a block declares itself (`var f = ...`, `let x`, `const y`, and the
 /// `function f(...)` helpers a method keeps to itself): a call to one of those
 /// is a call to the local, never to a method of the component.
-static QSet<QString> localsOf(QString const& expr) {
-    static QRegularExpression const pattern(
-        QStringLiteral("\\b(?:var|let|const|function)\\s+([A-Za-z_$][A-Za-z0-9_$]*)"));
-    QSet<QString> out;
-    auto it = pattern.globalMatch(expr);
-    while (it.hasNext()) out.insert(it.next().captured(1));
+static std::set<std::string> localsOf(std::string const& expr) {
+    static Pattern const pattern("\\b(?:var|let|const|function)\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
+    std::set<std::string> out;
+    pattern.Each(expr, [&](std::string const& name) { out.insert(name); });
     // a parameter list binds names too (`function line(points, width, dashed)`),
     // and a bare `width` in that body is the parameter, not the item's property
-    static QRegularExpression const params(
-        QStringLiteral("function\\s*(?:[A-Za-z_$][A-Za-z0-9_$]*)?\\s*\\(([^)]*)\\)"));
-    static QRegularExpression const name(QStringLiteral("^\\s*([A-Za-z_$][A-Za-z0-9_$]*)"));
-    auto it2 = params.globalMatch(expr);
-    while (it2.hasNext()) {
-        for (auto& part: it2.next().captured(1).split(',', Qt::SkipEmptyParts)) {
-            auto m = name.match(part);
-            if (m.hasMatch()) out.insert(m.captured(1));
+    static Pattern const params("function\\s*(?:[A-Za-z_$][A-Za-z0-9_$]*)?\\s*\\(([^)]*)\\)");
+    static Pattern const name("^\\s*([A-Za-z_$][A-Za-z0-9_$]*)");
+    params.Each(expr, [&](std::string const& list) {
+        for (auto& part: split(list, ',')) {
+            if (part.empty()) continue;
+            if (auto match = name.Match(part)) out.insert(*match);
         }
-    }
+    });
     return out;
 }
 
 /// Qualify bare property reads with the enclosing node: a QML expression sees
 /// its component's properties unqualified, JS does not. `parent` is the node's
 /// parent, as in QML.
-static QString qualify(QString const& expr, Scope const& scope, QString const& var,
-                       QSet<QString> const& extraLocals = {}) {
+static std::string qualify(std::string const& expr, Scope const& scope, std::string const& var,
+                           std::set<std::string> const& extraLocals = {}) {
     auto locals = localsOf(expr);
-    locals.unite(extraLocals);
-    QString out;
-    QString lastWord;
-    QChar previous;
-    int i = 0;
+    locals.insert(extraLocals.begin(), extraLocals.end());
+    std::string out;
+    std::string lastWord;
+    char previous = 0;
+    std::size_t i = 0;
     while (i < expr.size()) {
-        auto c = expr.at(i);
+        auto c = expr[i];
         if (c == '"' || c == '\'') {
             auto quote = c;
             auto start = i++;
-            while (i < expr.size() && expr.at(i) != quote) {
-                if (expr.at(i) == '\\') ++i;
+            while (i < expr.size() && expr[i] != quote) {
+                if (expr[i] == '\\') ++i;
                 ++i;
             }
             ++i;
-            out += expr.mid(start, i - start);
+            out += expr.substr(start, i - start);
             lastWord.clear();
             previous = quote;
             continue;
         }
-        if (c.isLetter() || c == '_' || c == '$') {
+        if (isLetter(c) || c == '_' || c == '$') {
             auto start = i;
             while (i < expr.size()) {
-                auto d = expr.at(i);
-                if (!d.isLetterOrNumber() && d != '_' && d != '$') break;
+                auto d = expr[i];
+                if (!isLetterOrNumber(d) && d != '_' && d != '$') break;
                 ++i;
             }
-            auto name = expr.mid(start, i - start);
-            auto afterDot = !out.isEmpty() && out.endsWith('.');
-            auto isCall = i < expr.size() && expr.at(i) == '(';
+            auto name = expr.substr(start, i - start);
+            auto afterDot = !out.empty() && out.back() == '.';
+            auto isCall = i < expr.size() && expr[i] == '(';
             // a local declaration (and a function's name) shadows the component's
             // properties: only a read of a property is qualified
             auto declared = lastWord == "var" || lastWord == "let" || lastWord == "const"
                 || lastWord == "function";
             // an object literal key (after '{' or ',') is a name, not a read
             auto next = i;
-            while (next < expr.size() && expr.at(next).isSpace()) ++next;
-            auto key = next < expr.size() && expr.at(next) == ':'
+            while (next < expr.size() && isSpace(expr[next])) ++next;
+            auto key = next < expr.size() && expr[next] == ':'
                 && (previous == '{' || previous == ',');
             if (declared || key) {
                 out += name;
-            } else if (!afterDot && isCall && !locals.contains(name) && scope.functions.contains(name)) {
+            } else if (!afterDot && isCall && !locals.count(name) && scope.functions.count(name)) {
                 // a call to a method of this very component: QML finds it in the
                 // component's scope, JS must go through the root node
                 out += "root[\"" + name + "\"]";
-            } else if (!afterDot && isCall && itemMethodNames().contains(name)) {
+            } else if (!afterDot && isCall && itemMethodNames().count(name)) {
                 // a method of the item itself (`requestPaint` on a Canvas)
                 out += var + "[\"" + name + "\"]";
-            } else if (!afterDot && !isCall && !locals.contains(name) && name == "parent") {
+            } else if (!afterDot && !isCall && !locals.count(name) && name == "parent") {
                 out += var + ".parent";
-            } else if (!afterDot && !isCall && scope.ids.contains(name)) {
+            } else if (!afterDot && !isCall && scope.ids.count(name)) {
                 out += name;
-            } else if (!afterDot && !isCall && !locals.contains(name) && scope.props.contains(name)) {
+            } else if (!afterDot && !isCall && !locals.count(name) && scope.props.count(name)) {
                 out += var + "[\"" + name + "\"]";
             } else {
                 out += name;
@@ -615,7 +733,7 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
             continue;
         }
         out += c;
-        if (!c.isSpace()) {
+        if (!isSpace(c)) {
             lastWord.clear();
             previous = c;
         }
@@ -627,34 +745,34 @@ static QString qualify(QString const& expr, Scope const& scope, QString const& v
 /// An anchor naming an item (`parent`, `parent.bottom`, `speedChart.top`) is a
 /// marker string; the runtime resolves it against the component's id table when
 /// it lays the tree out. Numeric anchors stay bindings.
-static QString anchorMarker(QString const& expr, Scope const& scope) {
-    static QStringList const lines = {
+static std::string anchorMarker(std::string const& expr, Scope const& scope) {
+    static std::vector<std::string> const lines = {
         "top", "bottom", "left", "right", "verticalCenter", "horizontalCenter",
         "fill", "centerIn"
     };
-    auto e = expr.trimmed();
+    auto e = trim(expr);
     auto head = e;
-    auto line = QString();
-    auto dot = e.lastIndexOf('.');
-    if (dot > 0) {
-        head = e.left(dot);
-        line = e.mid(dot + 1);
-        if (!lines.contains(line)) return {};
+    auto line = std::string();
+    auto dot = e.rfind('.');
+    if (dot != std::string::npos && dot > 0) {
+        head = e.substr(0, dot);
+        line = e.substr(dot + 1);
+        if (std::find(lines.begin(), lines.end(), line) == lines.end()) return {};
     }
-    if (head != "parent" && !scope.ids.contains(head)) return {};
-    return line.isEmpty() ? head : head + "." + line;
+    if (head != "parent" && !scope.ids.count(head)) return {};
+    return line.empty() ? head : head + "." + line;
 }
 
 class Emitter {
 public:
-    QString out;
+    std::string out;
 private:
     Scope scope;
     int base;
 public:
     Emitter(Scope s, int baseIndent) : scope(std::move(s)), base(baseIndent) {}
 
-    QString generateDef(QString const& name, Element const& root) {
+    std::string generateDef(std::string const& name, Element const& root) {
         out.clear();
         out += "__qc.def(" + jsString(name) + ", function(__qc, parent) {\n";
         emitBody(root, "root");
@@ -669,37 +787,44 @@ public:
     }
 
 private:
-    static QString jsString(QString value) {
-        return "\"" + value.replace('\\', "\\\\").replace('"', "\\\"") + "\"";
+    static std::string jsString(std::string const& value) {
+        std::string out = "\"";
+        for (auto c: value) {
+            if (c == '\\' || c == '"') out += '\\';
+            out += c;
+        }
+        out += '"';
+        return out;
     }
 
-    void add(int indent, QString const& text) {
-        out += QString(indent * 4, ' ') + text + '\n';
+    void add(int indent, std::string const& text) {
+        out += std::string(static_cast<std::size_t>(indent * 4), ' ') + text + '\n';
     }
 
-    void emitBody(Element const& root, QString const& varName) {
+    void emitBody(Element const& root, std::string const& varName) {
         createTree(root, varName, "parent", base);
         for (auto& line: idDeclarations(root, varName)) {
             add(base, line);
         }
         auto names = idNames(root);
-        if (!names.isEmpty()) {
-            QStringList pairs;
-            for (auto& name: names) pairs << jsString(name) + ": " + name;
-            add(base, "__qc.ids(" + varName + ", {" + pairs.join(", ") + "});");
+        if (!names.empty()) {
+            std::vector<std::string> pairs;
+            for (auto& name: names) pairs.push_back(jsString(name) + ": " + name);
+            add(base, "__qc.ids(" + varName + ", {" + join(pairs, ", ") + "});");
         }
         statements(root, varName, base);
         add(base, "return " + varName + ";");
     }
 
     /// The ids of a component body, so an anchor can name a sibling.
-    QStringList idNames(Element const& element) const {
-        QStringList out;
+    std::vector<std::string> idNames(Element const& element) const {
+        std::vector<std::string> out;
         for (auto& stmt: element.body) {
-            if (stmt.kind == Stmt::Binding && stmt.name == "id") out << idName(stmt.expr);
+            if (stmt.kind == Stmt::Binding && stmt.name == "id") out.push_back(idName(stmt.expr));
             if (stmt.kind == Stmt::Child) {
                 Element child{stmt.type, stmt.children};
-                out += idNames(child);
+                auto nested = idNames(child);
+                out.insert(out.end(), nested.begin(), nested.end());
             }
         }
         return out;
@@ -707,7 +832,8 @@ private:
 
     /// Phase 1: every node exists before any binding evaluates (ids are
     /// file-scoped in QML and bindings may read them in any order).
-    void createTree(Element const& element, QString const& var, QString const& parent, int indent) {
+    void createTree(Element const& element, std::string const& var, std::string const& parent,
+                    int indent) {
         add(indent, "var " + var + " = __qc.el(" + jsString(element.type) + ", " + parent + ");");
         for (auto& stmt: element.body) {
             if (stmt.kind != Stmt::Child) continue;
@@ -717,15 +843,16 @@ private:
     }
 
     /// Phase 2: id aliases.
-    QStringList idDeclarations(Element const& element, QString const& var) const {
-        QStringList out;
+    std::vector<std::string> idDeclarations(Element const& element, std::string const& var) const {
+        std::vector<std::string> out;
         for (auto& stmt: element.body) {
             if (stmt.kind == Stmt::Binding && stmt.name == "id") {
-                out << "var " + idName(stmt.expr) + " = " + var + ";";
+                out.push_back("var " + idName(stmt.expr) + " = " + var + ";");
             }
             if (stmt.kind == Stmt::Child) {
                 Element child{stmt.type, stmt.children};
-                out += idDeclarations(child, stmt.var);
+                auto nested = idDeclarations(child, stmt.var);
+                out.insert(out.end(), nested.begin(), nested.end());
             }
         }
         return out;
@@ -733,7 +860,7 @@ private:
 
     /// Phase 3: properties, bindings, functions, handlers, signals and the
     /// component-valued properties (delegates).
-    void statements(Element const& element, QString const& var, int indent) {
+    void statements(Element const& element, std::string const& var, int indent) {
         for (auto& stmt: element.body) {
             switch (stmt.kind) {
             case Stmt::Child: {
@@ -748,7 +875,7 @@ private:
                 collectFunctions(child.body, nestedScope);
                 // a delegate also sees the ids of the component that declares it
                 // (they are closure variables of the enclosing factory)
-                nestedScope.ids.unite(scope.ids);
+                nestedScope.ids.insert(scope.ids.begin(), scope.ids.end());
                 Emitter nested(std::move(nestedScope), indent + 2);
                 nested.emitComponent(child);
                 add(indent, "__qc.prop(" + var + ", " + jsString(stmt.name)
@@ -759,15 +886,14 @@ private:
             }
             case Stmt::Property:
                 if (stmt.type == "alias") {
-                    auto target = stmt.expr.trimmed();
-                    auto dot = target.lastIndexOf('.');
-                    if (dot <= 0) {
-                        Raise("{}: alias '{}' must name an id's property", stmt.name.toStdString(),
-                              stmt.expr.toStdString());
+                    auto target = trim(stmt.expr);
+                    auto dot = target.rfind('.');
+                    if (dot == std::string::npos || dot == 0) {
+                        Raise("{}: alias '{}' must name an id's property", stmt.name, stmt.expr);
                     }
                     add(indent, "__qc.alias(" + var + ", " + jsString(stmt.name) + ", "
-                        + target.left(dot) + ", " + jsString(target.mid(dot + 1)) + ");");
-                } else if (stmt.expr.isEmpty()) {
+                        + target.substr(0, dot) + ", " + jsString(target.substr(dot + 1)) + ");");
+                } else if (stmt.expr.empty()) {
                     add(indent, "__qc.prop(" + var + ", " + jsString(stmt.name) + ", undefined);");
                 } else {
                     addBinding(stmt.name, stmt.expr, var, indent);
@@ -780,18 +906,18 @@ private:
             case Stmt::Function: {
                 // the parameters are locals of the body: `qualify` must not take
                 // one of them for a property of the item
-                auto params = stmt.params.join(", ");
+                auto params = join(stmt.params, ", ");
                 add(indent, var + "[" + jsString(stmt.name) + "] = function("
                     + params + ") {");
                 add(indent + 1, blockBody(qualify(stmt.expr, scope, var,
-                    QSet<QString>(stmt.params.begin(), stmt.params.end()))));
+                    std::set<std::string>(stmt.params.begin(), stmt.params.end()))));
                 add(indent, "};");
                 break;
             }
             case Stmt::Handler: {
-                auto params = stmt.params.isEmpty() ? QStringLiteral("event")
-                                                    : stmt.params.join(", ");
-                QSet<QString> bound(stmt.params.begin(), stmt.params.end());
+                auto params = stmt.params.empty() ? std::string("event")
+                                                  : join(stmt.params, ", ");
+                std::set<std::string> bound(stmt.params.begin(), stmt.params.end());
                 if (stmt.type == "component") {
                     add(indent, "__qc.onCompleted(" + var + ", function() {");
                 } else if (stmt.type == "keys") {
@@ -799,7 +925,7 @@ private:
                         + ", function(" + params + ") {");
                 } else {
                     add(indent, "__qc.on(" + var + ", " + jsString(stmt.name)
-                        + ", function(" + (stmt.params.isEmpty() ? QString() : params) + ") {");
+                        + ", function(" + (stmt.params.empty() ? std::string() : params) + ") {");
                 }
                 add(indent + 1, blockBody(qualify(stmt.expr, scope, var, bound)));
                 add(indent, "});");
@@ -812,20 +938,21 @@ private:
         }
     }
 
-    void addBinding(QString const& key, QString const& expr, QString const& var, int indent) {
-        if (key.startsWith("anchors.")) {
+    void addBinding(std::string const& key, std::string const& expr, std::string const& var,
+                    int indent) {
+        if (startsWith(key, "anchors.")) {
             auto marker = anchorMarker(expr, scope);
-            if (!marker.isEmpty()) {
+            if (!marker.empty()) {
                 add(indent, "__qc.prop(" + var + ", " + jsString(key) + ", " + jsString(marker) + ");");
                 return;
             }
         }
         auto deps = depsOf(expr, scope, var);
-        auto list = QStringLiteral("[") + deps.join(", ") + QStringLiteral("]");
+        auto list = "[" + join(deps, ", ") + "]";
         // A `{ … }` expression is a QML block: a body with its own `return`,
         // not a value, so it becomes the function body verbatim
-        auto body = expr.trimmed();
-        if (body.startsWith('{') && body.endsWith('}')) {
+        auto body = trim(expr);
+        if (!body.empty() && body.front() == '{' && body.back() == '}') {
             add(indent, "__qc.bind(" + var + ", " + jsString(key) + ", function() "
                 + qualify(body, scope, var) + ", " + list + ");");
             return;
@@ -835,31 +962,31 @@ private:
             + list + ");");
     }
 
-    static QString blockBody(QString block) {
-        if (block.startsWith('{')) block = block.mid(1);
-        if (block.endsWith('}')) block.chop(1);
-        return block.trimmed();
+    static std::string blockBody(std::string block) {
+        if (!block.empty() && block.front() == '{') block = block.substr(1);
+        if (!block.empty() && block.back() == '}') block.pop_back();
+        return trim(block);
     }
 };
 
 }
 
-static QString compileImpl(QString const& source, QString const& name)
+string Compile(string const& source, string const& name)
 {
-    auto file = name.isEmpty() ? QStringLiteral("<qml>") : name;
+    auto file = name.empty() ? std::string("<qml>") : name;
     Parser parser(source, file);
     auto root = parser.parse();
     Scope scope;
     collectScope(root.body, scope);
     collectFunctions(root.body, scope);
     Emitter emitter(std::move(scope), 1);
-    return emitter.generateDef(name.isEmpty() ? root.type : name, root);
+    return emitter.generateDef(name.empty() ? root.type : name, root);
 }
 
-static QString runtimeSourceImpl()
+string RuntimeSource()
 {
     auto src = radapter::embedded::Find("qmlcore/runtime.js");
-    return QString::fromUtf8(src.data(), int(src.size()));
+    return std::string(src);
 }
 
 namespace
@@ -867,77 +994,70 @@ namespace
 
 /// Directories a source imports (`import "../Widget"`); the type imports
 /// (`import QtQuick;`) carry no quotes and are the platform's, not ours.
-QStringList importedDirs(QString const& source)
+std::vector<std::string> importedDirs(std::string const& source)
 {
-    static QRegularExpression const pattern(R"RX(import\s+"([^"]+)")RX");
-    QStringList dirs;
-    auto it = pattern.globalMatch(source);
-    while (it.hasNext()) {
-        auto match = it.next();
-        auto dir = match.captured(1);
-        if (!dirs.contains(dir)) dirs << dir;
-    }
+    static Pattern const pattern(R"RX(import\s+"([^"]+)")RX");
+    std::vector<std::string> dirs;
+    pattern.Each(source, [&](std::string const& dir) {
+        if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end()) dirs.push_back(dir);
+    });
     return dirs;
 }
 
 class PageCompiler {
-    QStringList modules;
-    QSet<QString> visited;
+    std::vector<std::string> modules;
+    std::set<std::string> visited;
 public:
-    void addFile(QString const& path, QString const& entryName = {})
+    void addFile(std::string const& path, std::string const& entryName = {})
     {
-        QFileInfo info(path);
-        auto canonical = info.canonicalFilePath();
-        if (canonical.isEmpty()) Raise("qmlcore: no such page source: {}", path.toStdString());
-        if (visited.contains(canonical)) return;
+        std::error_code ec;
+        auto canonical = fs::canonical(path, ec).string();
+        if (ec) Raise("qmlcore: no such page source: {}", path);
+        if (visited.count(canonical)) return;
         visited.insert(canonical);
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) {
-            Raise("qmlcore: cannot read {}", path.toStdString());
+        std::ifstream file(path, std::ios::binary);
+        if (!file) {
+            Raise("qmlcore: cannot read {}", path);
         }
-        auto source = QString::fromUtf8(file.readAll());
-        modules << compileImpl(source, entryName.isEmpty() ? info.baseName() : entryName);
-        for (auto& dir: importedDirs(source)) addDir(dir, info.dir());
+        std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        auto name = entryName.empty() ? fs::path(path).stem().string() : entryName;
+        modules.push_back(Compile(source, name));
+        for (auto& dir: importedDirs(source)) addDir(dir, fs::path(path).parent_path());
     }
 
-    QString result() const { return modules.join('\n'); }
+    std::string result() const { return join(modules, "\n"); }
 
 private:
-    void addDir(QString const& relative, QDir const& base)
+    void addDir(std::string const& relative, fs::path const& base)
     {
-        QDir dir(base.filePath(relative));
-        if (!dir.exists()) {
-            Raise("qmlcore: import '{}' (from {}) is not a directory", relative.toStdString(),
-                  base.path().toStdString());
+        auto const dir = base / relative;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) {
+            Raise("qmlcore: import '{}' (from {}) is not a directory", relative, base.string());
         }
-        auto entries = dir.entryInfoList({"*.qml"}, QDir::Files, QDir::Name);
-        for (auto& entry: entries) addFile(entry.filePath());
+        std::vector<fs::path> files;
+        for (auto& entry: fs::directory_iterator(dir)) {
+            std::error_code status;
+            if (!entry.is_regular_file(status) || status) continue;
+            auto const name = entry.path().filename().string();
+            if (name.empty() || name.front() == '.') continue;
+            if (entry.path().extension() != ".qml") continue;
+            files.push_back(entry.path());
+        }
+        std::sort(files.begin(), files.end(), [](fs::path const& a, fs::path const& b) {
+            return a.filename() < b.filename();
+        });
+        for (auto& file: files) addFile(file.string());
     }
 };
 
 }
 
-static QString compilePageImpl(QString const& path)
-{
-    PageCompiler compiler;
-    auto info = QFileInfo(path);
-    compiler.addFile(path, info.baseName());
-    return compiler.result();
-}
-
-string Compile(string const& source, string const& name)
-{
-    return compileImpl(QString::fromStdString(source), QString::fromStdString(name)).toStdString();
-}
-
-string RuntimeSource()
-{
-    return runtimeSourceImpl().toStdString();
-}
-
 string CompilePage(string const& path)
 {
-    return compilePageImpl(QString::fromStdString(path)).toStdString();
+    PageCompiler compiler;
+    compiler.addFile(path);
+    return compiler.result();
 }
 
 }
