@@ -1,5 +1,6 @@
 #include "radapter/qmlcore.hpp"
 #include "radapter/logs.hpp"
+#include "embedded.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -857,11 +858,8 @@ static QString compileImpl(QString const& source, QString const& name)
 
 static QString runtimeSourceImpl()
 {
-    QFile file(":/qmlcore/runtime.js");
-    if (!file.open(QIODevice::ReadOnly)) {
-        Raise("qmlcore runtime resource is missing (:/qmlcore/runtime.js)");
-    }
-    return QString::fromUtf8(file.readAll());
+    auto src = radapter::embedded::Find("qmlcore/runtime.js");
+    return QString::fromUtf8(src.data(), int(src.size()));
 }
 
 namespace

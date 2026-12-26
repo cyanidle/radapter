@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(radapter
-    LANGUAGES C CXX
+    LANGUAGES C CXX ASM
     VERSION 3.0
 )
 
@@ -126,59 +126,75 @@ endif()
 
 file(GLOB_RECURSE RADAPTER_SCRIPTS CONFIGURE_DEPENDS src/scripts/*.lua)
 
-function(radapter_scripts)
-    set(scripts_dir ${CMAKE_CURRENT_BINARY_DIR}/_scripts)
-    set(scripts_qrc ${scripts_dir}/radapter.qrc)
-    set(prepared_scripts)
-    set(qrc_content "<RCC>\n<qresource prefix=\"/scripts\">\n")
+# Embedded resources: the Lua scripts (precompiled by radapter-luac) and the
+# qmlcore JS runtime go into one zstd-compressed bundle, linked in as a `.S`
+# incbin (Unix) or an RCDATA resource (Windows) — no Qt resource system.
+set(scripts_dir ${CMAKE_CURRENT_BINARY_DIR}/_scripts)
+set(embed_inputs)
+set(embed_deps)
 
-    foreach(file ${ARGN})
-        get_filename_component(name ${file} NAME)
-        message(STATUS "Embedding file => scripts/${name}")
-        set(out ${scripts_dir}/${name})
-        list(APPEND prepared_scripts ${out})
-        if (RADAPTER_JIT OR CMAKE_CROSSCOMPILING) #no precompile for JIT or Cross
-            add_custom_command(
-                OUTPUT ${out}
-                DEPENDS ${file}
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${file} ${out}
-                COMMENT "Copy => ${out}"
-            )
-        else()
-            add_custom_command(
-                OUTPUT ${out}
-                DEPENDS radapter-luac ${file}
-                COMMAND $<TARGET_FILE:radapter-luac>
-                ARGS -o ${out} ${file}
-                COMMENT "Precompiling => ${out}"
-            )
-        endif()
-        string(APPEND qrc_content "<file>${name}</file>\n")
-    endforeach()
+foreach(file ${RADAPTER_SCRIPTS})
+    get_filename_component(name ${file} NAME)
+    message(STATUS "Embedding file => scripts/${name}")
+    set(out ${scripts_dir}/${name})
+    list(APPEND embed_inputs "scripts/${name}=${out}")
+    list(APPEND embed_deps ${out})
+    if (RADAPTER_JIT OR CMAKE_CROSSCOMPILING) #no precompile for JIT or Cross
+        add_custom_command(
+            OUTPUT ${out}
+            DEPENDS ${file}
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${file} ${out}
+            COMMENT "Copy => ${out}"
+        )
+    else()
+        add_custom_command(
+            OUTPUT ${out}
+            DEPENDS radapter-luac ${file}
+            COMMAND $<TARGET_FILE:radapter-luac>
+            ARGS -o ${out} ${file}
+            COMMENT "Precompiling => ${out}"
+        )
+    endif()
+endforeach()
 
-    add_custom_target(embedded_scripts DEPENDS ${prepared_scripts})
+list(APPEND embed_inputs "qmlcore/runtime.js=${CMAKE_CURRENT_SOURCE_DIR}/src/qmlcore/runtime.js")
+list(APPEND embed_deps "${CMAKE_CURRENT_SOURCE_DIR}/src/qmlcore/runtime.js")
 
-    string(APPEND qrc_content "</qresource>\n</RCC>\n")
+if (CMAKE_CROSSCOMPILING)
+    if (NOT RADAPTER_EMBED_TOOL)
+        message(FATAL_ERROR "Cross-compiling: pass -DRADAPTER_EMBED_TOOL=<path to a "
+            "host-built radapter-embed> (tools/embed/main.cpp, built for the host)")
+    endif()
+    set(radapter_embed_cmd ${RADAPTER_EMBED_TOOL})
+    list(APPEND embed_deps ${RADAPTER_EMBED_TOOL})
+else()
+    add_executable(radapter-embed EXCLUDE_FROM_ALL tools/embed/main.cpp)
+    target_link_libraries(radapter-embed PRIVATE radapter::zstd)
+    set(radapter_embed_cmd $<TARGET_FILE:radapter-embed>)
+    list(APPEND embed_deps radapter-embed)
+endif()
 
-    file(GENERATE OUTPUT ${scripts_qrc} CONTENT ${qrc_content})
+set(embed_dir ${CMAKE_CURRENT_BINARY_DIR}/_embed)
+file(MAKE_DIRECTORY ${embed_dir})
+set(embed_blob ${embed_dir}/radapter_embed.bin)
+if (WIN32)
+    enable_language(RC)
+    set(embed_stub ${embed_dir}/radapter_embed.rc)
+    set(embed_format rc)
+else()
+    set(embed_stub ${embed_dir}/radapter_embed.S)
+    set(embed_format asm)
+endif()
 
-    qt_add_resources(RADAPTER_QRC ${scripts_qrc}
-        OPTIONS --compress 9 --threshold 70
-    )
-    # rcc's configure-time qrc scan can't see the precompiled scripts (they are
-    # generated later), so without this a script edit needs a clean rebuild
-    add_custom_command(OUTPUT ${RADAPTER_QRC} APPEND DEPENDS ${prepared_scripts})
-    set(RADAPTER_QRC ${RADAPTER_QRC} PARENT_SCOPE)
-endfunction()
+add_custom_command(
+    OUTPUT ${embed_blob} ${embed_stub}
+    COMMAND ${radapter_embed_cmd} ${embed_format} ${embed_stub} ${embed_blob} ${embed_inputs}
+    DEPENDS ${embed_deps}
+    COMMENT "Bundling embedded resources"
+    VERBATIM
+)
 
-radapter_scripts(${RADAPTER_SCRIPTS})
-
-set(RADAPTER_ALL_SRC ${RADAPTER_SRC} ${RADAPTER_TOPLEVEL_SRC} ${RADAPTER_HEADERS} ${RADAPTER_QRC})
-
-# qmlcore keeps its JS runtime (and, later, page assets) in Qt resources, so the
-# engine serves/loads them without any file on disk
-qt_add_resources(RADAPTER_QMLCORE_QRC src/qmlcore/qmlcore.qrc)
-set(RADAPTER_ALL_SRC ${RADAPTER_ALL_SRC} ${RADAPTER_QMLCORE_QRC})
+set(RADAPTER_ALL_SRC ${RADAPTER_SRC} ${RADAPTER_TOPLEVEL_SRC} ${RADAPTER_HEADERS} ${embed_stub})
 
 if (RADAPTER_STATIC)
     add_library(radapter-sdk STATIC ${RADAPTER_ALL_SRC})
@@ -196,7 +212,6 @@ endif()
 target_include_directories(radapter-sdk PUBLIC include ${CMAKE_BINARY_DIR}/_info)
 target_include_directories(radapter-sdk PRIVATE src)
 target_link_system_libraries(radapter-sdk PRIVATE hiredis hiredis_ssl)
-add_dependencies(radapter-sdk embedded_scripts)
 
 if (MSVC)
     target_compile_options(radapter-sdk PRIVATE /Zc:__cplusplus)
@@ -237,6 +252,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::pq
     radapter::lightmodbus
     radapter::url
+    radapter::zstd
     Boost::coroutine2)
 
 if (CMAKE_BUILD_TYPE MATCHES "Debug")

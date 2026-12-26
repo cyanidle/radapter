@@ -1,24 +1,17 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
-#include <QFile>
-#ifdef RADAPTER_GUI
-#include <QObject>
-#endif
 #include <clocale>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <curl/curl.h>
 #include <thread>
+#include "embedded.hpp"
 #include "fmt/compile.h"
 #include "glua/glua.hpp"
 #include "instance_impl.hpp"
 #include "pretty.hpp"
 #include "url.hpp"
-
-static void init_qrc() {
-    Q_INIT_RESOURCE(radapter);
-}
 
 namespace radapter {
 
@@ -147,7 +140,6 @@ Instance::Instance() :
     // C locale; pin LC_NUMERIC to it.
     setlocale(LC_NUMERIC, "C");
     auto L = _L = luaL_newstate();
-    init_qrc();
     lua_gc(L, LUA_GCSTOP, 0);
     defer _restart([&]{
         lua_gc(L, LUA_GCRESTART, 0);
@@ -242,20 +234,11 @@ Instance::Instance() :
     lua_setglobal(L, "RADAPTER_GUI");
 }
 
-static string load_builtin(QString name) {
-    QFile f(name);
-    if (!f.open(QIODevice::ReadOnly)) {
-        Raise("Could not open builtin file: {}", name.toStdString());
-    }
-    string s(size_t(f.size()), ' ');
-    f.read(s.data(), f.size());
-    return s;
-}
-
 static int load_embedded_module(lua_State* L) {
     const char* mod = lua_tostring(L, 1);
     std::string name = mod ;//std::string("__builtin_") + mod;
-    auto src = load_builtin(fmt::format(":/scripts/{}.lua", mod).c_str());
+    auto resource = fmt::format("scripts/{}.lua", mod);
+    auto src = embedded::Find(resource);
     lua_pushcfunction(L, builtin::traceback);
     auto msgh = lua_gettop(L);
     auto status = luaL_loadbufferx(L, src.data(), src.size(), name.c_str(), radapter::JIT || radapter::Cross ? "t" : "b");
