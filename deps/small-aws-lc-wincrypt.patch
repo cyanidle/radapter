@@ -1,0 +1,20 @@
+diff --git a/include/openssl/base.h b/include/openssl/base.h
+--- a/include/openssl/base.h
++++ b/include/openssl/base.h
+@@ -33,6 +33,16 @@
+ 
+ #include <openssl/boringssl_prefix_symbols.h>
+ 
++#if defined(_WIN32)
++// wincrypt.h defines these as numeric constants; drop them before the typedefs below
++#undef X509_NAME
++#undef X509_EXTENSIONS
++#undef PKCS7_ISSUER_AND_SERIAL
++#undef PKCS7_SIGNER_INFO
++#undef OCSP_REQUEST
++#undef OCSP_RESPONSE
++#endif
++
+ #if defined(__cplusplus)
+ extern "C" {
+ #endif

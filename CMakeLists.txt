@@ -117,7 +117,6 @@ endif()
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
 include(deps/Ssl.cmake)
 add_subdirectory(deps)
-include(deps/Deps.cmake)
 
 get_build_identity(RADAPTER)
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
@@ -259,6 +258,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::url
     radapter::zstd
     radapter::pcre2
+    Boost::uuid
     Boost::coroutine2)
 
 if (RADAPTER_GUI AND CMAKE_BUILD_TYPE MATCHES "Debug")

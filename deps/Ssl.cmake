@@ -33,6 +33,8 @@ if (radapter_use_fetched_ssl)
             "DISABLE_GO ON"
             "DISABLE_PERL ON"
             "ENABLE_SOURCE_MODIFICATION OFF"
+        PATCHES
+            ./small-aws-lc-wincrypt.patch
     )
     # Imported targets reject include paths that do not exist yet; aws-lc only creates
     # this one when its prefix-symbols target runs (we build without a prefix).

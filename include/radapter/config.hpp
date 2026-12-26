@@ -24,7 +24,7 @@ class WorkerHandle;
 template<typename T>
 struct WithDefault {
     template<typename...Args>
-    WithDefault(Args&&...a) : value{std::forward<Args>(a)...} {}
+    WithDefault(Args&&...a) : value(std::forward<Args>(a)...) {}
 
     operator T const&() const noexcept {
         return value;

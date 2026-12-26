@@ -36,7 +36,6 @@ class Radapter(ConanFile):
         if self.options.system_libs:
             self.requires("openssl/[~3]")
         if self.options.gui:
-            # TODO: add qtmqtt, qtgrpc, qtopcua
             # TODO: https://mirror.yandex.ru/mirrors/qt.io/official_releases/qt/
             qtopts = {
                 "qtdeclarative": True,
