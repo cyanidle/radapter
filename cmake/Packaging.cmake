@@ -36,9 +36,9 @@ else()
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${CMAKE_SYSTEM_PROCESSOR}")
 endif()
 
-# Common Qt6 C++ runtime libs (both variants)
+# Runtime libs shared by both variants (the Qt-free core links OpenSSL and libpq)
 set(RADAPTER_DEB_COMMON_DEPS
-    "libc6, libstdc++6, libgcc-s1, libssl3, libqt6core6, libqt6network6, libqt6serialport6, libqt6serialbus6, libqt6sql6, libqt6websockets6, libqt6serialbus6-plugins")
+    "libc6, libstdc++6, libgcc-s1, libssl3, libpq5")
 
 set(radapter_package_prefix "radapter")
 if(RADAPTER_JIT)
@@ -50,7 +50,7 @@ endif()
 
 # GUI C++ runtime libs
 set(RADAPTER_DEB_GUI_CPP_DEPS
-    "libqt6gui6, libqt6qml6, libqt6quick6, libqt6widgets6")
+    "libqt6core6, libqt6gui6, libqt6qml6, libqt6quick6, libqt6widgets6")
 
 # QML module runtime deps (loaded dynamically — invisible to dpkg-shlibdeps)
 set(RADAPTER_DEB_GUI_QML_DEPS

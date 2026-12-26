@@ -24,10 +24,9 @@ FROM --platform=${TARGET_PLATFORM} debian:bookworm-slim AS sysroot
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt update && apt install -y \
         qt6-base-dev \
-        qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
         qt6-declarative-dev qt6-charts-dev \
         libgl1-mesa-dev libxkbcommon-dev \
-        libssl-dev libluajit-5.1-dev \
+        libssl-dev libpq-dev libluajit-5.1-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -40,12 +39,10 @@ RUN apt update && apt install -y \
         git cmake ninja-build build-essential file pkg-config \
         gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
         qt6-base-dev qt6-base-dev-tools \
-        qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
         qt6-declarative-dev qt6-declarative-dev-tools \
         qt6-charts-dev \
-        libqt6sql6-sqlite \
         libgl1-mesa-dev libxkbcommon-dev \
-        libssl-dev \
+        libssl-dev libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 # Boost ships as a 7z, and libarchive reaches its UTF-16LE pathnames through
 # the locale; under the image's default POSIX locale that conversion fails and

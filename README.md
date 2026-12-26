@@ -77,10 +77,11 @@ local view = QML[[ Window { visible: true; ... } ]]
 ## Build
 
 ```bash
-sudo apt install cmake ninja-build build-essential \
-    qt6-base-dev qt6-websockets-dev qt6-serialbus-dev qt6-serialport-dev \
-    qt6-declarative-dev \
-    libqt6sql6-mysql libqt6sql6-odbc libqt6sql6-psql libqt6sql6-sqlite \
+# headless build needs no Qt at all
+sudo apt install cmake ninja-build build-essential libssl-dev libpq-dev
+
+# for the GUI build (RADAPTER_GUI) also:
+sudo apt install qt6-base-dev qt6-declarative-dev qt6-charts-dev \
     qml6-module-qtquick-controls
 
 cmake -B build -G Ninja
