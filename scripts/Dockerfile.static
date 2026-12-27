@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# Fully static radapter (musl + Alpine static libstdc++ + solo) and the
-# radapter_gui Qt plugin for linux/amd64 and linux/arm64. arm64 is a cross
-# build on the build platform; the Qt and Alpine sysroots come from unpacked
-# arm64 packages (no emulation).
+# Fully static radapter (musl + Alpine static libstdc++ + solo) for
+# linux/amd64 and linux/arm64. The core builds no plugins: the GUI, libpq and
+# ROS plugins are glibc DSOs built by the other Dockerfiles. arm64 is a cross
+# build on the build platform against the Alpine sysroot (no emulation).
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #       -f scripts/Dockerfile.static --output=out .
@@ -24,36 +24,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    set -eux; \
-    if [ "$TARGETARCH" = arm64 ]; then \
-        dpkg --add-architecture arm64; \
-        sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources; \
-        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
-            > /etc/apt/sources.list.d/ubuntu-ports.sources; \
-    fi; \
-    apt-get update; \
-    if [ "$TARGETARCH" = arm64 ]; then \
-        mkdir -p /arm64debs /sysroot; \
-        apt-get install -y --no-install-recommends --download-only \
-            -o Dir::Cache::archives=/arm64debs \
-            qt6-base-dev:arm64 qt6-declarative-dev:arm64; \
-        for deb in /arm64debs/*.deb; do \
-            case "$deb" in *_amd64.deb) continue ;; esac; \
-            dpkg-deb -x "$deb" /sysroot; \
-        done; \
-        rm -rf /arm64debs; \
-    fi
-
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
         gnupg curl ca-certificates \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
     && echo "deb [arch=amd64] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
         clang-21 lld-21 g++ cmake ninja-build make patch git python3 \
-        pkg-config dpkg-dev file libgl-dev libegl-dev \
+        pkg-config dpkg-dev file \
         linux-libc-dev-arm64-cross \
-        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=alpine-sysroot /out /alpine
 ENV LANG=C.UTF-8
@@ -63,15 +41,11 @@ COPY . /src
 
 ARG BUILD_JOBS=4
 
-# Cross builds need a host-built radapter-embed and the target Qt headers; the
-# target's moc is replaced by the host one (codegen only).
 RUN --mount=type=cache,target=/cpm \
     set -eux; \
     cd /src; \
     if [ "$TARGETARCH" = arm64 ]; then \
-        rm -rf /sysroot/usr/lib/qt6/bin /sysroot/usr/lib/qt6/libexec; \
-        cp -a /usr/lib/qt6/bin /usr/lib/qt6/libexec /sysroot/usr/lib/qt6/; \
-        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu -DPython3_EXECUTABLE=/usr/bin/python3 -DRADAPTER_ALPINE_SYSROOT=/alpine -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
+        EXTRA_CMAKE_ARGS="-DRADAPTER_ALPINE_SYSROOT=/alpine -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-aarch64; \
     else \

@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
-# radapter_pq: the libpq SQL backend as a runtime plugin, built on Ubuntu
-# 20.04 (glibc 2.31) with libstdc++. arm64 is a cross build
-# against an arm64 glibc 2.31 + libpq sysroot unpacked from ports debs.
+# radapter_pq: the libpq SQL backend as a runtime plugin, an ordinary glibc DSO
+# built on Ubuntu 20.04 (glibc 2.31) with libstdc++ against the shared SDK
+# (RADAPTER_SDK_ONLY). arm64 is a cross build against an arm64
+# glibc 2.31 + libpq sysroot unpacked from ports debs (no emulation).
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #       -f scripts/Dockerfile.libpq --output=out .
@@ -20,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
         clang-21 lld-21 libstdc++-10-dev cmake ninja-build make patch git \
-        pkg-config libpq-dev dpkg-dev ca-certificates xz-utils file \
+        pkg-config libpq-dev libluajit-5.1-dev libssl-dev dpkg-dev ca-certificates xz-utils file \
     && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -38,7 +39,7 @@ deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-security main unive
         mkdir -p /arm64debs /sysroot; \
         apt-get install -y --no-install-recommends --download-only \
             -o Dir::Cache::archives=/arm64debs \
-            libc6-dev:arm64 libpq-dev:arm64 libstdc++-10-dev:arm64; \
+            libc6-dev:arm64 libpq-dev:arm64 libstdc++-10-dev:arm64 libluajit-5.1-dev:arm64 libssl-dev:arm64; \
         for deb in /arm64debs/*.deb; do \
             case "$deb" in *_amd64.deb) continue ;; esac; \
             dpkg-deb -x "$deb" /sysroot; \
@@ -68,7 +69,8 @@ RUN --mount=type=cache,target=/cpm \
         -DCMAKE_CXX_COMPILER=clang++-21 \
         -DCMAKE_C_FLAGS="${OUTLINE_ATOMICS}" \
         -DCMAKE_CXX_FLAGS="${OUTLINE_ATOMICS}" \
-        -DRADAPTER_PLUGIN_ONLY=pq \
+        -DRADAPTER_SDK_ONLY=ON \
+        -DRADAPTER_PQ=ON \
         -DRADAPTER_JIT=ON \
         $CROSS; \
     cmake --build /build -j"$BUILD_JOBS" --target radapter_pq; \

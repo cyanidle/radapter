@@ -28,8 +28,8 @@ set(RADAPTER_LUAJIT_COMMIT "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180")
 set(RADAPTER_LUAJIT_SHA256 "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e")
 # cyanidle/solo carries the NULL-deadline fix for the pthread clockwait/join
 # shims that Qt triggers (upstream pg83/solo is the base commit).
-set(RADAPTER_SOLO_COMMIT "e2c9cc4623141375b1926282ec0950753e9eb012")
-set(RADAPTER_SOLO_SHA256 "84911e0d83c59982d11db04fb4e2873518a1a7c842943d394db5e5b458cae1bf")
+set(RADAPTER_SOLO_COMMIT "eedf170f53ce122c2abcad1e00b597f555bc6361")
+set(RADAPTER_SOLO_SHA256 "a88807b695d009de8c33353f2a0a27cea0c68c7903268c5f153ef71e06aa92d0")
 
 set(RADAPTER_ALPINE_SYSROOT "" CACHE PATH
     "Alpine rootfs with musl-dev, libstdc++-dev and gcc (scripts/alpine-sysroot.sh)")
@@ -311,11 +311,13 @@ function(radapter_setup_static_runtime)
         "${musl_triple}" "${musl_arch}")
     string(JOIN " " target_flags
         "--target=${musl_triple}" "--sysroot=${musl_sysroot}")
-    if (radapter_cross)
-        set(link_flags "${target_flags} -fuse-ld=lld -static")
-    else()
-        set(link_flags "${target_flags} -static")
-    endif()
+    # lld for every link: cmake/musl_sdk_sections.ld (the executable's SDK
+    # sections) relies on lld's archive-member matching in file patterns.
+    # static-pie, not -static: only a position-independent executable carries
+    # a dynamic section, and its .dynsym (restricted to the SDK API by the
+    # generated version script) is what survives strip for the plugin
+    # provider. No interpreter is involved: the executable stays fully static.
+    set(link_flags "${target_flags} -fuse-ld=lld -static-pie")
     message(STATUS "radapter: musl ${RADAPTER_MUSL_VERSION} (${musl_triple}) -> ${musl_sysroot}")
 
     # Apply the flags cache-wide: subprojects and try_compile checks must see
@@ -326,9 +328,6 @@ function(radapter_setup_static_runtime)
     set(cxx_flags_extra "${target_flags} -stdlib=libstdc++")
     set(asm_flags_extra "${target_flags}")
     set(exe_link_extra "${link_flags} -stdlib=libstdc++")
-    # shared objects are plugins: the SDK and C++ runtime symbols they import
-    # resolve from the executable through solo, so they link no runtime of
-    # their own
     set(shared_link_extra "${target_flags} -stdlib=libstdc++ -fuse-ld=lld")
     set(module_link_extra "${target_flags} -stdlib=libstdc++ -fuse-ld=lld")
 
@@ -420,42 +419,6 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
     set(${out_include_dir} "${solo_build}/include" PARENT_SCOPE)
     set(${out_target} radapter_solo PARENT_SCOPE)
     set(${out_extra_target} radapter_runtime_solo PARENT_SCOPE)
-endfunction()
-
-# Collects the transitive include directories of a target without linking any
-# of its libraries (a musl plugin gets the SDK headers only, its symbols come
-# from the executable through solo).
-function(radapter_usage_include_dirs target out_var)
-    set(result)
-    set(seen)
-    set(queue "${target}")
-    while (queue)
-        list(POP_FRONT queue t)
-        if (t IN_LIST seen)
-            continue()
-        endif()
-        list(APPEND seen "${t}")
-        if (NOT TARGET "${t}")
-            continue()
-        endif()
-        get_target_property(dirs "${t}" INTERFACE_INCLUDE_DIRECTORIES)
-        if (dirs)
-            list(APPEND result ${dirs})
-        endif()
-        get_target_property(libs "${t}" INTERFACE_LINK_LIBRARIES)
-        if (libs)
-            foreach (l IN LISTS libs)
-                if (l MATCHES "^\\$<LINK_ONLY:(.*)>$")
-                    set(l "${CMAKE_MATCH_1}")
-                endif()
-                if (TARGET "${l}")
-                    list(APPEND queue "${l}")
-                endif()
-            endforeach()
-        endif()
-    endwhile()
-    list(REMOVE_DUPLICATES result)
-    set(${out_var} "${result}" PARENT_SCOPE)
 endfunction()
 
 # Order-only dependency from every target to the runtime build, so nothing is

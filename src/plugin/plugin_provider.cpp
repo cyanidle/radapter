@@ -14,15 +14,13 @@
 #include <unistd.h>
 #include <vector>
 
-// The executable's own TLS symbols are exposed to solo-loaded images through
-// its static provider: the block's address relative to the thread pointer is
-// measured on the current thread from this anchor.
-__thread char radapter_tls_anchor = 0;
-
 namespace {
 
 int isMainObject(struct dl_phdr_info* info, size_t, void* data) {
-    if (!info->dlpi_name || info->dlpi_name[0] == '\0') {
+    // musl's static dl_iterate_phdr names the program "/proc/self/exe"; a
+    // dynamically linked one leaves the name empty.
+    if (!info->dlpi_name || !info->dlpi_name[0]
+        || std::strcmp(info->dlpi_name, "/proc/self/exe") == 0) {
         *static_cast<uintptr_t*>(data) = info->dlpi_addr;
         return 1;
     }
@@ -35,30 +33,17 @@ uintptr_t mainLoadBase() {
     return base;
 }
 
-uintptr_t threadPointer() {
-#if defined(__x86_64__)
-    uintptr_t pointer;
-    __asm__("mov %%fs:0, %0" : "=r"(pointer));
-    return pointer;
-#elif defined(__aarch64__)
-    uintptr_t pointer;
-    __asm__("mrs %0, tpidr_el0" : "=r"(pointer));
-    return pointer;
-#else
-#  error "unsupported architecture for the thread pointer"
-#endif
-}
-
-struct TlsEntry {
-    std::string name;
-    size_t offset;
-    size_t size;
-};
-
 }
 
 namespace radapter {
 
+// The executable answers for the libradapter-sdk.so soname as a solo static
+// provider. Its dynamic symbol table is the SDK API and nothing else: the
+// executable is static-pie, and its final link exports the symbols of the
+// .radapter_sdk.* sections under the version script generated from the first
+// link (CMakeLists.txt, RADAPTER_MUSL). .dynsym is an allocated section, so
+// strip leaves it in place. libc is served by solo's musl and glibc
+// providers, and every plugin brings the C++ runtime of its own ABI.
 void RegisterExeSymbols()
 {
     static bool done = false;
@@ -71,98 +56,59 @@ void RegisterExeSymbols()
         Raise("RADAPTER_MUSL: could not open /proc/self/exe: {}",
             std::strerror(errno));
     }
+    auto fail = [&](char const* what) {
+        close(fd);
+        Raise("RADAPTER_MUSL: {}", what);
+    };
+    auto readAt = [&](off_t offset, void* data, size_t size) {
+        return lseek(fd, offset, SEEK_SET) >= 0 && read(fd, data, size) == ssize_t(size);
+    };
     Elf64_Ehdr ehdr{};
-    if (read(fd, &ehdr, sizeof(ehdr)) != ssize_t(sizeof(ehdr))
+    if (!readAt(off_t(0), &ehdr, sizeof(ehdr))
         || std::memcmp(ehdr.e_ident, ELFMAG, SELFMAG) != 0
         || ehdr.e_ident[EI_CLASS] != ELFCLASS64) {
-        close(fd);
-        Raise("RADAPTER_MUSL: /proc/self/exe is not an ELF64 executable");
+        fail("/proc/self/exe is not an ELF64 executable");
     }
     std::vector<Elf64_Shdr> sections(ehdr.e_shnum);
-    if (lseek(fd, off_t(ehdr.e_shoff), SEEK_SET) < 0
-        || read(fd, sections.data(), size_t(ehdr.e_shnum) * sizeof(Elf64_Shdr))
-            != ssize_t(size_t(ehdr.e_shnum) * sizeof(Elf64_Shdr))) {
-        close(fd);
-        Raise("RADAPTER_MUSL: could not read the section headers of /proc/self/exe");
+    if (!readAt(off_t(ehdr.e_shoff), sections.data(), size_t(ehdr.e_shnum) * sizeof(Elf64_Shdr))) {
+        fail("could not read the section headers of /proc/self/exe");
     }
     uintptr_t base = ehdr.e_type == ET_DYN ? mainLoadBase() : uintptr_t(0);
-    size_t tlsMemSize = 0;
-    if (ehdr.e_phoff && ehdr.e_phnum) {
-        std::vector<Elf64_Phdr> phdrs(ehdr.e_phnum);
-        if (lseek(fd, off_t(ehdr.e_phoff), SEEK_SET) >= 0
-            && read(fd, phdrs.data(), phdrs.size() * sizeof(Elf64_Phdr))
-                == ssize_t(phdrs.size() * sizeof(Elf64_Phdr))) {
-            for (auto const& phdr: phdrs) {
-                if (phdr.p_type == PT_TLS) {
-                    tlsMemSize = phdr.p_memsz;
-                }
-            }
-        }
-    }
-    bool foundSymtab = false;
-    size_t anchorOffset = 0;
-    bool foundAnchor = false;
-    std::vector<TlsEntry> tlsSymbols;
+    size_t registered = 0;
     for (auto const& shdr: sections) {
-        if (shdr.sh_type != SHT_SYMTAB || shdr.sh_link >= ehdr.e_shnum) {
+        if (shdr.sh_type != SHT_DYNSYM || shdr.sh_link >= sections.size()) {
             continue;
         }
-        foundSymtab = true;
         auto const& strtab = sections[shdr.sh_link];
         std::vector<char> strings(strtab.sh_size);
         std::vector<Elf64_Sym> syms(shdr.sh_size / sizeof(Elf64_Sym));
-        if (lseek(fd, off_t(strtab.sh_offset), SEEK_SET) < 0
-            || read(fd, strings.data(), strings.size()) != ssize_t(strings.size())) {
-            close(fd);
-            Raise("RADAPTER_MUSL: could not read the symbol string table");
-        }
-        if (lseek(fd, off_t(shdr.sh_offset), SEEK_SET) < 0
-            || read(fd, syms.data(), syms.size() * sizeof(Elf64_Sym))
-                != ssize_t(syms.size() * sizeof(Elf64_Sym))) {
-            close(fd);
-            Raise("RADAPTER_MUSL: could not read the symbol table");
+        if (!readAt(off_t(strtab.sh_offset), strings.data(), strings.size())
+            || !readAt(off_t(shdr.sh_offset), syms.data(), syms.size() * sizeof(Elf64_Sym))) {
+            fail("could not read the dynamic symbol table of /proc/self/exe");
         }
         for (auto const& sym: syms) {
             auto bind = ELF64_ST_BIND(sym.st_info);
             auto type = ELF64_ST_TYPE(sym.st_info);
             if ((bind != STB_GLOBAL && bind != STB_WEAK)
-                || sym.st_shndx == SHN_UNDEF || sym.st_name == 0
-                || type == STT_SECTION || type == STT_FILE) {
+                || sym.st_shndx == SHN_UNDEF || type == STT_TLS) {
                 continue;
             }
             if (sym.st_name >= strings.size()) {
-                continue;
+                fail("a dynamic symbol name lies outside the string table");
             }
             auto* name = strings.data() + sym.st_name;
             if (!name[0]) {
                 continue;
             }
-            if (type == STT_TLS) {
-                if (std::strcmp(name, "radapter_tls_anchor") == 0) {
-                    anchorOffset = sym.st_value;
-                    foundAnchor = true;
-                }
-                tlsSymbols.push_back({name, size_t(sym.st_value), size_t(sym.st_size)});
-                continue;
-            }
-            if (sym.st_value == 0) {
-                continue;
-            }
             stub_dlregister("radapter-sdk", name, reinterpret_cast<void*>(base + sym.st_value));
+            ++registered;
         }
     }
     close(fd);
-    if (!foundSymtab) {
-        Raise("RADAPTER_MUSL: the executable has no static symbol table; "
-            "it must not be stripped (the solo loader resolves plugin symbols from it)");
-    }
-    if (tlsMemSize && foundAnchor) {
-        auto baseOffset = intptr_t(reinterpret_cast<uintptr_t>(&radapter_tls_anchor))
-            - intptr_t(threadPointer()) - intptr_t(anchorOffset);
-        stub_dlregister_tls_block("radapter-sdk", baseOffset, tlsMemSize);
-        for (auto const& entry: tlsSymbols) {
-            stub_dlregister_tls("radapter-sdk", entry.name.c_str(), entry.offset, entry.size);
-        }
+    if (registered == 0) {
+        Raise("RADAPTER_MUSL: the executable exports no SDK symbols; a solo plugin binds the "
+            "SDK API through its .dynsym, so link it static-pie with --export-dynamic and the "
+            "version script the first link generates (CMakeLists.txt, RADAPTER_MUSL)");
     }
 }
 

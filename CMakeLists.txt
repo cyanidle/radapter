@@ -19,18 +19,34 @@ set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
 option(RADAPTER_SDK_ONLY "Build only radapter-sdk (embedding / plugin development)" OFF)
 option(RADAPTER_ROS2 "Build the ROS2 plugin" OFF)
-option(RADAPTER_PQ "Build the libpq SQL plugin (a separate runtime plugin)" ON)
+# An SDK-only build makes what its plugin options select; plain libpq is not
+# pulled in unless asked for (the Docker images pass it explicitly).
+if (RADAPTER_SDK_ONLY AND NOT DEFINED RADAPTER_PQ)
+    set(RADAPTER_PQ_DEFAULT OFF)
+else()
+    set(RADAPTER_PQ_DEFAULT ON)
+endif()
+option(RADAPTER_PQ "Build the libpq SQL plugin (a separate runtime plugin)" ${RADAPTER_PQ_DEFAULT})
 option(RADAPTER_PREFER_SYSTEM_LIBS
     "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" ON)
 option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
 option(RADAPTER_MUSL "Fully static musl + Alpine libstdc++ binary; plugins through solo (Clang only)" OFF)
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
-set(RADAPTER_PLUGIN_ONLY "" CACHE STRING "Build only the listed plugins against the SDK headers (semicolon list: pq, ros); skips the SDK library, executable and tests")
 
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+
+# Thin archives index the build-tree objects instead of copying them. The one
+# static library that is an installed product, the static SDK, must stay
+# self-contained (the musl build installs nothing from its SDK).
+if (CMAKE_CXX_COMPILER_ID MATCHES ".*Clang" AND NOT MSVC
+    AND NOT (RADAPTER_STATIC AND NOT RADAPTER_MUSL))
+    foreach(_lang C CXX ASM)
+        set(CMAKE_${_lang}_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+    endforeach()
+endif()
 
 # Builtin backend plugins are linked into radapter-sdk; excluded plugins are not
 # compiled and their dependencies are not required.
@@ -39,10 +55,10 @@ set(RADAPTER_SQL_PLUGINS "sqlite" CACHE STRING
 set(RADAPTER_CAN_PLUGINS "virtualcan;socketcan" CACHE STRING
     "Builtin CAN backend plugins to include (semicolon list; empty for none)")
 
-# libpq is a system glibc library, so it can only be a runtime plugin of the
-# glibc/SDK build: static and musl builds never load it.
+# libpq is a system glibc library, so it can only be a runtime plugin of a
+# glibc build: static and musl builds never load it.
 set(RADAPTER_BUILD_PQ ${RADAPTER_PQ})
-if (RADAPTER_STATIC OR RADAPTER_MUSL OR RADAPTER_SDK_ONLY)
+if (RADAPTER_STATIC OR RADAPTER_MUSL)
     set(RADAPTER_BUILD_PQ OFF)
 endif()
 
@@ -73,6 +89,11 @@ endforeach()
 if (RADAPTER_JIT_STATIC)
     set(RADAPTER_JIT ON)
 endif()
+if (RADAPTER_MUSL AND NOT RADAPTER_JIT)
+    message(FATAL_ERROR "RADAPTER_MUSL requires RADAPTER_JIT: the SDK surface it exports "
+        "(cmake/musl_sdk_sections.ld) is the LuaJIT runtime the glibc plugin images are "
+        "built against (scripts/Dockerfile.* pass -DRADAPTER_JIT=ON)")
+endif()
 
 set(RADAPTER_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set(RADAPTER_VERSION_MINOR ${PROJECT_VERSION_MINOR})
@@ -85,70 +106,13 @@ if (NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY)
 endif()
 
 include(deps/StaticRuntime.cmake)
-if (NOT RADAPTER_PLUGIN_ONLY)
-    radapter_setup_static_runtime()
-    list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
-    include(deps/Ssl.cmake)
-endif()
+radapter_setup_static_runtime()
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
+include(deps/Ssl.cmake)
 
 add_subdirectory(deps)
 
 get_build_identity(RADAPTER)
-
-if (RADAPTER_PLUGIN_ONLY)
-    set(RADAPTER_GUI_BOOL 0)
-    configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
-    # Plugin-only build: the SDK headers are enough to compile the plugins; their
-    # SDK symbols are resolved from the executable at load time (solo), so no SDK
-    # library is built and only the header dependencies are fetched.
-    set(RADAPTER_PLUGIN_INCLUDES
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${CMAKE_BINARY_DIR}/_info
-        ${RADAPTER_PLUGIN_LUA_INCLUDES})
-    foreach(_dep_target fmt describe glua rpcxx-json)
-        radapter_usage_include_dirs(${_dep_target} _dep_inc)
-        list(APPEND RADAPTER_PLUGIN_INCLUDES ${_dep_inc})
-    endforeach()
-    list(REMOVE_DUPLICATES RADAPTER_PLUGIN_INCLUDES)
-
-    if (NOT TARGET radapter_plugin_provider)
-        set(stub_src "${CMAKE_BINARY_DIR}/_info/radapter_provider_stub.c")
-        file(WRITE "${stub_src}" "int radapter_provider_anchor = 0;\n")
-        add_library(radapter_plugin_provider SHARED "${stub_src}")
-        set_target_properties(radapter_plugin_provider PROPERTIES OUTPUT_NAME radapter-sdk)
-        target_link_options(radapter_plugin_provider PRIVATE -nostdlib)
-    endif()
-
-    function(create_radapter_plugin name)
-        set(options)
-        set(args)
-        set(multi_args FILES)
-        cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${args}" "${multi_args}")
-        add_library(${name} SHARED ${ARG_FILES})
-        target_include_directories(${name} SYSTEM PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
-        target_include_directories(${name} PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
-        # The plugin links normally (libstdc++/libgcc/libc in DT_NEEDED); under
-        # solo its SDK symbols come from the static executable (the stub only
-        # supplies the libradapter-sdk.so name), libc goes through the glibc
-        # bridge and libstdc++ loads from the host like for any glibc DSO.
-        # libstdc++ comes first in DT_NEEDED so the plugin's own C++ symbols
-        # bind to the same libstdc++ as its glibc library dependencies.
-        # --no-as-needed is scoped to the stub: nothing references its anchor.
-        target_link_libraries(${name} PRIVATE
-            stdc++
-            -Wl,--push-state,--no-as-needed
-            radapter_plugin_provider
-            -Wl,--pop-state)
-    endfunction()
-
-    if ("pq" IN_LIST RADAPTER_PLUGIN_ONLY)
-        add_subdirectory(plugins/pq)
-    endif()
-    if ("ros" IN_LIST RADAPTER_PLUGIN_ONLY)
-        add_subdirectory(plugins/ros)
-    endif()
-    return()
-endif()
 
 set(_plugin_decls)
 set(_plugin_entries)
@@ -320,6 +284,9 @@ install(DIRECTORY include/radapter DESTINATION include COMPONENT radapter_runtim
 install(FILES ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp DESTINATION include/radapter
     COMPONENT radapter_runtime)
 
+# A plugin is an ordinary shared object linked against radapter-sdk. Under the
+# musl build the SDK is static and the plugin is built separately, against a
+# glibc SDK (RADAPTER_SDK_ONLY); solo binds its SDK symbols to the executable.
 function(create_radapter_plugin name)
     set(options)
     set(args)
@@ -327,52 +294,59 @@ function(create_radapter_plugin name)
     cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${args}" "${multi_args}")
 
     add_library(${name} SHARED ${ARG_FILES})
-    if (RADAPTER_MUSL)
-        # a musl plugin is a plain ELF DSO: the SDK, libc and C++ runtime
-        # symbols it imports resolve from the executable through the solo loader. Its
-        # DT_NEEDED names the static provider the executable registers.
-        if (NOT TARGET radapter_plugin_provider)
-            # a stub libradapter-sdk.so: the plugin links against radapter-sdk
-            # as usual and solo satisfies the soname from the executable's
-            # registered symbols
-            set(stub_src "${CMAKE_BINARY_DIR}/_info/radapter_provider_stub.c")
-            file(WRITE "${stub_src}" "int radapter_provider_anchor = 0;\n")
-            add_library(radapter_plugin_provider SHARED "${stub_src}")
-            set_target_properties(radapter_plugin_provider PROPERTIES OUTPUT_NAME radapter-sdk)
-            target_link_options(radapter_plugin_provider PRIVATE -nostdlib)
-        endif()
-        set(crt_src "${CMAKE_BINARY_DIR}/_info/radapter_plugin_crt.c")
-        file(WRITE "${crt_src}" "void* __dso_handle = &__dso_handle;\n")
-        target_sources(${name} PRIVATE "${crt_src}")
-        radapter_usage_include_dirs(radapter-sdk RADAPTER_PLUGIN_INCLUDES)
-        target_include_directories(${name} PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
-        target_link_options(${name} PRIVATE -nostdlib -Wl,--no-as-needed)
-        target_link_libraries(${name} PRIVATE radapter_plugin_provider)
-    else()
-        target_link_libraries(${name} PUBLIC radapter-sdk)
-    endif()
+    target_link_libraries(${name} PUBLIC radapter-sdk)
 endfunction()
 
+if (NOT RADAPTER_STATIC)
+    create_radapter_plugin(radapter_test_plugin
+        FILES plugins/test.cpp
+    )
+
+    create_radapter_plugin(radapter_bench_plugin
+        FILES bench/bench_plugin.cpp
+    )
+endif()
+
 if (NOT RADAPTER_SDK_ONLY)
-    add_executable(radapter ./app/main.cpp)
-    target_link_libraries(radapter PRIVATE
-        argparse
-        efsw-static
-        radapter-sdk)
+    set(RADAPTER_EXE_LIBS argparse efsw-static radapter-sdk)
     if (RADAPTER_MIMALLOC)
-        target_link_libraries(radapter PRIVATE radapter::mimalloc)
+        list(APPEND RADAPTER_EXE_LIBS radapter::mimalloc)
+    endif()
+    add_executable(radapter ./app/main.cpp)
+    target_link_libraries(radapter PRIVATE ${RADAPTER_EXE_LIBS})
+    if (RADAPTER_MUSL)
+        # Two links. The first puts the SDK API libraries into their own
+        # sections (cmake/musl_sdk_sections.ld) and keeps a full symbol table;
+        # cmake/sdk_exports.py turns the symbols found there into the version
+        # script of the second link, which exports exactly those names. The
+        # executable is static-pie, so the result is its .dynsym: the SDK API
+        # that src/plugin/plugin_provider.cpp registers for solo, and an
+        # allocated section that strip leaves in place. The flag goes to the
+        # linker directly — the clang driver drops -rdynamic on a static-pie
+        # link.
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(sdk_sections "${CMAKE_CURRENT_SOURCE_DIR}/cmake/musl_sdk_sections.ld")
+        set(sdk_exports "${CMAKE_BINARY_DIR}/_info/radapter_sdk_exports.map")
+        add_executable(radapter_exports EXCLUDE_FROM_ALL ./app/main.cpp)
+        target_link_libraries(radapter_exports PRIVATE ${RADAPTER_EXE_LIBS})
+        set_target_properties(radapter_exports PROPERTIES OUTPUT_NAME radapter-exports)
+        add_custom_command(OUTPUT "${sdk_exports}"
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sdk_exports.py"
+                $<TARGET_FILE:radapter_exports> "${sdk_exports}"
+            DEPENDS radapter_exports "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sdk_exports.py"
+            COMMENT "radapter: SDK export list from the first link"
+            VERBATIM)
+        add_custom_target(radapter_sdk_exports DEPENDS "${sdk_exports}")
+        add_dependencies(radapter radapter_sdk_exports)
+        foreach(exe radapter radapter_exports)
+            target_link_options(${exe} PRIVATE "LINKER:-T,${sdk_sections}")
+            set_property(TARGET ${exe} APPEND PROPERTY LINK_DEPENDS "${sdk_sections}")
+        endforeach()
+        target_link_options(radapter PRIVATE
+            "LINKER:--export-dynamic" "LINKER:--version-script=${sdk_exports}")
+        set_property(TARGET radapter APPEND PROPERTY LINK_DEPENDS "${sdk_exports}")
     endif()
     install(TARGETS radapter EXPORT radapter-config COMPONENT radapter_runtime)
-
-    if (NOT RADAPTER_STATIC OR RADAPTER_MUSL)
-        create_radapter_plugin(radapter_test_plugin
-            FILES plugins/test.cpp
-        )
-
-        create_radapter_plugin(radapter_bench_plugin
-            FILES bench/bench_plugin.cpp
-        )
-    endif()
 
     if (NOT RADAPTER_STATIC)
         add_custom_target(bench
@@ -386,7 +360,13 @@ if (RADAPTER_BUILD_PQ)
     add_subdirectory(plugins/pq)
 endif()
 
-add_subdirectory(plugins/gui)
+# The musl core is the solo host; the GUI is the radapter_gui runtime plugin,
+# built against a glibc SDK like every other plugin.
+if (RADAPTER_MUSL)
+    set(RADAPTER_GUI_BOOL 0)
+else()
+    add_subdirectory(plugins/gui)
+endif()
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
 
 if (RADAPTER_ROS2)
@@ -397,11 +377,23 @@ endif()
 if (NOT RADAPTER_SDK_ONLY)
 enable_testing()
 
+# The musl core builds no plugins: plugin_solo loads a test plugin built
+# against a glibc SDK (RADAPTER_SDK_ONLY=ON in a separate build directory).
+set(RADAPTER_TEST_PLUGIN "" CACHE FILEPATH
+    "libradapter_test_plugin.so built against a glibc SDK; loaded by the musl build's plugin_solo test")
+
 if (RADAPTER_MUSL)
-    add_test(NAME plugin_solo
-        COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/check.lua load
-            radapter_test_plugin $<TARGET_FILE_DIR:radapter> $<TARGET_FILE:radapter_test_plugin>)
-    set_tests_properties(plugin_solo PROPERTIES TIMEOUT 30)
+    if (RADAPTER_TEST_PLUGIN)
+        get_filename_component(_test_plugin_dir "${RADAPTER_TEST_PLUGIN}" DIRECTORY)
+        add_test(NAME plugin_solo
+            COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/check.lua load
+                radapter_test_plugin $<TARGET_FILE_DIR:radapter> ${RADAPTER_TEST_PLUGIN})
+        set_tests_properties(plugin_solo PROPERTIES TIMEOUT 30
+            ENVIRONMENT "RADAPTER_PLUGIN_DIRS=${_test_plugin_dir}")
+    else()
+        message(STATUS "radapter: plugin_solo is not registered; pass "
+            "-DRADAPTER_TEST_PLUGIN=<glibc build>/bin/libradapter_test_plugin.so to run it")
+    endif()
 endif()
 
 if (NOT RADAPTER_STATIC)

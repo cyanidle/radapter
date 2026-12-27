@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Build the fully static radapter executables and the radapter_gui plugin:
+# Build the fully static radapter executables (static-pie: no interpreter, no
+# shared libraries, a dynamic section that carries the SDK API for plugins):
 #   linux-x86_64    musl + Alpine static libstdc++, native clang
 #   linux-aarch64   musl + Alpine static libstdc++, cross-compiled with clang
 #
-# Qt is a glibc library: the GUI plugin is compiled against the target Qt
-# headers and links Qt dynamically, loaded at runtime through solo. Configure
-# points at Qt with CMAKE_PREFIX_PATH and at the Alpine rootfs with
-# RADAPTER_ALPINE_SYSROOT (see the Docker packaging scripts).
+# The core builds no plugins: they are ordinary glibc DSOs built separately
+# against a shared SDK (RADAPTER_SDK_ONLY, see the Docker packaging scripts)
+# and loaded at runtime through solo. Configure points at the Alpine rootfs
+# with RADAPTER_ALPINE_SYSROOT.
 #
-# Artifacts land in ${OUT:-out/static}, build trees in
-# ${BUILD_ROOT:-out/static-build}. The cross builds use the host tools
-# (radapter-embed) from ${HOST_BUILD:-out/static-build/host}, a host build dir
-# that is configured and built on demand.
+# Artifacts land under their deploy names, ${OUT:-out}/<arch>/radapter with
+# <arch> = amd64 | aarch64 (the same layout scripts/packages.sh fills with the
+# plugins); build trees in ${BUILD_ROOT:-out/static-build}. The cross builds use
+# the host tools (radapter-embed) from ${HOST_BUILD:-out/static-build/host}, a
+# host build dir that is configured and built on demand.
 #
 # Host tooling (Linux host):
-#   - clang / clang++ (CLANG, CLANGXX override), lld
+#   - clang / clang++ (CLANG, CLANGXX override), lld, python3
 #   - linux-libc-dev-arm64-cross                            (aarch64)
 #
 # Extra CMake arguments can be passed in EXTRA_CMAKE_ARGS.
@@ -23,7 +25,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${OUT:-$ROOT/out/static}"
+OUT="${OUT:-$ROOT/out}"
 BUILD_ROOT="${BUILD_ROOT:-$ROOT/out/static-build}"
 HOST_BUILD="${HOST_BUILD:-$BUILD_ROOT/host}"
 CLANG="${CLANG:-clang}"
@@ -61,16 +63,15 @@ build_linux_x86_64() {
     local dir="$BUILD_ROOT/linux-x86_64"
     configure_build "$dir" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
-        -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
         -DRADAPTER_MUSL=ON \
         -DRADAPTER_MIMALLOC=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_SQL_PLUGINS=sqlite \
         "${EXTRA_CMAKE_ARGS[@]}"
-    cmake --build "$dir" --target radapter radapter_gui -j"$JOBS"
-    cp "$dir/bin/radapter" "$OUT/radapter-linux-x86_64"
-    cp "$dir/bin/libradapter_gui.so" "$OUT/libradapter_gui-linux-x86_64.so"
+    cmake --build "$dir" --target radapter -j"$JOBS"
+    mkdir -p "$OUT/amd64"
+    cp "$dir/bin/radapter" "$OUT/amd64/radapter"
 }
 
 build_linux_aarch64() {
@@ -83,7 +84,6 @@ build_linux_aarch64() {
     configure_build "$dir" \
         -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchain/musl_aarch64.cmake" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
-        -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
         -DRADAPTER_MUSL=ON \
         -DRADAPTER_MIMALLOC=ON \
@@ -91,9 +91,9 @@ build_linux_aarch64() {
         -DRADAPTER_SQL_PLUGINS=sqlite \
         -DRADAPTER_EMBED_TOOL="$EMBED_TOOL" \
         "${extra[@]}" "${EXTRA_CMAKE_ARGS[@]}"
-    cmake --build "$dir" --target radapter radapter_gui -j"$JOBS"
-    cp "$dir/bin/radapter" "$OUT/radapter-linux-aarch64"
-    cp "$dir/bin/libradapter_gui.so" "$OUT/libradapter_gui-linux-aarch64.so"
+    cmake --build "$dir" --target radapter -j"$JOBS"
+    mkdir -p "$OUT/aarch64"
+    cp "$dir/bin/radapter" "$OUT/aarch64/radapter"
 }
 
 TARGETS=("$@")

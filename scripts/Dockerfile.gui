@@ -1,0 +1,81 @@
+# syntax=docker/dockerfile:1
+# radapter_gui: the Qt GUI plugin as an ordinary glibc DSO on ubuntu:24.04,
+# the Qt the DEB depends on, built against the shared SDK (RADAPTER_SDK_ONLY).
+# arm64 is a cross build on the build platform against an arm64
+# Qt/libstdc++/LuaJIT sysroot unpacked from ports debs (no emulation); the
+# target's moc and rcc are replaced by the host ones (codegen only).
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 \
+#       -f scripts/Dockerfile.gui --output=out .
+ARG TARGETARCH
+
+FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS builder
+ARG TARGETARCH
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8
+# prefer IPv4: the container network has no usable IPv6 path and downloads stall
+RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
+ENV CPM_SOURCE_CACHE=/cpm
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eux; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        dpkg --add-architecture arm64; \
+        sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources; \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            > /etc/apt/sources.list.d/ubuntu-ports.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        build-essential g++-aarch64-linux-gnu cmake ninja-build make patch git pkg-config dpkg-dev file \
+        libluajit2-5.1-dev libssl-dev libgl-dev libegl-dev \
+        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        mkdir -p /arm64debs /sysroot; \
+        apt-get install -y --no-install-recommends --download-only \
+            -o Dir::Cache::archives=/arm64debs \
+            libc6-dev:arm64 libstdc++-13-dev:arm64 libluajit2-5.1-dev:arm64 libssl-dev:arm64 \
+            qt6-base-dev:arm64 qt6-declarative-dev:arm64 libgl-dev:arm64 libegl-dev:arm64; \
+        for deb in /arm64debs/*.deb; do \
+            case "$deb" in *_amd64.deb) continue ;; esac; \
+            dpkg-deb -x "$deb" /sysroot; \
+        done; \
+        rm -rf /arm64debs; \
+        rm -rf /sysroot/usr/lib/qt6/bin /sysroot/usr/lib/qt6/libexec; \
+        cp -a /usr/lib/qt6/bin /usr/lib/qt6/libexec /sysroot/usr/lib/qt6/; \
+        ln -s ../../aarch64-linux-gnu/c++/13 /sysroot/usr/include/c++/13/aarch64-linux-gnu; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY . /src
+WORKDIR /src
+
+ARG BUILD_JOBS=4
+
+RUN --mount=type=cache,target=/cpm \
+    set -eux; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        export RADAPTER_SYSROOT=/sysroot; \
+        CROSS="-DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain/gnu_aarch64.cmake \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib \
+            -DCMAKE_PREFIX_PATH=/sysroot/usr \
+            -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 \
+            -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu \
+            -DPython3_EXECUTABLE=/usr/bin/python3"; \
+    else \
+        CROSS=""; \
+    fi; \
+    cmake -G Ninja -B /build -S /src \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DRADAPTER_SDK_ONLY=ON \
+        -DRADAPTER_GUI=ON \
+        -DRADAPTER_JIT=ON \
+        $CROSS; \
+    cmake --build /build -j"$BUILD_JOBS" --target radapter_gui; \
+    if [ "$TARGETARCH" = arm64 ]; then NAME=linux-aarch64; else NAME=linux-x86_64; fi; \
+    mkdir -p /out; \
+    cp /build/bin/libradapter_gui.so "/out/libradapter_gui-$NAME.so"
+
+FROM scratch AS pkg
+COPY --from=builder /out/ /

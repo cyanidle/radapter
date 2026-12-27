@@ -1,4 +1,7 @@
-load_plugin("radapter_ros")
+-- The ROS 2 plugin ships as libradapter_ros_jazzy.so; find it by its metadata.
+local ros = find_plugin("radapter", "radapter_ros")
+    or error("libradapter_ros_jazzy.so is not in the plugin directories (see `radapter --plugin-dirs`)")
+load_plugin(ros)
 
 local node = ROS2 {
     name = "test_node",

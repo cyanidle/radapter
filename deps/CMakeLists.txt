@@ -3,7 +3,7 @@ CPMAddPackage("gh:cyanidle/glua@2.1.1")
 CPMAddPackage("gh:fmtlib/fmt#11.0.2")
 
 # argparse and efsw are only used by the executable (CLI parsing and file watching).
-if (NOT RADAPTER_SDK_ONLY AND NOT RADAPTER_PLUGIN_ONLY)
+if (NOT RADAPTER_SDK_ONLY)
 CPMAddPackage("gh:p-ranav/argparse@3.1")
 CPMAddPackage(NAME efsw
   GITHUB_REPOSITORY SpartanJ/efsw
@@ -22,10 +22,10 @@ CPMAddPackage(NAME rpcxx
   EXCLUDE_FROM_ALL YES
 )
 
-# Plugins see only the SDK headers, yet those pull out-of-line helpers from
-# fmt/fut. A static solo-host executable exports its symbols to plugins from
-# the ELF symtab, and lld turns hidden symbols local, so keep these libraries
-# exported; radapter's own code stays hidden behind RADAPTER_API.
+# Plugins are linked against radapter-sdk but see only the SDK headers, which
+# expose fmt/fut helpers out of line. Only default-visibility symbols reach a
+# dynamic symbol table, so keep these libraries exported; radapter's own code
+# stays hidden behind RADAPTER_API.
 foreach(_exported_dep fmt rpcxx-future)
     if (TARGET ${_exported_dep})
         set_target_properties(${_exported_dep} PROPERTIES
@@ -33,27 +33,6 @@ foreach(_exported_dep fmt rpcxx-future)
             VISIBILITY_INLINES_HIDDEN OFF)
     endif()
 endforeach()
-
-if (RADAPTER_PLUGIN_ONLY)
-    # plugins compile against the SDK headers only: no SDK library, no boost and
-    # none of the libraries the engine links. The headers pull fmt, describe, glua,
-    # rpcxx (+ rapidjson) and the Lua headers.
-    if (RADAPTER_JIT)
-        CPMAddPackage(NAME luajit
-          URL "https://github.com/LuaJIT/LuaJIT/archive/${RADAPTER_LUAJIT_COMMIT}.tar.gz"
-          URL_HASH SHA256=${RADAPTER_LUAJIT_SHA256}
-          DOWNLOAD_ONLY YES)
-        set(RADAPTER_PLUGIN_LUA_INCLUDES "${luajit_SOURCE_DIR}/src" PARENT_SCOPE)
-    else()
-        CPMAddPackage(NAME lua
-          URL https://www.lua.org/ftp/lua-5.4.7.tar.gz
-          URL_HASH SHA256=9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
-          VERSION 5.4.7
-          DOWNLOAD_ONLY YES)
-        set(RADAPTER_PLUGIN_LUA_INCLUDES "${lua_SOURCE_DIR}/src" PARENT_SCOPE)
-    endif()
-    return()
-endif()
 
 set(BOOST_ENABLE_CMAKE ON)
 set(BOOST_SKIP_INSTALL_RULES ON)
