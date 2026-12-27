@@ -1,204 +1,52 @@
 # syntax=docker/dockerfile:1
-# ROS2 radapter plugin — DevContainer + cross-compilation environment
+# radapter-ros: a standalone radapter executable with the ROS 2 plugin, built
+# on ros:jazzy (Ubuntu 24.04, libstdc++). The static musl engine links libc++
+# and cannot load a libstdc++ ROS plugin, so ROS ships as its own binary.
 #
-# DevContainer (default):
-#   docker build -f scripts/Dockerfile.ros --target dev -t radapter-ros-dev .
-#
-# Quick native-compile and extract the plugin:
-#   docker build -f scripts/Dockerfile.ros --target native-pkg --output=out .
-#   ls out/radapter_ros_x86_64.so
-#
-# Quick cross-compile and extract the plugin:
-#   docker build -f scripts/Dockerfile.ros --target cross-pkg --output=out .
-#   ls out/radapter_ros_aarch64.so
-#
-# Build the radapter-ros DEB (ROS 2 Jazzy runtime dependencies included):
-#   docker build -f scripts/Dockerfile.ros --target native-deb-pkg --output=out .
-#   docker build -f scripts/Dockerfile.ros --target cross-deb-pkg --output=out .
-#   ls out/radapter-ros_*.deb
-#
-# RADAPTER_JIT selects the engine runtime this recipe builds alongside the
-# plugin. Keep it at the default so the plugin DEB depends on the same engine
-# package name the packages script ships.
+#   docker buildx build --platform linux/amd64,linux/arm64 \
+#       -f scripts/Dockerfile.ros --output=out .
+ARG TARGETARCH
 
-ARG TARGET_PLATFORM=arm64
-ARG TARGET_ARCH=aarch64
-ARG RADAPTER_JIT=ON
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: ros_sysroot — target-arch ROS2 + Qt6 dev stack
-# ═══════════════════════════════════════════════════════════════════════
-FROM --platform=${TARGET_PLATFORM} ros:jazzy AS ros_sysroot
-RUN apt-get update && apt-get install -y \
-        qt6-base-dev qt6-declarative-dev \
-        libssl-dev libpq-dev libluajit-5.1-dev \
+FROM --platform=$TARGETPLATFORM ros:jazzy AS builder
+ARG TARGETARCH
+ENV DEBIAN_FRONTEND=noninteractive
+ENV CPM_SOURCE_CACHE=/cpm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build make patch git pkg-config \
+        libssl-dev ca-certificates curl xz-utils dpkg-dev file \
     && rm -rf /var/lib/apt/lists/*
 
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: dev — DevContainer + cross-build environment (default target)
-# ═══════════════════════════════════════════════════════════════════════
-FROM ros:jazzy AS dev
-ARG UID=1000
-ARG GID=1000
-ARG TARGET_PLATFORM=arm64
-
-# --- Target-arch sysroot for cross-compilation ---
-COPY --from=ros_sysroot /lib /sysroot/lib
-COPY --from=ros_sysroot /usr/lib /sysroot/usr/lib
-COPY --from=ros_sysroot /usr/bin /sysroot/usr/bin
-COPY --from=ros_sysroot /usr/include /sysroot/usr/include
-COPY --from=ros_sysroot /opt/ros /sysroot/opt/ros
-
-# --- User setup ---
-RUN if getent passwd ubuntu >/dev/null 2>&1; then \
-        usermod --uid ${UID} ubuntu && groupmod --gid ${GID} ubuntu; \
-    else \
-        groupadd -g ${GID} ubuntu && useradd -m -u ${UID} -g ${GID} -s /bin/bash ubuntu; \
-    fi
-
-# --- Sudo ---
-RUN apt-get -y update && apt-get install -y sudo && \
-    echo "ubuntu ALL=(root) NOPASSWD:ALL" > /etc/sudoers.d/ubuntu && \
-    chmod 0440 /etc/sudoers.d/ubuntu
-
-# --- Dev tools + host Qt6 + cross-toolchain ---
-RUN apt-get update && apt-get upgrade -y && \
-    apt-get install -y \
-    colcon \
-    ccls \
-    python3-colcon-common-extensions \
-    python3-pip \
-    clang \
-    clang-format \
-    clang-tidy \
-    ros-jazzy-turtlesim \
-    ros-jazzy-rqt* \
-    ros-jazzy-example-interfaces ros-jazzy-demo-nodes-cpp \
-    git cmake ninja-build build-essential pkg-config \
-    qt6-base-dev qt6-base-dev-tools \
-    qt6-declarative-dev qt6-declarative-dev-tools \
-    curl libssl-dev libpq-dev libluajit-5.1-dev \
-    gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-    && rm -rf /var/lib/apt/lists/*
-
-# --- Fix up sysroot: copy host Qt6 codegen tools into the sysroot ---
-# The cross-compiler needs moc/rcc/etc. reachable under the sysroot path.
-RUN case "${TARGET_PLATFORM}" in \
-    'arm64') \
-        qt6_root=/sysroot/usr/lib/qt6; \
-        mkdir -p $qt6_root/libexec $qt6_root/bin; \
-        cp -RLf /usr/lib/qt6/libexec/* $qt6_root/libexec/ 2>/dev/null || true; \
-        cp -RLf /usr/lib/qt6/bin/*     $qt6_root/bin/ 2>/dev/null || true; \
-        ;; \
-    *) ;; \
-    esac
-
-# --- ros sourcing ---
-RUN echo "source /opt/ros/jazzy/setup.bash" >> /home/ubuntu/.bashrc
-ENV SHELL=/bin/bash
-
-# --- Toolchain file for cross-compilation ---
-COPY plugins/ros/cmake/toolchain_arm64.cmake /opt/radapter/cmake/
-
-USER ubuntu
-WORKDIR /home/ubuntu
-CMD ["/bin/bash"]
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: cross-builder — inline cross-compile (CI / one-shot mode)
-# ═══════════════════════════════════════════════════════════════════════
-FROM dev AS cross-builder
-ARG TARGET_ARCH=aarch64
-ARG RADAPTER_JIT
-ARG BUILD_JOBS=4
-ARG BOOST_CACHE_BUST=
-USER root
+COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
+RUN chmod +x /usr/local/bin/make-deb.sh
 COPY . /src
 WORKDIR /src
-ENV CPM_SOURCE_CACHE=/cpm
-# Any non-empty BOOST_CACHE_BUST drops the cached Boost sources first so CPM
-# re-fetches them; CPM keys the cache dir by the lowercased package name.
-RUN --mount=type=cache,target=/cpm \
-    bash -c "if [ -n '${BOOST_CACHE_BUST}' ]; then rm -rf /cpm/boost; fi && \
-        source /opt/ros/jazzy/setup.bash && cmake \
-        -D CMAKE_BUILD_TYPE=Release \
-        -D RADAPTER_GUI=OFF \
-        -D RADAPTER_ROS2=ON \
-        -D RADAPTER_STATIC=OFF \
-        -D RADAPTER_JIT=${RADAPTER_JIT} \
-        -D RADAPTER_JIT_STATIC=OFF \
-        -D CMAKE_INSTALL_PREFIX=/usr \
-        -D CMAKE_TOOLCHAIN_FILE=/opt/radapter/cmake/toolchain_arm64.cmake \
-        -G Ninja -B /build \
-    && cmake --build /build -j${BUILD_JOBS} --target radapter_ros"
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: cross-deb — full build + CPack (engine and ros-plugin DEBs)
-# ═══════════════════════════════════════════════════════════════════════
-FROM cross-builder AS cross-deb
-WORKDIR /build
-RUN --mount=type=cache,target=/cpm \
-    bash -c "source /opt/ros/jazzy/setup.bash && \
-        cmake --build /build -j${BUILD_JOBS} && cpack -G DEB"
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: cross-deb-pkg — extract the radapter-ros DEB
-# ═══════════════════════════════════════════════════════════════════════
-FROM scratch AS cross-deb-pkg
-COPY --from=cross-deb /build/radapter-ros_*.deb /
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: cross-pkg — extract the cross-compiled plugin with arch suffix
-# ═══════════════════════════════════════════════════════════════════════
-FROM scratch AS cross-pkg
-ARG TARGET_ARCH=aarch64
-COPY --from=cross-builder /build/bin/libradapter_ros.so /libradapter_ros_${TARGET_ARCH}.so
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: native-builder — native compile (CI / one-shot mode)
-# ═══════════════════════════════════════════════════════════════════════
-FROM dev AS native-builder
-ARG RADAPTER_JIT
+ARG RADAPTER_VERSION=3.0
 ARG BUILD_JOBS=4
-ARG BOOST_CACHE_BUST=
-USER root
-COPY . /src
-WORKDIR /src
-ENV CPM_SOURCE_CACHE=/cpm
-# Any non-empty BOOST_CACHE_BUST drops the cached Boost sources first so CPM
-# re-fetches them; CPM keys the cache dir by the lowercased package name.
+
 RUN --mount=type=cache,target=/cpm \
-    bash -c "if [ -n '${BOOST_CACHE_BUST}' ]; then rm -rf /cpm/boost; fi && \
-        source /opt/ros/jazzy/setup.bash && cmake \
-        -D CMAKE_BUILD_TYPE=Release \
-        -D CMAKE_PREFIX_PATH=/opt/ros/jazzy \
-        -D RADAPTER_GUI=OFF \
-        -D RADAPTER_ROS2=ON \
-        -D RADAPTER_STATIC=OFF \
-        -D RADAPTER_JIT=${RADAPTER_JIT} \
-        -D RADAPTER_JIT_STATIC=OFF \
-        -D CMAKE_INSTALL_PREFIX=/usr \
-        -G Ninja -B /build \
-    && cmake --build /build -j${BUILD_JOBS} --target radapter_ros"
+    bash -c 'set -eux; set +u; . /opt/ros/jazzy/setup.bash; set -u; \
+        cmake -G Ninja -B /build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=/opt/ros/jazzy \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,\$ORIGIN/../lib/radapter" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath,\$ORIGIN/.." \
+            -DRADAPTER_GUI=OFF \
+            -DRADAPTER_ROS2=ON \
+            -DRADAPTER_PQ=OFF \
+            -DRADAPTER_JIT=OFF; \
+        cmake --build /build -j"$BUILD_JOBS" --target radapter radapter_ros'
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: native-deb — full build + CPack (engine and ros-plugin DEBs)
-# ═══════════════════════════════════════════════════════════════════════
-FROM native-builder AS native-deb
-WORKDIR /build
-RUN --mount=type=cache,target=/cpm \
-    bash -c "source /opt/ros/jazzy/setup.bash && \
-        cmake --build /build -j${BUILD_JOBS} && cpack -G DEB"
+RUN set -eux; \
+    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; else ARCH=amd64; fi; \
+    PKG=/pkg; \
+    mkdir -p "$PKG/usr/bin" "$PKG/usr/lib/radapter/plugins"; \
+    cp /build/bin/radapter "$PKG/usr/bin/radapter-ros"; \
+    cp /build/bin/libradapter-sdk.so "$PKG/usr/lib/radapter/"; \
+    cp /build/bin/libradapter_ros.so "$PKG/usr/lib/radapter/plugins/"; \
+    make-deb.sh /out "$PKG" radapter-ros "$RADAPTER_VERSION" "$ARCH" \
+        "libc6, libstdc++6, libssl3t64, ros-jazzy-rclcpp, ros-jazzy-rosidl-typesupport-introspection-cpp" \
+        "ROS 2 build of the radapter runtime"
 
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: native-deb-pkg — extract the radapter-ros DEB
-# ═══════════════════════════════════════════════════════════════════════
-FROM scratch AS native-deb-pkg
-COPY --from=native-deb /build/radapter-ros_*.deb /
-
-# ═══════════════════════════════════════════════════════════════════════
-# Stage: native-pkg — extract the native-compiled plugin with arch suffix
-# ═══════════════════════════════════════════════════════════════════════
-FROM scratch AS native-pkg
-COPY --from=native-builder /build/bin/libradapter_ros.so /libradapter_ros_amd64.so
+FROM scratch AS pkg
+COPY --from=builder /out/*.deb /

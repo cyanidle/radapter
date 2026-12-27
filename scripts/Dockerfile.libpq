@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+# radapter-libpq: the libpq SQL backend as a runtime plugin, built on Ubuntu
+# 20.04 (glibc 2.31) against the LLVM 21 libc++ headers the static engine is
+# built with, packaged as a DEB.
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 \
+#       -f scripts/Dockerfile.libpq --output=out .
+ARG TARGETARCH
+
+FROM --platform=$TARGETPLATFORM ubuntu:20.04 AS builder
+ARG TARGETARCH
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LANG=C.UTF-8
+ENV CPM_SOURCE_CACHE=/cpm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl gnupg ca-certificates \
+    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
+    && echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-21 main" > /etc/apt/sources.list.d/llvm.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        clang-21 libc++-21-dev cmake ninja-build make patch git \
+        pkg-config libpq-dev dpkg-dev ca-certificates xz-utils file \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
+RUN chmod +x /usr/local/bin/make-deb.sh
+COPY . /src
+WORKDIR /src
+
+ARG RADAPTER_VERSION=3.0
+ARG BUILD_JOBS=4
+
+RUN --mount=type=cache,target=/cpm \
+    set -eux; \
+    cmake -G Ninja -B /build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=clang-21 \
+        -DCMAKE_CXX_COMPILER=clang++-21 \
+        -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+        -DRADAPTER_PLUGIN_ONLY=pq \
+        -DRADAPTER_JIT=ON; \
+    cmake --build /build -j"$BUILD_JOBS" --target radapter_pq; \
+    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; else ARCH=amd64; fi; \
+    PKG=/pkg; \
+    mkdir -p "$PKG/usr/lib/radapter/plugins"; \
+    cp /build/bin/libradapter_pq.so "$PKG/usr/lib/radapter/plugins/"; \
+    make-deb.sh /out "$PKG" radapter-libpq "$RADAPTER_VERSION" "$ARCH" \
+        "radapter (>= $RADAPTER_VERSION), libpq5" \
+        "libpq SQL backend plugin for radapter"
+
+FROM scratch AS pkg
+COPY --from=builder /out/*.deb /

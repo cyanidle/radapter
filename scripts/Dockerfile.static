@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1
+# Fully static radapter (musl + static libc++ + solo) and the radapter_gui Qt
+# plugin, packaged as the `radapter` DEB for linux/amd64 and linux/arm64.
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 \
+#       -f scripts/Dockerfile.static --output=out .
+#
+# The executable is static; the GUI plugin is compiled against the target's Qt
+# headers and links the distro Qt, loaded at runtime through solo (Qt is glibc).
+ARG TARGETARCH
+
+# Target-architecture Qt headers and shared libraries for the GUI plugin.
+FROM --platform=$TARGETPLATFORM ubuntu:24.04 AS target-qt
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev \
+        qt6-qpa-plugins \
+    && rm -rf /var/lib/apt/lists/*
+
+# Cross/host builder: clang + lld compile both targets.
+FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS builder
+ARG TARGETARCH
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gnupg curl ca-certificates \
+    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
+    && echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" > /etc/apt/sources.list.d/llvm.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        clang-21 lld-21 g++ cmake ninja-build make patch git python3 \
+        pkg-config dpkg-dev file xz-utils \
+        linux-libc-dev-arm64-cross \
+        qt6-base-dev-tools \
+    && rm -rf /var/lib/apt/lists/*
+ENV LANG=C.UTF-8
+ENV CPM_SOURCE_CACHE=/cpm
+
+COPY --from=target-qt /usr/ /sysroot/usr/
+
+COPY . /src
+COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
+RUN chmod +x /usr/local/bin/make-deb.sh
+
+ARG RADAPTER_VERSION=3.0
+ARG BUILD_JOBS=4
+
+# Cross builds need a host-built radapter-embed and the target Qt headers; the
+# target's moc is replaced by the host one (codegen only).
+RUN --mount=type=cache,target=/cpm \
+    set -eux; \
+    cd /src; \
+    MULTIARCH=$(dpkg-architecture -a "$(if [ "$TARGETARCH" = arm64 ]; then echo arm64; else echo amd64; fi)" -qDEB_HOST_MULTIARCH); \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        cp -f /usr/lib/qt6/libexec/moc /sysroot/usr/lib/qt6/libexec/moc; \
+    fi; \
+    QT_DIR="/sysroot/usr/lib/${MULTIARCH}/cmake/Qt6"; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        EXTRA_CMAKE_ARGS="-DQt6_DIR=$QT_DIR -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
+            OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
+            scripts/static-packages.sh linux-aarch64; \
+    else \
+        EXTRA_CMAKE_ARGS="-DQt6_DIR=$QT_DIR" \
+            OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
+            scripts/static-packages.sh linux-x86_64; \
+    fi; \
+    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=radapter-linux-aarch64; else ARCH=amd64; NAME=radapter-linux-x86_64; fi; \
+    PKG=/pkg/radapter; \
+    mkdir -p "$PKG/usr/bin" "$PKG/usr/lib/radapter/plugins"; \
+    cp "/out/radapter-$NAME" "$PKG/usr/bin/radapter"; \
+    cp "/out/libradapter_gui-$NAME.so" "$PKG/usr/lib/radapter/plugins/libradapter_gui.so"; \
+    make-deb.sh /out "$PKG" radapter "$RADAPTER_VERSION" "$ARCH" \
+        "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates" \
+        "Fully static radapter runtime with the Qt GUI plugin"
+
+FROM scratch AS pkg
+COPY --from=builder /out/*.deb /

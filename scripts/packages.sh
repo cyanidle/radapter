@@ -1,23 +1,41 @@
 #!/usr/bin/env bash
-# Build all radapter DEB packages and the ROS plugin .so files.
-# Output lands in ${OUT:-out}/.
+# Build all distribution packages with Docker:
+#   radapter       static musl executable + radapter_gui Qt plugin (via solo), DEB
+#   radapter-libpq libpq SQL plugin built on Ubuntu 20.04 (glibc 2.31), DEB
+#   radapter-ros   ROS 2 plugin built on ros:jazzy, DEB
+# for linux/amd64 and linux/arm64. Artifacts land in ${OUT:-out}/.
+set -euo pipefail
 
-set -eu
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${OUT:-$ROOT/out}"
+VERSION="${VERSION:-3.0}"
+PLATFORMS="${PLATFORMS:-amd64 arm64}"
+JOBS="${BUILD_JOBS:-4}"
 
-OUT="${OUT:-out}"
 mkdir -p "$OUT"
 
-echo "=== radapter native DEBs ==="
-docker buildx build -f scripts/Dockerfile.native --target headless-pkg --output="$OUT" .
-docker buildx build -f scripts/Dockerfile.native --target gui-pkg      --output="$OUT" .
+docker_build() {
+    local dockerfile=$1
+    local subdir=$2
+    local plat
+    for arch in $PLATFORMS; do
+        plat="linux/$arch"
+        echo "=== $dockerfile -> $plat ==="
+        docker buildx build "$ROOT" \
+            --platform "$plat" \
+            --build-arg "TARGETARCH=$arch" \
+            --build-arg "RADAPTER_VERSION=$VERSION" \
+            --build-arg "BUILD_JOBS=$JOBS" \
+            -f "$ROOT/scripts/$dockerfile" \
+            --output "type=local,dest=$OUT/$subdir"
+    done
+}
 
-echo "=== radapter cross DEBs (aarch64) ==="
-docker buildx build -f scripts/Dockerfile.cross --target headless-pkg --output="$OUT" .
-docker buildx build -f scripts/Dockerfile.cross --target gui-pkg      --output="$OUT" .
+docker_build Dockerfile.static static
+docker_build Dockerfile.libpq libpq
+docker_build Dockerfile.ros ros
 
-echo "=== ROS plugin ==="
-docker buildx build -f scripts/Dockerfile.ros --target native-pkg --output="$OUT" .
-docker buildx build -f scripts/Dockerfile.ros --target cross-pkg  --output="$OUT" .
-
+mkdir -p "$OUT/packages"
+find "$OUT/static" "$OUT/libpq" "$OUT/ros" -name '*.deb' -exec cp -f {} "$OUT/packages/" \;
 echo "=== done ==="
-ls -la "$OUT"
+ls -la "$OUT/packages"

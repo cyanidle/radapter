@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Build the fully static radapter executables:
+# Build the fully static radapter executables and the radapter_gui plugin:
 #   linux-x86_64    musl + static libc++, native clang
 #   linux-aarch64   musl + static libc++, cross-compiled with clang
+#
+# Qt is a glibc library: the GUI plugin is compiled against the target Qt
+# headers and links Qt dynamically, loaded at runtime through solo. Configure
+# points at Qt with CMAKE_PREFIX_PATH (see the Docker packaging scripts).
 #
 # Artifacts land in ${OUT:-out/static}, build trees in
 # ${BUILD_ROOT:-out/static-build}. The cross builds use the host tools
@@ -11,6 +15,8 @@
 # Host tooling (Linux host):
 #   - clang / clang++ (CLANG, CLANGXX override), lld
 #   - linux-libc-dev-arm64-cross                            (aarch64)
+#
+# Extra CMake arguments can be passed in EXTRA_CMAKE_ARGS.
 #
 # Usage: scripts/static-packages.sh [linux-x86_64] [linux-aarch64]
 set -euo pipefail
@@ -25,6 +31,7 @@ CLANG="$(command -v "$CLANG")"
 CLANGXX="$(command -v "$CLANGXX")"
 CPM_CACHE="${CPM_SOURCE_CACHE:-$HOME/.cache/CPM}"
 JOBS="${JOBS:-$(nproc)}"
+read -r -a EXTRA_CMAKE_ARGS <<< "${EXTRA_CMAKE_ARGS:-}"
 
 mkdir -p "$OUT" "$BUILD_ROOT"
 EMBED_TOOL="$HOST_BUILD/bin/radapter-embed"
@@ -35,7 +42,7 @@ configure_build() {
     cmake -G Ninja -S "$ROOT" -B "$dir" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCPM_SOURCE_CACHE="$CPM_CACHE" \
-        -DRADAPTER_GUI=OFF -DRADAPTER_STATIC=ON \
+        -DRADAPTER_STATIC=ON \
         "$@"
 }
 
@@ -43,6 +50,7 @@ build_host_tools() {
     echo "=== host tools: radapter-embed -> $HOST_BUILD ==="
     configure_build "$HOST_BUILD" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
+        -DRADAPTER_GUI=OFF \
         -DRADAPTER_JIT=OFF -DRADAPTER_SQL_PLUGINS=sqlite -DRADAPTER_CAN_PLUGINS=
     cmake --build "$HOST_BUILD" --target radapter-embed -j"$JOBS"
 }
@@ -52,13 +60,16 @@ build_linux_x86_64() {
     local dir="$BUILD_ROOT/linux-x86_64"
     configure_build "$dir" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
+        -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
         -DRADAPTER_MUSL=ON \
         -DRADAPTER_PLUGINS_WITH_SOLO=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
-        -DRADAPTER_SQL_PLUGINS=sqlite
-    cmake --build "$dir" --target radapter -j"$JOBS"
+        -DRADAPTER_SQL_PLUGINS=sqlite \
+        "${EXTRA_CMAKE_ARGS[@]}"
+    cmake --build "$dir" --target radapter radapter_gui -j"$JOBS"
     cp "$dir/bin/radapter" "$OUT/radapter-linux-x86_64"
+    cp "$dir/bin/libradapter_gui.so" "$OUT/libradapter_gui-linux-x86_64.so"
 }
 
 build_linux_aarch64() {
@@ -71,15 +82,17 @@ build_linux_aarch64() {
     configure_build "$dir" \
         -DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/cmake/toolchain_musl_aarch64.cmake" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
+        -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
         -DRADAPTER_MUSL=ON \
         -DRADAPTER_PLUGINS_WITH_SOLO=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_SQL_PLUGINS=sqlite \
         -DRADAPTER_EMBED_TOOL="$EMBED_TOOL" \
-        "${extra[@]}"
-    cmake --build "$dir" --target radapter -j"$JOBS"
+        "${extra[@]}" "${EXTRA_CMAKE_ARGS[@]}"
+    cmake --build "$dir" --target radapter radapter_gui -j"$JOBS"
     cp "$dir/bin/radapter" "$OUT/radapter-linux-aarch64"
+    cp "$dir/bin/libradapter_gui.so" "$OUT/libradapter_gui-linux-aarch64.so"
 }
 
 TARGETS=("$@")

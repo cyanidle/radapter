@@ -210,9 +210,14 @@ if (RADAPTER_PLUGIN_ONLY)
         set(multi_args FILES)
         cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${args}" "${multi_args}")
         add_library(${name} SHARED ${ARG_FILES})
+        # a glibc plugin is a plain DSO linked without libc/libc++/crt: the SDK,
+        # C++ runtime and libc symbols resolve from the executable through solo
+        set(crt_src "${CMAKE_BINARY_DIR}/_info/radapter_plugin_crt.c")
+        file(WRITE "${crt_src}" "void* __dso_handle = &__dso_handle;\n")
+        target_sources(${name} PRIVATE "${crt_src}")
         target_include_directories(${name} SYSTEM PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
         target_include_directories(${name} PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
-        target_link_options(${name} PRIVATE -Wl,--no-as-needed)
+        target_link_options(${name} PRIVATE -nostdlib -Wl,--no-as-needed)
         target_link_libraries(${name} PRIVATE radapter_plugin_provider)
     endfunction()
 
