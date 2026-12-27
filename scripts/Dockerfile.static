@@ -21,18 +21,42 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS builder
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
+# prefer IPv4: the container network has no usable IPv6 path and downloads stall
+RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gnupg curl ca-certificates \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
     && echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
         clang-21 lld-21 g++ cmake ninja-build make patch git python3 \
-        pkg-config dpkg-dev file xz-utils \
+        pkg-config dpkg-dev file xz-utils libgl-dev libegl-dev \
         linux-libc-dev-arm64-cross \
         qt6-base-dev-tools \
     && rm -rf /var/lib/apt/lists/*
 ENV LANG=C.UTF-8
 ENV CPM_SOURCE_CACHE=/cpm
+
+# Only the runtime components are needed; extracting the whole LLVM tree would
+# write 2.2 GB to the build filesystem.
+ARG LLVM_VERSION=21.1.8
+ARG LLVM_SHA256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
+RUN --mount=type=cache,target=/llvm-cache \
+    set -eux; \
+    TAR="/llvm-cache/llvm-project-${LLVM_VERSION}.src.tar.xz"; \
+    if [ ! -f "$TAR" ] || ! echo "${LLVM_SHA256}  $TAR" | sha256sum -c - 2>/dev/null; then \
+        rm -f "$TAR"; \
+        curl -4 -fsSL --retry 5 --retry-delay 2 --connect-timeout 20 --speed-time 30 --speed-limit 10000 \
+            -o "$TAR" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz"; \
+        echo "${LLVM_SHA256}  $TAR" | sha256sum -c -; \
+    fi; \
+    mkdir -p /opt/llvm-project; \
+    tar -xJf "$TAR" -C /opt/llvm-project --strip-components=1 \
+        --exclude='*/libcxx/test/*' --exclude='*/libcxx/docs/*' --exclude='*/libcxx/benchmarks/*' \
+        --exclude='*/libc/test/*' --exclude='*/libc/docs/*' --exclude='*/libc/benchmarks/*' \
+        --exclude='*/compiler-rt/test/*' --exclude='*/libcxxabi/test/*' --exclude='*/libunwind/test/*' \
+        --wildcards '*/libcxx/*' '*/libcxxabi/*' '*/libunwind/*' '*/compiler-rt/*' \
+        '*/cmake/*' '*/runtimes/*' '*/third-party/*' '*/libc/*'
 
 COPY --from=target-qt /usr/ /sysroot/usr/
 
@@ -48,27 +72,23 @@ ARG BUILD_JOBS=4
 RUN --mount=type=cache,target=/cpm \
     set -eux; \
     cd /src; \
-    MULTIARCH=$(dpkg-architecture -a "$(if [ "$TARGETARCH" = arm64 ]; then echo arm64; else echo amd64; fi)" -qDEB_HOST_MULTIARCH); \
     if [ "$TARGETARCH" = arm64 ]; then \
         cp -f /usr/lib/qt6/libexec/moc /sysroot/usr/lib/qt6/libexec/moc; \
-    fi; \
-    QT_DIR="/sysroot/usr/lib/${MULTIARCH}/cmake/Qt6"; \
-    if [ "$TARGETARCH" = arm64 ]; then \
-        EXTRA_CMAKE_ARGS="-DQt6_DIR=$QT_DIR -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
+        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DRADAPTER_LLVM_SOURCE_DIR=/opt/llvm-project -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-aarch64; \
     else \
-        EXTRA_CMAKE_ARGS="-DQt6_DIR=$QT_DIR" \
+        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DRADAPTER_LLVM_SOURCE_DIR=/opt/llvm-project" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-x86_64; \
     fi; \
-    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=radapter-linux-aarch64; else ARCH=amd64; NAME=radapter-linux-x86_64; fi; \
+    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=linux-aarch64; else ARCH=amd64; NAME=linux-x86_64; fi; \
     PKG=/pkg/radapter; \
     mkdir -p "$PKG/usr/bin" "$PKG/usr/lib/radapter/plugins"; \
     cp "/out/radapter-$NAME" "$PKG/usr/bin/radapter"; \
     cp "/out/libradapter_gui-$NAME.so" "$PKG/usr/lib/radapter/plugins/libradapter_gui.so"; \
     make-deb.sh /out "$PKG" radapter "$RADAPTER_VERSION" "$ARCH" \
-        "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates" \
+        "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtcore, qml6-module-qt-labs-settings, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtcharts" \
         "Fully static radapter runtime with the Qt GUI plugin"
 
 FROM scratch AS pkg

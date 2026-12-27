@@ -2,7 +2,7 @@ import QtQuick 2.13
 import QtQuick.Window 2.13
 import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
-import QtCore
+import Qt.labs.settings
 
 // VSCode-style tab groups. Each group is a column (tab bar + content) inside a
 // single horizontal SplitView, which handles resize handles between columns natively.

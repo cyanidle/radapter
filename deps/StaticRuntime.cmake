@@ -278,15 +278,16 @@ function(radapter_libcxx_commands llvm rt target_flags link_flags musl cross arc
         "-DCMAKE_C_FLAGS=${target_flags}"
         "-DCMAKE_ASM_FLAGS=${target_flags}"
         "-DCMAKE_EXE_LINKER_FLAGS=${link_flags}")
-    set(cross_lib_checks)
+    # The nested configure's compiler checks must not link executables: with
+    # CMake < 4 the try-compile link drops CMAKE_EXE_LINKER_FLAGS (-static), so
+    # the musl link pulls in libgcc_s from the host glibc and fails. The target
+    # has no libstdc++ yet either. Compile-only checks also cannot detect the
+    # symbol below, which musl does not provide.
+    list(APPEND common -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY)
+    set(cross_lib_checks
+        -DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF)
     if (cross)
-        # the target has no libstdc++ yet (libc++ itself is what is being
-        # built): keep the nested configure's compiler checks compile-only
-        list(APPEND common -DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${arch}"
-            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY)
-        # compile-only checks cannot tell whether a library symbol exists
-        set(cross_lib_checks
-            -DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF)
+        list(APPEND common -DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${arch}")
     endif()
 
     add_custom_command(OUTPUT "${lib_unw}"
@@ -378,11 +379,17 @@ function(radapter_setup_static_runtime)
     set(musl_sysroot "")
     set(musl_source "")
     set(musl_obj "")
-    CPMAddPackage(NAME llvm_project
-        URL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${RADAPTER_LLVM_VERSION}/llvm-project-${RADAPTER_LLVM_VERSION}.src.tar.xz"
-        URL_HASH SHA256=${RADAPTER_LLVM_SHA256}
-        DOWNLOAD_ONLY YES)
-    set(llvm_source "${llvm_project_SOURCE_DIR}")
+    set(RADAPTER_LLVM_SOURCE_DIR "" CACHE PATH
+        "Pre-extracted LLVM source tree (skips the CPM fetch of ${RADAPTER_LLVM_VERSION})")
+    if (RADAPTER_LLVM_SOURCE_DIR)
+        set(llvm_source "${RADAPTER_LLVM_SOURCE_DIR}")
+    else()
+        CPMAddPackage(NAME llvm_project
+            URL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${RADAPTER_LLVM_VERSION}/llvm-project-${RADAPTER_LLVM_VERSION}.src.tar.xz"
+            URL_HASH SHA256=${RADAPTER_LLVM_SHA256}
+            DOWNLOAD_ONLY YES)
+        set(llvm_source "${llvm_project_SOURCE_DIR}")
+    endif()
 
     set(musl_triple "")
     set(musl_arch "")
@@ -401,7 +408,9 @@ function(radapter_setup_static_runtime)
     else()
         string(JOIN " " target_flags
             "--target=${musl_triple}" "--sysroot=${musl_sysroot}" "--gcc-toolchain=/usr")
-        set(link_flags "${target_flags} -static")
+        # libunwind comes from RADAPTER_LIBCXX_LIBRARIES; the implicit
+        # libgcc_eh would duplicate its _Unwind_* symbols
+        set(link_flags "${target_flags} -unwindlib=none -static")
     endif()
     message(STATUS "radapter: musl ${RADAPTER_MUSL_VERSION} (${musl_triple}) -> ${musl_sysroot}")
 

@@ -2,7 +2,7 @@
 # Build all distribution packages with Docker:
 #   radapter       static musl executable + radapter_gui Qt plugin (via solo), DEB
 #   radapter-libpq libpq SQL plugin built on Ubuntu 20.04 (glibc 2.31), DEB
-#   radapter-ros   ROS 2 plugin built on ros:jazzy, DEB
+#   radapter-ros   standalone ROS 2 runtime built on ros:jazzy, DEB
 # for linux/amd64 and linux/arm64. Artifacts land in ${OUT:-out}/.
 set -euo pipefail
 

@@ -11,6 +11,8 @@ FROM --platform=$TARGETPLATFORM ubuntu:20.04 AS builder
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
+# prefer IPv4: the container network has no usable IPv6 path and downloads stall
+RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
 ENV CPM_SOURCE_CACHE=/cpm
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl gnupg ca-certificates \

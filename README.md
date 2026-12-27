@@ -77,8 +77,9 @@ local view = QML[[ Window { visible: true; ... } ]]
 ## Build
 
 ```bash
-# headless build needs no Qt at all
-sudo apt install cmake ninja-build build-essential libpq-dev
+# headless build needs no Qt at all; libpq-dev builds the optional pq SQL plugin
+# (skip it with -DRADAPTER_PQ=OFF)
+sudo apt install cmake ninja-build build-essential pkg-config libpq-dev
 
 # for the GUI build (RADAPTER_GUI) also:
 sudo apt install qt6-base-dev qt6-declarative-dev qt6-charts-dev \
@@ -111,18 +112,20 @@ and headless otherwise. Every configure reports the outcome, e.g.
 missing components; `-D RADAPTER_GUI=OFF` forces a headless build even when they are
 present.
 
-`scripts/static-packages.sh` builds the three fully static headless executables
-(linux-x86_64, linux-aarch64, windows-x86_64) into `out/static/` — see
-[Static builds](#static-builds).
+`scripts/static-packages.sh` builds the fully static executables and the Qt GUI
+plugin (linux-x86_64, linux-aarch64) into `out/static/` — see
+[Static builds](#static-builds) and [Packaging (DEB)](#packaging-deb).
 
 SQL and CAN backends are builtin plugins linked statically into `radapter-sdk`. Configure
 which ones to include with semicolon-separated lists:
 
-- `-D RADAPTER_SQL_PLUGINS="sqlite;pq"` (default: all)
+- `-D RADAPTER_SQL_PLUGINS="sqlite"` (default: `sqlite`)
 - `-D RADAPTER_CAN_PLUGINS="virtualcan;socketcan"` (default: all)
 
-Excluded plugins are not compiled and their dependencies (sqlite3, libpq) are not
-required. Runtime (`load_plugin`) plugins can register extra backends with
+Excluded plugins are not compiled and their dependencies (sqlite3) are not required.
+libpq is a separate runtime plugin (`plugins/pq`, built with `-D RADAPTER_PQ=ON` on a
+normal glibc build, and as `radapter-libpq` by the packaging scripts). Runtime
+(`load_plugin`) plugins can register extra backends with
 `radapter::RegisterSqlBackend` / `radapter::RegisterCanBackend`
 (`include/radapter/sql.hpp`, `include/radapter/can.hpp`).
 
@@ -131,42 +134,45 @@ by every build, but a headless one rejects them with an error saying so.
 
 ## Packaging (DEB)
 
-Two DEB packages are produced from separate build configurations — `radapter-headless`
-and `radapter-gui`. They conflict with each other: only one can be installed at a time.
+The shipped distribution is a set of DEBs assembled in Docker, per architecture
+(`amd64`, `arm64`):
 
-`-D RADAPTER_JIT=ON` swaps the embedded runtime to the system LuaJIT and renames the
-packages to `radapter-jit-headless` / `radapter-jit-gui`. Every variant owns
-`/usr/bin/radapter` and the same SDK path, so all four conflict with and replace each
-other and none provides another name: a LuaJIT engine and a PUC-Lua engine are not
-interchangeable. The cart stack ships the `-jit-` pair.
+| Package | Contents | Build environment |
+|---|---|---|
+| `radapter` | fully static `radapter` (musl + static libc++ + solo) and the Qt GUI plugin `/usr/lib/radapter/plugins/libradapter_gui.so` | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
+| `radapter-libpq` | `/usr/lib/radapter/plugins/libradapter_pq.so`, the libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libc++ 21 headers) |
+| `radapter-ros` | standalone `radapter-ros` executable bundled with ROS 2 (libstdc++, `/usr/lib/radapter/libradapter-sdk.so`, `/usr/lib/radapter/plugins/libradapter_ros.so`) | `scripts/Dockerfile.ros` (ros:jazzy) |
+
+`radapter` is fully static; Qt (glibc) and the libpq plugin are loaded at runtime
+through solo. Plugins are compiled against the LLVM 21 libc++ headers of the engine
+with `-nostdlib`, so their SDK/C++/libc symbols resolve from the executable. ROS 2 is
+libstdc++ throughout and cannot cross that boundary, so it ships as its own binary.
 
 ```bash
-# radapter-headless — no GUI dependencies (RADAPTER_GUI=OFF also pins the DEB name)
-cmake -G Ninja -D CMAKE_BUILD_TYPE=Release -D RADAPTER_GUI=OFF \
-    -D CMAKE_INSTALL_PREFIX=/usr -B build-headless
-cmake --build build-headless -j $(nproc)
-(cd build-headless && cpack -G DEB)
-
-# radapter-gui — with QML/GUI support + QML module dependencies
-cmake -G Ninja -D CMAKE_BUILD_TYPE=Release -D RADAPTER_GUI=ON \
-    -D CMAKE_INSTALL_PREFIX=/usr -B build-gui
-cmake --build build-gui -j $(nproc)
-(cd build-gui && cpack -G DEB)
+scripts/packages.sh                     # all three packages, amd64 + arm64 -> out/packages/
+PLATFORMS=amd64 scripts/packages.sh     # one architecture
 ```
 
-Both configure lines set `RADAPTER_GUI` explicitly on purpose: the default `AUTO` picks
-the variant from whatever Qt is installed, and packaging must not.
+A single recipe can also be run directly:
 
-The packages install to `/usr/bin/radapter`, `/usr/lib/`, and `/usr/include/radapter/`.
-Runtime dependencies are declared explicitly in `cmake/Packaging.cmake` (shlibdeps is
-off): the common set is `libc6`, `libstdc++6`, `libgcc-s1`, `libpq5` (the GUI variant
-adds the Qt6 C++ libraries and the QML modules loaded dynamically at runtime). With
-`RADAPTER_PREFER_SYSTEM_LIBS=ON` (the default) the matching system libraries
-(`libssl3`, `libpcre2-8-0`, ...) are shared and must be installed on the target.
+```bash
+docker buildx build --platform linux/amd64 -f scripts/Dockerfile.static \
+    --output type=local,dest=out/static .
+docker buildx build --platform linux/amd64 -f scripts/Dockerfile.libpq \
+    --output type=local,dest=out/libpq .
+docker buildx build --platform linux/amd64 -f scripts/Dockerfile.ros \
+    --output type=local,dest=out/ros .
+```
 
-Built packages:
-- `build-headless/radapter-headless_3.0_amd64.deb`
-- `build-gui/radapter-gui_3.0_amd64.deb`
+`scripts/make-deb.sh <out-dir> <root-dir> <name> <version> <arch> <depends> <description>`
+builds a DEB from a staged directory tree.
+
+For local development builds, install with `cmake --install build --prefix /usr`.
+A normal glibc build can link `radapter-sdk` dynamically, embed it in your own
+executable (`RADAPTER_SDK_ONLY=ON` builds only the SDK), or build a single plugin
+against the SDK headers (`-D RADAPTER_PLUGIN_ONLY=pq`). When using system libraries
+(`RADAPTER_PREFER_SYSTEM_LIBS=ON`, the default) the matching runtime packages
+(`libssl3t64`, `libpcre2-8-0`, ...) must be installed on the target.
 
 ## Running
 
@@ -288,15 +294,16 @@ JIT mode targets Lua 5.1. Embedded scripts ship as source rather than bytecode.
 
 ## Fully static musl build
 
-Clang only, Linux, headless. musl 1.2.6, compiler-rt builtins, libc++/libc++abi/
-libunwind (from LLVM sources) and LuaJIT are fetched and built from source; the
-result is a fully static executable (`ldd` reports "not a dynamic executable").
+Clang only, Linux. musl 1.2.6, compiler-rt builtins, libc++/libc++abi/
+libunwind (from LLVM sources, 21.1.8) and LuaJIT are fetched and built from
+source; the result is a fully static executable (`ldd` reports "not a dynamic
+executable"). clang 20+ is required (the libc++ 21 headers need its builtins).
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DRADAPTER_GUI=OFF -DRADAPTER_STATIC=ON \
+    -DRADAPTER_STATIC=ON \
     -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
-    -DRADAPTER_MUSL=ON -DRADAPTER_STATIC_LIBCXX=ON \
+    -DRADAPTER_MUSL=ON \
     -DRADAPTER_PLUGINS_WITH_SOLO=ON \
     -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
     -DRADAPTER_SQL_PLUGINS=sqlite \
@@ -304,27 +311,35 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build -j $(nproc)
 ```
 
-`RADAPTER_MUSL` implies `RADAPTER_STATIC_LIBCXX` and requires
-`RADAPTER_PREFER_SYSTEM_LIBS=OFF` (plus no `pq` SQL backend and no ROS2 plugin).
-A local musl tarball can be passed as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`.
+`RADAPTER_MUSL` implies `RADAPTER_STATIC` and static libc++ (there is no separate
+libc++ option), requires `RADAPTER_PREFER_SYSTEM_LIBS=OFF` and rejects the libpq
+and ROS 2 plugins. The GUI (`RADAPTER_GUI=ON`) is allowed with `RADAPTER_MUSL`
+only together with `RADAPTER_PLUGINS_WITH_SOLO=ON`: Qt is glibc/libstdc++ and is
+built as a runtime plugin loaded through solo. A local musl tarball can be passed
+as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`; `-DRADAPTER_LLVM_SOURCE_DIR=`
+points at a pre-extracted LLVM source tree instead of fetching the full tarball.
 
-`RADAPTER_PLUGINS_WITH_SOLO` restores runtime plugins (otherwise `RADAPTER_STATIC`
+`RADAPTER_PLUGINS_WITH_SOLO` enables runtime plugins (otherwise `RADAPTER_STATIC`
 disables them) by routing `dlopen`/`dlsym` through the [solo](https://github.com/pg83/solo)
 ELF loader: the executable exports its own symbols to solo, and plugins are
 `-nostdlib` DSOs resolving SDK symbols from it. The symbols are read from the
 executable's static symbol table, so do not strip the binary when using plugins.
+`-DRADAPTER_MIMALLOC=ON` swaps the allocator for mimalloc.
 
 ## Static builds
 
-`scripts/static-packages.sh [linux-x86_64] [linux-aarch64] [windows-x86_64]`
-builds the static headless executables into `out/static/` (build trees under
+`scripts/static-packages.sh [linux-x86_64] [linux-aarch64]` builds the static
+executables and the Qt GUI plugin into `out/static/` (build trees under
 `out/static-build/`):
 
 | Target | Output | Toolchain |
 |---|---|---|
-| `linux-x86_64` | `radapter-linux-x86_64` | host clang, musl + static libc++ |
-| `linux-aarch64` | `radapter-linux-aarch64` | `scripts/cmake/toolchain_musl_aarch64.cmake`: host clang cross-compiles for aarch64-linux-musl |
-| `windows-x86_64` | `radapter-windows-x86_64.exe` | `scripts/cmake/toolchain_mingw_x86_64.cmake`: LLVM-MinGW, statically linked C/C++ runtime |
+| `linux-x86_64` | `radapter-linux-x86_64`, `libradapter_gui-linux-x86_64.so` | host clang, musl + static libc++ |
+| `linux-aarch64` | `radapter-linux-aarch64`, `libradapter_gui-linux-aarch64.so` | `scripts/cmake/toolchain_musl_aarch64.cmake`: host clang cross-compiles for aarch64-linux-musl |
+
+The GUI plugin is compiled against Qt headers (point the configure at them with
+`EXTRA_CMAKE_ARGS="-DQt6_DIR=..."`; see `scripts/Dockerfile.static`) and links Qt
+dynamically; solo loads it at runtime.
 
 Cross builds use the host-built tools (`radapter-embed`) from a separate host
 build dir (`$HOST_BUILD`, default `out/static-build/host`), configured and built
@@ -332,13 +347,9 @@ on demand.
 
 Host tooling needed: `clang`/`clang++` (`CLANG`/`CLANGXX` override), `lld`; for
 aarch64 `linux-libc-dev-arm64-cross` (target kernel UAPI headers; or point
-`RADAPTER_MUSL_UAPI_DIR` at them); for Windows the unpacked LLVM-MinGW release at
-`LLVM_MINGW_ROOT` (default `/opt/llvm-mingw`). No gcc cross toolchain is needed —
-the aarch64 target's compiler-rt builtins, crtbegin/crtend, libc++ and LuaJIT are
-built from the fetched LLVM and LuaJIT sources.
-
-The Windows executable imports only Windows system DLLs (UCRT, KERNEL32, ...);
-the C/C++ runtime is linked statically.
+`RADAPTER_MUSL_UAPI_DIR` at them). No gcc cross toolchain is needed — the aarch64
+target's compiler-rt builtins, crtbegin/crtend, libc++ and LuaJIT are built from
+the fetched LLVM and LuaJIT sources.
 
 ## Examples
 

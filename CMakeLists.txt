@@ -99,7 +99,7 @@ endif()
 
 if (NOT RADAPTER_PLUGIN_ONLY)
 # Probe the Qt GUI components once, then resolve RADAPTER_GUI to a plain ON/OFF that the
-# rest of the build (and Packaging.cmake) sees. Every configure reports the outcome.
+# rest of the build sees. Every configure reports the outcome.
 set(RADAPTER_GUI_COMPONENTS Gui Qml Quick Widgets)
 find_package(Qt6 QUIET COMPONENTS ${RADAPTER_GUI_COMPONENTS})
 set(RADAPTER_GUI_FOUND)
@@ -334,11 +334,6 @@ if (RADAPTER_STATIC)
 else()
     add_library(radapter-sdk SHARED ${RADAPTER_ALL_SRC})
 endif()
-if (RADAPTER_MUSL)
-    # static libc++ is linked into the consumers of the SDK (the executables);
-    # plugin DSOs resolve C++ runtime symbols from the executable via solo
-    target_link_libraries(radapter-sdk PUBLIC ${RADAPTER_LIBCXX_LIBRARIES} m dl)
-endif()
 set_target_warnings(radapter-sdk PRIVATE OFF)
 target_compile_definitions(radapter-sdk PRIVATE RADAPTER_BUILDING)
 target_include_directories(radapter-sdk PUBLIC include ${CMAKE_BINARY_DIR}/_info)
@@ -399,6 +394,13 @@ if (RADAPTER_PLUGINS_WITH_SOLO)
 endif()
 if (RADAPTER_MIMALLOC)
     target_link_libraries(radapter-sdk PRIVATE radapter::mimalloc)
+endif()
+if (RADAPTER_MUSL)
+    # static libc++ is linked into the consumers of the SDK (the executables);
+    # plugin DSOs resolve C++ runtime symbols from the executable via solo.
+    # Keep this last: the archives provide _Unwind_* used by solo and LuaJIT,
+    # and a single-pass link only resolves them when they come after those.
+    target_link_libraries(radapter-sdk PUBLIC ${RADAPTER_LIBCXX_LIBRARIES} m dl)
 endif()
 
 install(TARGETS radapter-sdk EXPORT radapter-config COMPONENT radapter_runtime)
@@ -620,8 +622,4 @@ endif()
 
 if (TARGET radapter_runtime_build)
     radapter_add_runtime_dependencies(${CMAKE_SOURCE_DIR})
-endif()
-
-if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    include(cmake/Packaging.cmake)
 endif()

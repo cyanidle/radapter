@@ -58,40 +58,39 @@ qml6-module-qtquick-controls`). TLS is fetched and built in-tree as small-aws-lc
 and the system copies of the CPM deps when installed, falling back to the fetch. Full list
 in README.md.
 
-`scripts/static-packages.sh [linux-x86_64] [linux-aarch64] [windows-x86_64]` builds the
-fully static headless executables into `out/static/`: musl + static libc++ for the two
-Linux targets (aarch64 cross-compiled with `scripts/cmake/toolchain_musl_aarch64.cmake`),
-LLVM-MinGW static runtime for Windows (`scripts/cmake/toolchain_mingw_x86_64.cmake`).
-Cross builds reuse the host-built tools (`radapter-embed`) from a separate host build
-dir (`$HOST_BUILD`, default `out/static-build/host`).
+`scripts/static-packages.sh [linux-x86_64] [linux-aarch64]` builds the fully static
+executables and the Qt GUI plugin into `out/static/`: musl + static libc++ for both
+Linux targets (aarch64 cross-compiled with `scripts/cmake/toolchain_musl_aarch64.cmake`).
+The GUI plugin is a solo-loaded runtime plugin compiled against the target Qt headers
+(`EXTRA_CMAKE_ARGS` forwards configure options such as `-DQt6_DIR=...`). Cross builds
+reuse the host-built tools (`radapter-embed`) from a separate host build dir
+(`$HOST_BUILD`, default `out/static-build/host`).
 
 ### DEB packaging
 
-Two mutually-conflicting DEB packages (`radapter-gui` / `radapter-headless`) are built
-from separate configurations (`RADAPTER_GUI=ON` vs `OFF`) via CPack. `-D RADAPTER_JIT=ON`
-swaps the embedded runtime to the system LuaJIT and renames them to
-`radapter-jit-gui` / `radapter-jit-headless`; all four variants conflict with and replace
-each other. The cart stack ships the `-jit-` pair:
+Distribution packages are assembled in Docker by `scripts/packages.sh` (per arch:
+`PLATFORMS="amd64 arm64"`, outputs to `out/packages/`):
 
-```bash
-cmake -G Ninja -D CMAKE_BUILD_TYPE=Release -D RADAPTER_GUI=OFF -D CMAKE_INSTALL_PREFIX=/usr -B build-headless
-cmake --build build-headless -j $(nproc) && (cd build-headless && cpack -G DEB)
-
-cmake -G Ninja -D CMAKE_BUILD_TYPE=Release -D RADAPTER_GUI=ON -D CMAKE_INSTALL_PREFIX=/usr -B build-gui
-cmake --build build-gui -j $(nproc) && (cd build-gui && cpack -G DEB)
-```
-
-Runtime dependencies are declared explicitly in `cmake/Packaging.cmake` (shlibdeps is
-off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
-`RADAPTER_DEB_GUI_QML_DEPS`. When adding new QML imports, update
-`RADAPTER_DEB_GUI_QML_DEPS`.
+- `scripts/Dockerfile.static` — `radapter` DEB: the fully static musl/libc++/solo
+  executable plus `/usr/lib/radapter/plugins/libradapter_gui.so`, built on ubuntu:24.04
+  with clang-21 (the libc++ 21 headers need clang 20+). `scripts/make-deb.sh` turns a
+  staged root into a DEB.
+- `scripts/Dockerfile.libpq` — `radapter-libpq` DEB: `plugins/pq` built on ubuntu:20.04
+  (glibc 2.31) with clang-21 and the LLVM 21 libc++ headers from apt.llvm.org, linked
+  `-nostdlib` so its SDK/libc++/libc symbols resolve from the static exe through solo.
+  The plugin's libc++ headers must match the engine's (LLVM 21); libc++ 10 failed at
+  load time on a removed internal symbol.
+- `scripts/Dockerfile.ros` — `radapter-ros` DEB: a standalone glibc/libstdc++
+  `radapter-ros` executable built on ros:jazzy with `RADAPTER_ROS2=ON`. ROS 2 is
+  libstdc++ and cannot cross the libc++ plugin boundary, so it is its own binary, not a
+  solo plugin. The SDK shared lib and plugin live under `/usr/lib/radapter/`.
 
 ### Key CMake options
 
 - `RADAPTER_JIT` / `RADAPTER_JIT_STATIC` — use LuaJit instead of PUC-Rio Lua 5.4. JIT mode
   is **Lua 5.1 only**; embedded scripts ship as source instead of precompiled bytecode.
-- `RADAPTER_GUI` (default `AUTO`) — enables Qt (Core/Gui/Qml/Quick/Widgets) and the
-  `QML` worker; the headless build links and includes no Qt at all. `AUTO` enables GUI
+- `RADAPTER_GUI` (default `AUTO`) — builds the `radapter_gui` Qt plugin (Core/Gui/Qml/Quick/Widgets:
+  the `QML` worker, `QML_Tester`, recording/replay) loaded by `--gui`; the core/exe links no Qt; the headless build links and includes no Qt at all. `AUTO` enables GUI
   when those dev packages are found at configure time and builds headless otherwise;
   `ON` requires them and fails the configure (naming the missing components) without
   them; `OFF` forces headless. Every configure prints the resolved build kind, the
@@ -99,16 +98,19 @@ off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
   `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the DEB variant.
 - `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (tools/embed) for
   cross-compiles; the normal build builds and runs the tool itself.
+- `RADAPTER_LLVM_SOURCE_DIR` — pre-extracted LLVM 21 source tree (skips the CPM
+  download of the full llvm-project tarball; the Dockerfile extracts only the
+  runtime components).
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (unless
   `RADAPTER_PLUGINS_WITH_SOLO` is also set).
-- `RADAPTER_STATIC_LIBCXX` (Clang, Linux, headless; native unless `RADAPTER_MUSL=ON`) —
-  link C++ statically against libc++/libc++abi/libunwind built from the LLVM sources
-  (fetched via CPM, built in the build graph as custom commands under
-  `deps/StaticRuntime.cmake`, archives under `${CMAKE_BINARY_DIR}/_deps/runtime/libcxx/`).
+- `RADAPTER_MUSL` links C++ statically against libc++/libc++abi/libunwind built from
+  the LLVM 21.1.8 sources (fetched via CPM, built in the build graph as custom commands
+  under `deps/StaticRuntime.cmake`, libc++ headers under `${RADAPTER_RUNTIME_DIR}/libcxx`).
+  There is no separate libc++ option: musl requires it.
 - `RADAPTER_MUSL` (Clang, Linux, headless, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, no `pq`, no
   `RADAPTER_ROS2`, `RADAPTER_STATIC=ON`) — target musl 1.2.6 built from source into a
   sysroot (at configure time, needed for link probes) and link a fully static executable;
-  implies `RADAPTER_STATIC_LIBCXX`; LuaJIT is built from source in the build graph too.
+  implies `RADAPTER_STATIC` and static libc++; LuaJIT is built from source in the build graph too.
   The tarball is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>`
   uses a local copy. Cross-compiling is supported: the target triple follows
   `CMAKE_SYSTEM_PROCESSOR` (see `scripts/cmake/toolchain_musl_aarch64.cmake`); a cross
@@ -128,9 +130,15 @@ off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
   plain `-nostdlib` DSO that lists `libradapter-sdk.so` in DT_NEEDED (a stub target with
   that name satisfies the link and solo routes it to the exe).
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
-- `RADAPTER_SQL_PLUGINS` (default `sqlite;pq`) / `RADAPTER_CAN_PLUGINS` (default
+- `RADAPTER_PQ` (default `ON`, forced `OFF` for `RADAPTER_STATIC`/`RADAPTER_MUSL`/`RADAPTER_SDK_ONLY`) —
+  build the libpq SQL plugin (`plugins/pq/`).
+- `RADAPTER_SDK_ONLY` — build only `radapter-sdk` (embedding / external plugin dev).
+- `RADAPTER_PLUGIN_ONLY` — semicolon list (`pq`, `ros`): build only those plugins against
+  the SDK headers; skips the SDK library, executable, tests and engine-only deps.
+- `RADAPTER_MIMALLOC` — use mimalloc as the allocator.
+- `RADAPTER_SQL_PLUGINS` (default `sqlite`) / `RADAPTER_CAN_PLUGINS` (default
   `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
-  `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3, libpq)
+  `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3)
   are skipped; unknown or duplicate names fail the configure. Tests needing an excluded
   backend (`sql`, `smoke`, `can*`) are skipped.
 
@@ -406,7 +414,7 @@ without any import (no `qmldir`, no `qrc:/`). `projects/scada/` holds the schema
 configurator (its QML + the `declare`/`runner` Lua); `examples/modbus/` holds `ModbusTable`
 and the Modbus demos. Load a project's window from Lua with `QML { url = "./Foo.qml" }`.
 
-The GUI worker (`src/workers/gui/gui.cpp`) exposes a `radapter` context object whose
+The GUI worker (`plugins/gui/gui.cpp`) exposes a `radapter` context object whose
 `radapter.model` is the root of a tree of `GuiModel` nodes (a `QQmlPropertyMap` subclass).
 Both data channels map onto the worker's `OnMsg`/`SendMsg` and are **scoped to a node's path
 in the tree** (the root node's path is empty → flat messages):
@@ -461,8 +469,7 @@ and the `radapter::Url` parser.
 `Instance` exposes the state as its first public member `lua_State* _L` and is implicitly
 convertible to `lua_State*`; `LuaState()` returns the same. The GUI-only
 `ToQVariant(Value)` / `FromQVariant(L, QVariant)` bridge lives in
-`src/workers/gui/qt_bridge.cpp` (`src/workers/gui/qt_bridge.hpp` for the Qt config
-types); the headless build never compiles it.
+`plugins/gui/qt_bridge.cpp` (`plugins/gui/qt_bridge.hpp` for the Qt config types); the headless build never compiles it.
 
 **Pipelines are pure Lua** (`src/scripts/builtins.lua`):
 - `pipe(a, b, c)` subscribes each target to the previous one's listener list and returns
