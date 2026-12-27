@@ -1,11 +1,25 @@
 ---@meta radapter
 
 ---Load a native plugin, forwarding extra arguments to its Initialize method.
----Short names use Qt's plugin lookup first, then /usr/lib/radapter/plugins,
----the executable directory, and its plugins subdirectory. Qt supplies platform
----library prefixes/suffixes. Explicit paths retain Qt's existing path behavior.
+---Short names search `RADAPTER_PLUGIN_DIR`, `RADAPTER_PLUGIN_DIRS`, the
+---executable directory, its `plugins` subdirectory, then
+---`/usr/lib/radapter/plugins`. The plugin's ABI minor version is checked
+---before the library is opened.
 ---@param path string
 function load_plugin(path, ...) end
+
+---Find the first compatible plugin (matching ABI minor version) in the plugin
+---search directories by type, optionally restricted to a plugin name. Returns
+---the plugin file path or nil.
+---@param type string
+---@param name string?
+---@return string|nil
+function find_plugin(type, name) end
+
+---Read a plugin's metadata without loading it.
+---@param path string
+---@return {name: string, type: string, minor_version: integer}
+function plugin_meta(path) end
 
 ---Config schema of registered workers (as printed by `--schema`). No args -> a
 ---map of every worker; one name -> that worker's schema (or nil); several names

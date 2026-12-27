@@ -77,7 +77,7 @@ public:
 
 } // namespace
 
-RADAPTER_PLUGIN(Bench, "radapter.bench.plugin") {
+RADAPTER_PLUGIN(Bench, "radapter_bench_plugin", "bench") {
     radapter->RegisterWorker<BenchWorker>("Bench", {
         {"Noop", AsExtraMethod<&BenchWorker::Noop>},
         {"Sink", AsExtraMethod<&BenchWorker::Sink>},

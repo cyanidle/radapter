@@ -75,6 +75,8 @@ int Set(lua_State* L);
 int Each(lua_State* L);
 int After(lua_State* L);
 int LoadPlugin(lua_State* L);
+int FindPlugin(lua_State* L);
+int PluginInfo(lua_State* L);
 int AwaitNative(lua_State* L);
 int SpawnNative(lua_State* L);
 int ExitNative(lua_State* L);

@@ -191,6 +191,8 @@ Instance::Instance() :
     lua_register(L, "set", builtin::protect<builtin::api::Set>);
     lua_register(L, "schema", builtin::protect<lua_schema>);
     lua_register(L, "load_plugin", builtin::protect<builtin::api::LoadPlugin>);
+    lua_register(L, "find_plugin", builtin::protect<builtin::api::FindPlugin>);
+    lua_register(L, "plugin_meta", builtin::protect<builtin::api::PluginInfo>);
 
     lua_newtable(L);
     lua_newtable(L); // metatable

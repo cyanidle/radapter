@@ -3,6 +3,7 @@
 
 #include "logs.hpp"
 #include "radapter/config.hpp"
+#include "radapter/plugin_meta.hpp"
 #include "radapter/signal.hpp"
 #include <atomic>
 #include <memory>
@@ -181,7 +182,16 @@ private:
 #define RadapterPluginVersionMismatch 1
 #define RadapterPluginFailed 2
 
-#define RADAPTER_PLUGIN(plugin, iid) \
+#if defined(_WIN32)
+#  define RADAPTER_PLUGIN_META_SECTION
+#else
+#  define RADAPTER_PLUGIN_META_SECTION __attribute__((section(".radapter_plugin"), used))
+#endif
+
+#define RADAPTER_PLUGIN(plugin, name, type) \
+    alignas(16) extern "C" RADAPTER_PLUGIN_EXPORT RADAPTER_PLUGIN_META_SECTION \
+    radapter::PluginMeta const radapter_plugin_meta = \
+        radapter::MakePluginMeta(name, type, radapter::VerMinor); \
     static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
     extern "C" RADAPTER_PLUGIN_EXPORT int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
     { \

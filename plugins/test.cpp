@@ -64,7 +64,7 @@ public:
     }
 };
 
-RADAPTER_PLUGIN(Test, "radapter.plugins.Test") {
+RADAPTER_PLUGIN(Test, "radapter_test_plugin", "test") {
     radapter->Info("global!", "Log on plugin load!");
     auto* L = radapter->_L;
     auto list = Value::List(L);

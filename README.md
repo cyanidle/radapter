@@ -269,6 +269,19 @@ its error.
 `radapter --plugin-dirs` prints the search directories in lookup order and exits;
 per-candidate resolution attempts are logged at debug level (category `plugin`).
 
+### Plugin metadata
+
+Every plugin embeds a fixed-size `radapter::PluginMeta` block (`radapter_plugin_meta`
+symbol, section `.radapter_plugin`): its name, its type (`gui`, `sql`, `ros`, ...) and
+the SDK minor version it was built for. The minor version is the ABI contract — the
+rest of the radapter build configuration does not affect plugin compatibility.
+
+The block is read straight from the plugin file without loading it, so a plugin can be
+inspected (`plugin_meta(path)` -> `{name, type, minor_version}`), and found first by
+type with an optional name filter (`find_plugin(type [, name])`, skipping plugins built
+for a different ABI minor version). `load_plugin` checks the metadata before opening
+the library and rejects a mismatch with the runtime's minor version.
+
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
 `RADAPTER_STATIC=OFF` (a static SDK only supports runtime plugins in the
 `RADAPTER_MUSL=ON` build, see [Fully static musl build](#fully-static-musl-build)). Install

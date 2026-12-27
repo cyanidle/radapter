@@ -504,12 +504,17 @@ construction: a source under `src/plugins/<sql|can>/<name>/` defined with
 compiled. External plugins register backends the same way from their
 `RADAPTER_PLUGIN` initializer.
 
-In a plugin, use the `RADAPTER_PLUGIN(Name, "iid")` macro (`worker.hpp`); its body is the
-`Initialize(Instance*, vector<Value> args)` implementation where you call
+In a plugin, use the `RADAPTER_PLUGIN(plugin, name, type)` macro (`worker.hpp`); its body
+is the `Initialize(Instance*, vector<Value> args)` implementation where you call
 `RegisterWorker`/etc. The macro exports the C-ABI entry `radapter_plugin_entry(Instance*,
 Value const*, size_t)` with `RADAPTER_PLUGIN_EXPORT` (dllexport on Win32 — `RADAPTER_API`
 would be dllimport there) and checks `Instance::PluginCompatabilityVersion()` (the minor
-version) against `radapter::VerMinor`. Lua loads it with `load_plugin("path/to/lib")`:
+version) against `radapter::VerMinor`. It also defines the plugin descriptor
+(`radapter_plugin_meta`, a `radapter::PluginMeta` with name/type/minor_version — see
+`plugin_meta.hpp`), readable from the file bytes without loading the library:
+`plugin_meta(path)` and `find_plugin(type [, name])` in Lua, `TryReadPluginMeta` /
+`FindPlugin` in C++. The minor version is the ABI contract; `load_plugin` rejects a
+mismatch before opening the library. Lua loads it with `load_plugin("path/to/lib")`:
 `dlopen`/`LoadLibrary` over a candidate list (short name: `RADAPTER_PLUGIN_DIR`,
 `;`-separated `RADAPTER_PLUGIN_DIRS`, exe dir, exe dir/plugins,
 `/usr/lib/radapter/plugins`, then the bare name via the loader's own paths; with the

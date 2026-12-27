@@ -707,6 +707,19 @@ int builtin::api::LoadPlugin(lua_State *L)
     string key;
     vector<string> errors;
     for (auto& att: attempts) {
+        std::error_code ec;
+        if (fs::is_regular_file(att.file, ec)) {
+            radapter::PluginMeta meta;
+            string metaErr;
+            if (!TryReadPluginMeta(att.file, &meta, &metaErr)) {
+                Raise("Could not load {} => {}", att.shown, metaErr);
+            }
+            if (meta.minor_version != uint32_t(self->PluginCompatabilityVersion())) {
+                Raise("Could not load {} => plugin '{}' (type '{}') is built for radapter ABI minor {}, runtime is {}",
+                    att.shown, string(meta.name), string(meta.type),
+                    meta.minor_version, self->PluginCompatabilityVersion());
+            }
+        }
         string err;
         handle = openLib(att.file, err);
         if (!handle) {
@@ -725,6 +738,20 @@ int builtin::api::LoadPlugin(lua_State *L)
     // never dlclose a handle here: the dynamic loader may have returned an
     // already-loaded library (same soname), and unloading it would run that
     // library's destructors under the running process
+    auto* metaSym = libSymbol(handle, "radapter_plugin_meta");
+    if (!metaSym) {
+        Raise("Could not load {} => {} does not export radapter_plugin_meta", path, loaded);
+    }
+    radapter::PluginMeta meta;
+    std::memcpy(&meta, metaSym, sizeof(meta));
+    if (!PluginMetaValid(meta)) {
+        Raise("Could not load {} => {} carries invalid plugin metadata", path, loaded);
+    }
+    if (meta.minor_version != uint32_t(self->PluginCompatabilityVersion())) {
+        Raise("Could not load {} => plugin '{}' (type '{}') is built for radapter ABI minor {}, runtime is {}",
+            path, string(meta.name), string(meta.type),
+            meta.minor_version, self->PluginCompatabilityVersion());
+    }
     using Entry = int(*)(Instance*, Value const*, size_t);
     auto entry = reinterpret_cast<Entry>(libSymbol(handle, "radapter_plugin_entry"));
     if (!entry) {
@@ -745,6 +772,41 @@ int builtin::api::LoadPlugin(lua_State *L)
 }
 
 #endif
+
+static void pushPluginMeta(lua_State* L, radapter::PluginMeta const& meta)
+{
+    lua_newtable(L);
+    lua_pushlstring(L, meta.name, std::strlen(meta.name));
+    lua_setfield(L, -2, "name");
+    lua_pushlstring(L, meta.type, std::strlen(meta.type));
+    lua_setfield(L, -2, "type");
+    lua_pushinteger(L, lua_Integer(meta.minor_version));
+    lua_setfield(L, -2, "minor_version");
+}
+
+int builtin::api::FindPlugin(lua_State* L)
+{
+    auto type = help::toSV(L, 1);
+    string_view name;
+    if (lua_gettop(L) >= 2 && !lua_isnil(L, 2)) {
+        name = help::toSV(L, 2);
+    }
+    auto path = radapter::FindPlugin(type, name);
+    if (path.empty()) {
+        lua_pushnil(L);
+    } else {
+        lua_pushlstring(L, path.data(), path.size());
+    }
+    return 1;
+}
+
+int builtin::api::PluginInfo(lua_State* L)
+{
+    auto path = string(help::toSV(L, 1));
+    auto meta = ReadPluginMeta(path);
+    pushPluginMeta(L, meta);
+    return 1;
+}
 
 namespace radapter::builtin::workers
 {
