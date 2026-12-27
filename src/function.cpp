@@ -68,14 +68,6 @@ LuaFunction LuaFunction::Global(lua_State* L, char const* name)
     return {L, ConsumeTop};
 }
 
-void LuaFunction::Call(vector<Value> args, string ctx) const
-{
-    auto* inst = Instance::FromLua(_L);
-    Call(std::move(args), [inst, ctx = std::move(ctx)](std::string_view err) {
-        inst->Error(ctx.c_str(), "Uncaught error:\n\t{}", err);
-    });
-}
-
 void LuaFunction::Call(vector<Value> args, fut::MoveFunc<void(std::string_view)> onError) const
 {
     if (!(*this)) {

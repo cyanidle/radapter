@@ -31,9 +31,6 @@ struct RADAPTER_API LuaFunction : LuaValue {
     /// returns. Nothing runs while the fiber is being torn down.
     void Call(vector<Value> args, fut::MoveFunc<void(std::string_view)> onError) const;
 
-    /// Same, logging an uncaught error under the `ctx` category.
-    void Call(vector<Value> args, string ctx) const;
-
     fut::Future<Value> Call(vector<Value> args) const;
 };
 

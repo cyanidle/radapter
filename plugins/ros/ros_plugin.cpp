@@ -315,7 +315,10 @@ public:
                             members->fini_function(ros_msg);
                             auto it = w->m_config.subs.value.find(topic);
                             if (it != w->m_config.subs.value.end() && it->second.handler) {
-                                it->second.handler->Call({value}, "ros");
+                                auto* inst = w->_Inst;
+                                it->second.handler->Call({value}, [inst](std::string_view err) {
+                                    inst->Error("ros", "Uncaught error:\n\t{}", err);
+                                });
                             }
                             w->SendMsgField(topic, value);
                         } catch (std::exception& e) {

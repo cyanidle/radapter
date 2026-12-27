@@ -383,8 +383,10 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
         auto cleanup = [this]{
             d->insideLogHandler = false;
         };
-        Fibers()->Run([drop = defer{cleanup}, self = std::move(handler), record](Fiber*) {
-            self.Call({record}, "log handler");
+        Fibers()->Run([drop = defer{cleanup}, self = std::move(handler), record, inst = this](Fiber*) {
+            self.Call({record}, [inst](std::string_view err) {
+                inst->Error("log handler", "Uncaught error:\n\t{}", err);
+            });
         });
     }
 } catch (std::exception& e) {
@@ -624,7 +626,9 @@ void Instance::Shutdown(unsigned int timeout)
     Warn("radapter", "Shutting down...");
     for (auto& fn : d->shutdownHandlers) {
         try {
-            fn.Call({}, "on_shutdown");
+            fn.Call({}, [inst = this](std::string_view err) {
+                inst->Error("on_shutdown", "Uncaught error:\n\t{}", err);
+            });
         } catch (ForcedShutdown const&) {
             // a handler may request exit (os.exit); the sequence still has to finish
         }

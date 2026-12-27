@@ -184,7 +184,9 @@ void TagRegistry::notifyTag(string const& tagName, Tag const& tag) {
     ev.Set("ts", Value::From(L, tag.ts));
 
     for (auto& fn : tag.subscribers) {
-        fn.Call({ev}, "tags");
+        fn.Call({ev}, [inst = _inst](std::string_view err) {
+            inst->Error("tags", "Uncaught error:\n\t{}", err);
+        });
     }
 
     callListeners(_inst, changedListeners, ev);       // tags.changed

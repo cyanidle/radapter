@@ -58,7 +58,11 @@ public:
     void Call(std::optional<LuaFunction> fn) {
         if (fn) {
             auto* L = fn->_L;
-            fn->Call({Value::From(L, 1), Value::From(L, 2), Value::From(L, 3)}, "TestWorker");
+            auto* inst = Instance::FromLua(L);
+            fn->Call({Value::From(L, 1), Value::From(L, 2), Value::From(L, 3)},
+                [inst](std::string_view err) {
+                    inst->Error("TestWorker", "Uncaught error:\n\t{}", err);
+                });
         }
     }
 };
