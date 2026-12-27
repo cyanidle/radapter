@@ -70,7 +70,8 @@ executables into `out/<arch>/radapter` (`amd64`, `aarch64`): musl + Alpine stati
 libstdc++ for both Linux targets (aarch64 cross-compiled with
 `cmake/toolchain/musl_aarch64.cmake`). The core builds no
 plugins. Cross builds reuse the host-built tools (`radapter-embed`) from a separate host
-build dir (`$HOST_BUILD`, default `out/static-build/host`).
+build dir (`$HOST_BUILD`, default `out/static-build/host`); `scripts/host-embed-tool.sh`
+builds that tool (the arm64 plugin images call it too and pass `-DRADAPTER_EMBED_TOOL`).
 
 ### DEB packaging
 
@@ -87,7 +88,9 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   (`scripts/alpine-sysroot.sh`).
 - `scripts/Dockerfile.gui` — the `radapter_gui` Qt plugin on ubuntu:24.04, the Qt the
   DEB depends on.
-- `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31).
+- `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
+  the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
+  fetched from source (focal's OpenSSL 1.1 is too old for it).
 - `scripts/Dockerfile.ros` — `plugins/ros` built on ros:jazzy.
   Each plugin image builds the shared SDK (`-DRADAPTER_SDK_ONLY=ON` plus the plugin's
   own option) and links its plugin against it like any glibc DSO: libstdc++/libgcc/libc
@@ -110,7 +113,8 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   `RADAPTER_MUSL` build ignores it: that core links no Qt and the GUI plugin is built
   separately with `RADAPTER_SDK_ONLY=ON`.
 - `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (src/embed/embed_tool.cpp) for
-  cross-compiles; the normal build builds and runs the tool itself.
+  cross-compiles; the normal build builds and runs the tool itself. `scripts/host-embed-tool.sh`
+  builds one for the build host.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (in the
   `RADAPTER_MUSL` build solo loads them anyway).
 - `RADAPTER_MUSL` (Clang + lld, Linux, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, `RADAPTER_JIT`,

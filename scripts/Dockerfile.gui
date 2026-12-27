@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         mkdir -p /arm64debs /sysroot; \
         apt-get install -y --no-install-recommends --download-only \
             -o Dir::Cache::archives=/arm64debs \
-            libc6-dev:arm64 libstdc++-13-dev:arm64 libluajit2-5.1-dev:arm64 libssl-dev:arm64 \
+            libc6:arm64 libc6-dev:arm64 libstdc++-13-dev:arm64 libluajit2-5.1-dev:arm64 libssl-dev:arm64 \
             qt6-base-dev:arm64 qt6-declarative-dev:arm64 libgl-dev:arm64 libegl-dev:arm64; \
         for deb in /arm64debs/*.deb; do \
             case "$deb" in *_amd64.deb) continue ;; esac; \
@@ -44,6 +44,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         rm -rf /sysroot/usr/lib/qt6/bin /sysroot/usr/lib/qt6/libexec; \
         cp -a /usr/lib/qt6/bin /usr/lib/qt6/libexec /sysroot/usr/lib/qt6/; \
         ln -s ../../aarch64-linux-gnu/c++/13 /sysroot/usr/include/c++/13/aarch64-linux-gnu; \
+        ln -s usr/lib /sysroot/lib; \
+        ln -s usr/lib64 /sysroot/lib64; \
     fi; \
     rm -rf /var/lib/apt/lists/*
 
@@ -56,13 +58,15 @@ RUN --mount=type=cache,target=/cpm \
     set -eux; \
     if [ "$TARGETARCH" = arm64 ]; then \
         export RADAPTER_SYSROOT=/sysroot; \
+        scripts/host-embed-tool.sh /host; \
         CROSS="-DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain/gnu_aarch64.cmake \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-            -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib \
             -DCMAKE_PREFIX_PATH=/sysroot/usr \
             -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 \
             -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu \
-            -DPython3_EXECUTABLE=/usr/bin/python3"; \
+            -DRADAPTER_EMBED_TOOL=/host/bin/radapter-embed"; \
     else \
         CROSS=""; \
     fi; \

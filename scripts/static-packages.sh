@@ -51,11 +51,8 @@ configure_build() {
 
 build_host_tools() {
     echo "=== host tools: radapter-embed -> $HOST_BUILD ==="
-    configure_build "$HOST_BUILD" \
-        -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
-        -DRADAPTER_GUI=OFF \
-        -DRADAPTER_JIT=OFF -DRADAPTER_SQL_PLUGINS=sqlite -DRADAPTER_CAN_PLUGINS=
-    cmake --build "$HOST_BUILD" --target radapter-embed -j"$JOBS"
+    scripts/host-embed-tool.sh "$HOST_BUILD" \
+        -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX"
 }
 
 build_linux_x86_64() {

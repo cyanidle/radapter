@@ -40,6 +40,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 COPY --from=ros-target /usr /sysroot/usr
 COPY --from=ros-target /opt/ros/jazzy /sysroot/opt/ros/jazzy
+# noble is usr-merged: the debs and the ros rootfs carry everything under
+# /usr/lib, while glibc's linker scripts name /lib and /lib64 absolute paths
 RUN set -eux; \
     if [ "$TARGETARCH" = arm64 ]; then \
         for deb in /arm64debs/*.deb; do \
@@ -48,6 +50,8 @@ RUN set -eux; \
         done; \
         rm -rf /arm64debs; \
         ln -s ../../aarch64-linux-gnu/c++/13 /sysroot/usr/include/c++/13/aarch64-linux-gnu; \
+        ln -s usr/lib /sysroot/lib; \
+        ln -s usr/lib64 /sysroot/lib64; \
     fi
 
 COPY . /src
@@ -60,9 +64,11 @@ RUN --mount=type=cache,target=/cpm \
         RPATH_LINK=""; \
         if [ "$TARGETARCH" = arm64 ]; then \
             export RADAPTER_SYSROOT=/sysroot; \
+            scripts/host-embed-tool.sh /host; \
             CROSS="-DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain/gnu_aarch64.cmake \
                 -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-                -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++"; \
+                -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+                -DRADAPTER_EMBED_TOOL=/host/bin/radapter-embed"; \
             RPATH_LINK="-Wl,-rpath-link,/sysroot/opt/ros/jazzy/lib"; \
         else \
             CROSS="-DCMAKE_PREFIX_PATH=/opt/ros/jazzy"; \

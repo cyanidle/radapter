@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1
 # radapter_pq: the libpq SQL backend as a runtime plugin, an ordinary glibc DSO
 # built on Ubuntu 20.04 (glibc 2.31) with libstdc++ against the shared SDK
-# (RADAPTER_SDK_ONLY). arm64 is a cross build against an arm64
-# glibc 2.31 + libpq sysroot unpacked from ports debs (no emulation).
+# (RADAPTER_SDK_ONLY). The SDK's dependencies are fetched from source: focal's
+# OpenSSL 1.1 is older than the pinned curl accepts (libpq and LuaJIT stay
+# system). arm64 is a cross build against an arm64 glibc 2.31 + libpq sysroot
+# unpacked from ports debs (no emulation).
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #       -f scripts/Dockerfile.libpq --output=out .
@@ -21,8 +23,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
         clang-21 lld-21 libstdc++-10-dev cmake ninja-build make patch git \
-        pkg-config libpq-dev libluajit-5.1-dev libssl-dev dpkg-dev ca-certificates xz-utils file \
+        pkg-config libpq-dev libluajit-5.1-dev dpkg-dev ca-certificates xz-utils file \
     && rm -rf /var/lib/apt/lists/*
+
+# focal's apt cmake (3.16) is older than the fetched curl requires (3.18)
+RUN set -eux; \
+    curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
+        | tar xz -C /opt --strip-components=1; \
+    /opt/bin/cmake --version | head -1
+ENV PATH=/opt/bin:$PATH
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     set -eux; \
@@ -39,7 +48,7 @@ deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-security main unive
         mkdir -p /arm64debs /sysroot; \
         apt-get install -y --no-install-recommends --download-only \
             -o Dir::Cache::archives=/arm64debs \
-            libc6-dev:arm64 libpq-dev:arm64 libstdc++-10-dev:arm64 libluajit-5.1-dev:arm64 libssl-dev:arm64; \
+            libc6-dev:arm64 libpq-dev:arm64 libstdc++-10-dev:arm64 libluajit-5.1-dev:arm64; \
         for deb in /arm64debs/*.deb; do \
             case "$deb" in *_amd64.deb) continue ;; esac; \
             dpkg-deb -x "$deb" /sysroot; \
@@ -56,8 +65,9 @@ ARG BUILD_JOBS=4
 RUN --mount=type=cache,target=/cpm \
     set -eux; \
     if [ "$TARGETARCH" = arm64 ]; then \
-        CROSS="-DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain/gnu_aarch64.cmake -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib"; \
         export RADAPTER_SYSROOT=/sysroot; \
+        scripts/host-embed-tool.sh /host -DCMAKE_C_COMPILER=clang-21 -DCMAKE_CXX_COMPILER=clang++-21; \
+        CROSS="-DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain/gnu_aarch64.cmake -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib -DRADAPTER_EMBED_TOOL=/host/bin/radapter-embed"; \
         OUTLINE_ATOMICS="-mno-outline-atomics"; \
     else \
         CROSS=""; \
@@ -70,6 +80,7 @@ RUN --mount=type=cache,target=/cpm \
         -DCMAKE_C_FLAGS="${OUTLINE_ATOMICS}" \
         -DCMAKE_CXX_FLAGS="${OUTLINE_ATOMICS}" \
         -DRADAPTER_SDK_ONLY=ON \
+        -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_PQ=ON \
         -DRADAPTER_JIT=ON \
         $CROSS; \

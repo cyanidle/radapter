@@ -24,6 +24,11 @@ endif()
 if (NOT DEFINED CMAKE_CXX_COMPILER_TARGET)
     set(CMAKE_CXX_COMPILER_TARGET aarch64-linux-gnu)
 endif()
+# CMake assembles .S files with the C compiler; clang needs the target too
+set(CMAKE_ASM_COMPILER ${CMAKE_C_COMPILER})
+if (NOT DEFINED CMAKE_ASM_COMPILER_TARGET)
+    set(CMAKE_ASM_COMPILER_TARGET aarch64-linux-gnu)
+endif()
 
 if (CMAKE_C_COMPILER MATCHES "clang")
     set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
