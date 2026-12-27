@@ -1,6 +1,7 @@
 #pragma once
 #include "radapter/common.hpp"
 #include "radapter/value.hpp"
+#include <memory>
 
 namespace radapter {
 
@@ -9,6 +10,34 @@ namespace radapter {
 Value RADAPTER_API BuildCliArgs(lua_State* L, vector<string> const& tokens);
 
 string RADAPTER_API RandomUuid();
+
+/// Parsed absolute URL (scheme, host, port, target, string form).
+class RADAPTER_API Url {
+public:
+    Url();
+    explicit Url(string_view url);
+
+    Url(Url const& other);
+    Url(Url&& other) noexcept;
+    Url& operator=(Url const& other);
+    Url& operator=(Url&& other) noexcept;
+    ~Url();
+
+    bool Valid() const;
+    string Scheme() const;
+    bool Secure() const;
+    string Host() const;
+    string HostHeader() const;
+    uint16_t Port() const;
+    string Target() const;
+    string String() const;
+
+    static Url Resolve(Url const& base, string_view ref);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 
 /// Directories searched for a short plugin name (`load_plugin("name")`), in order:
 /// `RADAPTER_PLUGIN_DIR`, `;`-separated `RADAPTER_PLUGIN_DIRS`, the executable's

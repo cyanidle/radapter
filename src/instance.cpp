@@ -11,7 +11,7 @@
 #include "glua/glua.hpp"
 #include "instance_impl.hpp"
 #include "pretty.hpp"
-#include "url.hpp"
+#include "radapter/utils.hpp"
 
 namespace radapter {
 

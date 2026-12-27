@@ -1,5 +1,5 @@
 #include "radapter/radapter.hpp"
-#include "radapter/qt_bridge.hpp"
+#include "qt_bridge.hpp"
 #include "builtin.hpp"
 #include "worker_impl.hpp"
 #include "glua/glua.hpp"

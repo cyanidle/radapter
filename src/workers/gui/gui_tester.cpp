@@ -12,14 +12,13 @@
 #include <QFile>
 #include <QPointer>
 #include <QTimer>
-#include "radapter/qt_bridge.hpp"
 #include <optional>
 
 #include "radapter/async_helpers.hpp"
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
 #include "instance_impl.hpp"
-#include "radapter/qt_bridge.hpp"
+#include "qt_bridge.hpp"
 
 namespace radapter {
 namespace qml_test {

@@ -5,7 +5,7 @@
 #include "instance_impl.hpp"
 #include "radapter/async_helpers.hpp"
 #include "tags.hpp"
-#include "radapter/qt_bridge.hpp"
+#include "qt_bridge.hpp"
 #include <QQmlEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
