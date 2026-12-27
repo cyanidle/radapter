@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 # Fully static radapter (musl + Alpine static libstdc++ + solo) and the
-# radapter_gui Qt plugin, packaged as the `radapter` DEB for linux/amd64 and
-# linux/arm64. arm64 is a cross build on the build platform; the Qt and Alpine
-# sysroots come from unpacked arm64 packages (no emulation).
+# radapter_gui Qt plugin for linux/amd64 and linux/arm64. arm64 is a cross
+# build on the build platform; the Qt and Alpine sysroots come from unpacked
+# arm64 packages (no emulation).
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #       -f scripts/Dockerfile.static --output=out .
@@ -60,10 +60,7 @@ ENV LANG=C.UTF-8
 ENV CPM_SOURCE_CACHE=/cpm
 
 COPY . /src
-COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
-RUN chmod +x /usr/local/bin/make-deb.sh
 
-ARG RADAPTER_VERSION=3.0
 ARG BUILD_JOBS=4
 
 # Cross builds need a host-built radapter-embed and the target Qt headers; the
@@ -81,17 +78,7 @@ RUN --mount=type=cache,target=/cpm \
         EXTRA_CMAKE_ARGS="-DRADAPTER_ALPINE_SYSROOT=/alpine" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-x86_64; \
-    fi; \
-    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=linux-aarch64; else ARCH=amd64; NAME=linux-x86_64; fi; \
-    PKG=/pkg/radapter; \
-    mkdir -p "$PKG/usr/bin" "$PKG/usr/lib/radapter/plugins"; \
-    cp "/out/radapter-$NAME" "$PKG/usr/bin/radapter"; \
-    cp "/out/libradapter_gui-$NAME.so" "$PKG/usr/lib/radapter/plugins/libradapter_gui.so"; \
-    make-deb.sh /out "$PKG" radapter "$RADAPTER_VERSION" "$ARCH" \
-        "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtcore, qml6-module-qt-labs-settings, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtcharts" \
-        "Fully static radapter runtime with the Qt GUI plugin" \
-        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless" \
-        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless"
+    fi
 
 FROM scratch AS pkg
 COPY --from=builder /out/ /

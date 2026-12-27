@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# radapter-libpq: the libpq SQL backend as a runtime plugin, built on Ubuntu
-# 20.04 (glibc 2.31) with libstdc++, packaged as a DEB. arm64 is a cross build
+# radapter_pq: the libpq SQL backend as a runtime plugin, built on Ubuntu
+# 20.04 (glibc 2.31) with libstdc++. arm64 is a cross build
 # against an arm64 glibc 2.31 + libpq sysroot unpacked from ports debs.
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
@@ -47,12 +47,9 @@ deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-security main unive
         rm -rf /arm64debs; \
     fi
 
-COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
-RUN chmod +x /usr/local/bin/make-deb.sh
 COPY . /src
 WORKDIR /src
 
-ARG RADAPTER_VERSION=3.0
 ARG BUILD_JOBS=4
 
 RUN --mount=type=cache,target=/cpm \
@@ -75,14 +72,9 @@ RUN --mount=type=cache,target=/cpm \
         -DRADAPTER_JIT=ON \
         $CROSS; \
     cmake --build /build -j"$BUILD_JOBS" --target radapter_pq; \
-    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=linux-aarch64; else ARCH=amd64; NAME=linux-x86_64; fi; \
-    PKG=/pkg; \
-    mkdir -p "$PKG/usr/lib/radapter/plugins" /out; \
-    cp /build/bin/libradapter_pq.so "$PKG/usr/lib/radapter/plugins/"; \
-    cp /build/bin/libradapter_pq.so "/out/libradapter_pq-$NAME.so"; \
-    make-deb.sh /out "$PKG" radapter-libpq "$RADAPTER_VERSION" "$ARCH" \
-        "radapter (>= $RADAPTER_VERSION), libpq5" \
-        "libpq SQL backend plugin for radapter"
+    if [ "$TARGETARCH" = arm64 ]; then NAME=linux-aarch64; else NAME=linux-x86_64; fi; \
+    mkdir -p /out; \
+    cp /build/bin/libradapter_pq.so "/out/libradapter_pq-$NAME.so"
 
 FROM scratch AS pkg
 COPY --from=builder /out/ /

@@ -2,7 +2,7 @@
 #include "radapter/async_helpers.hpp"
 #include "radapter/json.hpp"
 #include "radapter/utils.hpp"
-#include "worker_impl.hpp"
+#include "workers/worker_impl.hpp"
 #include "instance_impl.hpp"
 #include "utils.hpp"
 #include <fmt/args.h>
@@ -16,7 +16,7 @@
 #else
 #ifdef RADAPTER_MUSL
 #include "dlfcn.h"
-#include "plugin_provider.hpp"
+#include "plugin/plugin_provider.hpp"
 #else
 #include <dlfcn.h>
 #endif
@@ -714,9 +714,9 @@ int builtin::api::LoadPlugin(lua_State *L)
             if (!TryReadPluginMeta(att.file, &meta, &metaErr)) {
                 Raise("Could not load {} => {}", att.shown, metaErr);
             }
-            if (meta.minor_version != uint32_t(self->PluginCompatabilityVersion())) {
-                Raise("Could not load {} => plugin '{}' (type '{}') is built for radapter ABI minor {}, runtime is {}",
-                    att.shown, string(meta.name), string(meta.type),
+            if (meta.minor_version != self->PluginCompatabilityVersion()) {
+                Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
+                    att.shown, meta.name, meta.category,
                     meta.minor_version, self->PluginCompatabilityVersion());
             }
         }
@@ -743,13 +743,13 @@ int builtin::api::LoadPlugin(lua_State *L)
         Raise("Could not load {} => {} does not export radapter_plugin_meta", path, loaded);
     }
     radapter::PluginMeta meta;
-    std::memcpy(&meta, metaSym, sizeof(meta));
-    if (!PluginMetaValid(meta)) {
-        Raise("Could not load {} => {} carries invalid plugin metadata", path, loaded);
+    std::string metaErr;
+    if (!ParsePluginMetaBlob(reinterpret_cast<char const*>(metaSym), &meta, &metaErr)) {
+        Raise("Could not load {} => {} carries invalid plugin metadata: {}", path, loaded, metaErr);
     }
-    if (meta.minor_version != uint32_t(self->PluginCompatabilityVersion())) {
-        Raise("Could not load {} => plugin '{}' (type '{}') is built for radapter ABI minor {}, runtime is {}",
-            path, string(meta.name), string(meta.type),
+    if (meta.minor_version != self->PluginCompatabilityVersion()) {
+        Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
+            path, meta.name, meta.category,
             meta.minor_version, self->PluginCompatabilityVersion());
     }
     using Entry = int(*)(Instance*, Value const*, size_t);
@@ -776,22 +776,22 @@ int builtin::api::LoadPlugin(lua_State *L)
 static void pushPluginMeta(lua_State* L, radapter::PluginMeta const& meta)
 {
     lua_newtable(L);
-    lua_pushlstring(L, meta.name, std::strlen(meta.name));
+    lua_pushlstring(L, meta.name.data(), meta.name.size());
     lua_setfield(L, -2, "name");
-    lua_pushlstring(L, meta.type, std::strlen(meta.type));
-    lua_setfield(L, -2, "type");
+    lua_pushlstring(L, meta.category.data(), meta.category.size());
+    lua_setfield(L, -2, "category");
     lua_pushinteger(L, lua_Integer(meta.minor_version));
     lua_setfield(L, -2, "minor_version");
 }
 
 int builtin::api::FindPlugin(lua_State* L)
 {
-    auto type = help::toSV(L, 1);
+    auto category = help::toSV(L, 1);
     string_view name;
     if (lua_gettop(L) >= 2 && !lua_isnil(L, 2)) {
         name = help::toSV(L, 2);
     }
-    auto path = radapter::FindPlugin(type, name);
+    auto path = radapter::FindPlugin(category, name, Instance::FromLua(L));
     if (path.empty()) {
         lua_pushnil(L);
     } else {

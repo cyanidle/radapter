@@ -431,7 +431,7 @@ public:
 
 using namespace ros2;
 
-RADAPTER_PLUGIN(Ros2, "radapter_ros", "ros") {
+RADAPTER_PLUGIN(Ros2, "radapter_ros") {
     radapter->Info("ros2", "Initializing ROS");
     radapter->RegisterWorker<NodeWorker>("ROS2", {
         {"Request", AsExtraMethod<&NodeWorker::Request>}

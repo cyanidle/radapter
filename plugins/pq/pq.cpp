@@ -3,7 +3,7 @@
 #include "pg_async.hpp"
 #include <memory>
 
-RADAPTER_PLUGIN(radapter_pq, "radapter_pq", "sql") {
+RADAPTER_PLUGIN(radapter_pq, "radapter_pq") {
     auto factory = [](radapter::Loop* loop, radapter::sql::SqlConfig const& config)
         -> std::unique_ptr<radapter::sql::SqlBackend>
     {

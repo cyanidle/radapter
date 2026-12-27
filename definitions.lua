@@ -9,16 +9,17 @@
 function load_plugin(path, ...) end
 
 ---Find the first compatible plugin (matching ABI minor version) in the plugin
----search directories by type, optionally restricted to a plugin name. Returns
----the plugin file path or nil.
----@param type string
+---search directories by category, optionally restricted to a plugin name.
+---Returns the plugin file path or nil.
+---@param category string
 ---@param name string?
 ---@return string|nil
-function find_plugin(type, name) end
+function find_plugin(category, name) end
 
----Read a plugin's metadata without loading it.
+---Read a plugin's metadata without loading it. `category` is "radapter" for
+---the stock worker plugins.
 ---@param path string
----@return {name: string, type: string, minor_version: integer}
+---@return {name: string, category: string, minor_version: integer}
 function plugin_meta(path) end
 
 ---Config schema of registered workers (as printed by `--schema`). No args -> a

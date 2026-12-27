@@ -1,86 +1,39 @@
 #pragma once
 
 #include "export.hpp"
-#include <cstdint>
-#include <cstring>
 #include <string>
 #include <string_view>
-#include <type_traits>
 
 namespace radapter {
 
-// Fixed-size, pointer-free description of a native plugin. It is read straight
-// out of the plugin file (the magic is scanned in the file bytes, the checksum
-// guards against false hits), so a plugin can be identified and its ABI checked
-// without loading it.
-inline constexpr char PluginMetaMagic[16] = "RADAPTERPLUGIN";
-inline constexpr uint32_t PluginMetaFormat = 1;
-inline constexpr size_t PluginMetaNameMax = 48;
-inline constexpr size_t PluginMetaTypeMax = 32;
+class Instance;
+
+// Plugin metadata is a JSON object embedded in the plugin file after this
+// marker (the RADAPTER_PLUGIN macro puts it into the `.radapter_plugin`
+// section). It is read from the file bytes, so a plugin can be identified and
+// its ABI checked without loading it. JSON keeps the format easy to version and
+// extend: unknown fields are ignored, `format` versions the schema.
+#define RADAPTER_PLUGIN_MARKER "RADAPTER_PLUGIN_META:"
+#define RADAPTER_PLUGIN_META_FORMAT 1
+#define RADAPTER_STRINGIFY_IMPL(x) #x
+#define RADAPTER_STRINGIFY(x) RADAPTER_STRINGIFY_IMPL(x)
+#define RADAPTER_PLUGIN_META_FORMAT_STR RADAPTER_STRINGIFY(RADAPTER_PLUGIN_META_FORMAT)
+
+inline constexpr char const* PluginMetaMarker = RADAPTER_PLUGIN_MARKER;
+inline constexpr int PluginMetaFormat = RADAPTER_PLUGIN_META_FORMAT;
 
 struct PluginMeta {
-    char magic[16];
-    uint32_t format;
-    uint32_t minor_version;
-    uint64_t checksum;
-    char name[PluginMetaNameMax];
-    char type[PluginMetaTypeMax];
+    std::string name;
+    /// Plugin role; the stock worker plugins are `radapter`.
+    std::string category;
+    /// SDK minor version the plugin was built for — the ABI contract.
+    int minor_version = 0;
 };
-static_assert(std::is_trivially_copyable_v<PluginMeta>);
 
-namespace detail {
-inline constexpr uint64_t PluginMetaFnvOffset = 14695981039346656037ull;
-inline constexpr uint64_t PluginMetaFnvPrime = 1099511628211ull;
-
-constexpr uint64_t PluginMetaMixBytes(uint64_t h, char const* p, size_t n) {
-    for (size_t i = 0; i < n; ++i) {
-        h = (h ^ static_cast<uint8_t>(p[i])) * PluginMetaFnvPrime;
-    }
-    return h;
-}
-
-constexpr uint64_t PluginMetaMixU32(uint64_t h, uint32_t v) {
-    for (int i = 0; i < 4; ++i) {
-        h = (h ^ static_cast<uint8_t>(v >> (i * 8))) * PluginMetaFnvPrime;
-    }
-    return h;
-}
-}
-
-constexpr uint64_t PluginMetaChecksum(PluginMeta const& m) {
-    uint64_t h = detail::PluginMetaFnvOffset;
-    h = detail::PluginMetaMixBytes(h, m.magic, sizeof(m.magic));
-    h = detail::PluginMetaMixU32(h, m.format);
-    h = detail::PluginMetaMixU32(h, m.minor_version);
-    h = detail::PluginMetaMixBytes(h, m.name, sizeof(m.name));
-    h = detail::PluginMetaMixBytes(h, m.type, sizeof(m.type));
-    return h;
-}
-
-constexpr void PluginMetaCopyString(char* dst, size_t cap, std::string_view src) {
-    if (src.size() >= cap) {
-        throw "plugin metadata string is too long";
-    }
-    for (size_t i = 0; i < src.size(); ++i) {
-        dst[i] = src[i];
-    }
-}
-
-constexpr PluginMeta MakePluginMeta(std::string_view name, std::string_view type, uint32_t minorVersion) {
-    PluginMeta m{};
-    for (size_t i = 0; i < sizeof(m.magic); ++i) {
-        m.magic[i] = PluginMetaMagic[i];
-    }
-    m.format = PluginMetaFormat;
-    m.minor_version = minorVersion;
-    PluginMetaCopyString(m.name, sizeof(m.name), name);
-    PluginMetaCopyString(m.type, sizeof(m.type), type);
-    m.checksum = PluginMetaChecksum(m);
-    return m;
-}
-
-/// True when the struct is a well-formed metadata block for this SDK format.
-bool RADAPTER_API PluginMetaValid(PluginMeta const& m);
+/// Parse the embedded metadata blob (marker followed by a NUL-terminated JSON
+/// object, as defined by the plugin macro).
+bool RADAPTER_API ParsePluginMetaBlob(std::string_view blob, PluginMeta* out,
+    std::string* error = nullptr);
 
 /// Read the metadata of a plugin file without loading it. Returns false and
 /// sets *error when the file cannot be read or carries no valid metadata.
@@ -89,9 +42,11 @@ bool RADAPTER_API TryReadPluginMeta(std::string const& path, PluginMeta* out, st
 /// Same, raising on failure.
 PluginMeta RADAPTER_API ReadPluginMeta(std::string const& path);
 
-/// Find the first plugin in the plugin search directories whose type matches
-/// and whose name matches too when non-empty, skipping plugins built for a
-/// different SDK minor version. Returns an empty string when none is found.
-std::string RADAPTER_API FindPlugin(std::string_view type, std::string_view name = {});
+/// Find the first plugin in the plugin search directories whose category
+/// matches and whose name matches too when non-empty, skipping plugins built
+/// for a different SDK minor version. Returns an empty string when none is
+/// found. `log`, when set, receives debug-level trace under category `plugins`.
+std::string RADAPTER_API FindPlugin(std::string_view category, std::string_view name = {},
+    Instance* log = nullptr);
 
 }

@@ -1,6 +1,6 @@
 #include "radapter/qmlcore.hpp"
 #include "radapter/logs.hpp"
-#include "embedded.hpp"
+#include "embed/embedded.hpp"
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <algorithm>

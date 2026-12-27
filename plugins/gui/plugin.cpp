@@ -267,7 +267,7 @@ extern "C" RADAPTER_PLUGIN_EXPORT radapter::GuiDriver const* radapter_gui_driver
     return &radapter::gui::driver;
 }
 
-RADAPTER_PLUGIN(radapter_gui, "radapter_gui", "gui") {
+RADAPTER_PLUGIN(radapter_gui, "radapter_gui") {
     ::radapter::gui::RegisterQmlWorker(radapter);
     ::radapter::gui::RegisterQmlTester(radapter);
     radapter->RegisterGlobal("RADAPTER_GUI", ::radapter::Value::From(radapter->LuaState(), true));

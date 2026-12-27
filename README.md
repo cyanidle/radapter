@@ -134,33 +134,26 @@ by every build, but a headless one rejects them with an error saying so.
 
 ## Packaging (DEB)
 
-The shipped distribution is a set of DEBs assembled in Docker, per architecture
-(`amd64`, `arm64`):
+The shipped distribution is assembled in Docker, per architecture (`amd64`, `arm64`).
+`scripts/packages.sh` leaves flat artifacts in `out/`:
 
-| Package | Contents | Build environment |
+| Artifact | Contents | Build environment |
 |---|---|---|
-| `radapter` | fully static `radapter` (musl + Alpine static libstdc++ + solo) and the Qt GUI plugin `/usr/lib/radapter/plugins/libradapter_gui.so` | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
-| `radapter-libpq` | `/usr/lib/radapter/plugins/libradapter_pq.so`, the libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
-| `radapter-ros` | standalone `radapter-ros` executable bundled with ROS 2 (libstdc++, `/usr/lib/radapter/libradapter-sdk.so`, `/usr/lib/radapter/plugins/libradapter_ros.so`) | `scripts/Dockerfile.ros` (ros:jazzy) |
+| `radapter-linux-{x86_64,aarch64}` | fully static `radapter` (musl + Alpine static libstdc++ + solo) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
+| `libradapter_gui-linux-*.so` | Qt GUI runtime plugin | `scripts/Dockerfile.static` |
+| `libradapter_pq-linux-*.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
+| `libradapter_ros-linux-*.so` | ROS 2 runtime plugin | `scripts/Dockerfile.ros` (ros:jazzy) |
+| `radapter_<version>_{amd64,arm64}.deb` | the executable plus all three plugins under `/usr/lib/radapter/plugins/` | assembled from the above |
 
-`radapter` is fully static; Qt (glibc) and the libpq plugin are loaded at runtime
-through solo. Plugins are ordinary libstdc++ builds linked `-nostdlib`, so their
-SDK/C++/libc symbols resolve from the executable; ROS 2 ships as its own binary.
+`radapter` is fully static; Qt (glibc), libpq and ROS 2 are loaded at runtime through
+solo. The pq and ROS plugins are normal libstdc++ DSOs linked against the SDK headers:
+their SDK symbols come from the static executable (a `libradapter-sdk.so` stub supplies
+the DT_NEEDED name), while libstdc++/libgcc/libc are loaded from the host like for any
+glibc library.
 
 ```bash
-scripts/packages.sh                     # all three packages, amd64 + arm64 -> out/packages/
+scripts/packages.sh                     # all artifacts, amd64 + arm64 -> out/
 PLATFORMS=amd64 scripts/packages.sh     # one architecture
-```
-
-A single recipe can also be run directly:
-
-```bash
-docker buildx build --platform linux/amd64 -f scripts/Dockerfile.static \
-    --output type=local,dest=out/static .
-docker buildx build --platform linux/amd64 -f scripts/Dockerfile.libpq \
-    --output type=local,dest=out/libpq .
-docker buildx build --platform linux/amd64 -f scripts/Dockerfile.ros \
-    --output type=local,dest=out/ros .
 ```
 
 `scripts/make-deb.sh <out-dir> <root-dir> <name> <version> <arch> <depends> <description>`
@@ -328,12 +321,15 @@ cmake --build build -j $(nproc)
 created by `scripts/alpine-sysroot.sh`), `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, and
 rejects the libpq and ROS 2 plugins. Runtime plugins always go through the
 [solo](https://github.com/cyanidle/solo) ELF loader (`dlopen`/`dlsym` on the static
-executable): compile every plugin as a normal libstdc++ DSO linked `-nostdlib`;
-the executable registers its own symbols with solo (`src/plugin_provider.cpp`),
-and plugin DSOs list `libradapter-sdk.so` in DT_NEEDED (a stub satisfies the
-link and solo routes it to the exe). The symbols are read from the executable's
-static symbol table, so do not strip the binary. Qt is glibc/libstdc++ and is
-built as a solo runtime plugin (GUI build). A local musl tarball can be passed
+executable): the executable registers its own symbols (including its TLS symbols)
+with solo (`src/plugin/plugin_provider.cpp`), and plugin DSOs list
+`libradapter-sdk.so` in DT_NEEDED (a stub satisfies the link and solo routes it to
+the exe). Plugins built inside the musl build link `-nostdlib`; plugin-only builds
+link normally with `libstdc++.so.6` listed before the SDK stub, so the plugin's own
+C++ symbols bind to the same host libstdc++ as its glibc library dependencies, while
+solo bridges libc/pthread/TLS through its glibc shim. The symbols are read from the
+executable's static symbol table, so do not strip the binary. Qt is glibc/libstdc++
+and is built as a solo runtime plugin (GUI build). A local musl tarball can be passed
 as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`.
 `-DRADAPTER_MIMALLOC=ON` swaps the allocator for mimalloc.
 

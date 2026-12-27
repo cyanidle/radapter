@@ -1,6 +1,6 @@
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
-#include "workers/binary_worker.hpp"
+#include "../binary_worker.hpp"
 #include "serial_port.hpp"
 #include <memory>
 

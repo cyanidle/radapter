@@ -188,16 +188,26 @@ private:
 #  define RADAPTER_PLUGIN_META_SECTION __attribute__((section(".radapter_plugin"), used))
 #endif
 
-#define RADAPTER_PLUGIN(plugin, name, type) \
-    alignas(16) extern "C" RADAPTER_PLUGIN_EXPORT RADAPTER_PLUGIN_META_SECTION \
-    radapter::PluginMeta const radapter_plugin_meta = \
-        radapter::MakePluginMeta(name, type, radapter::VerMinor); \
+#define RADAPTER_PLUGIN_META_JSON(name, category) \
+    "{\"format\":" RADAPTER_PLUGIN_META_FORMAT_STR \
+    ",\"name\":\"" name "\"" \
+    ",\"category\":\"" category "\"" \
+    ",\"minor_version\":" RADAPTER_VER_MINOR_STR "}"
+
+#define RADAPTER_PLUGIN_CATEGORY(plugin, name, category) \
+    extern "C" RADAPTER_PLUGIN_EXPORT RADAPTER_PLUGIN_META_SECTION \
+    char const radapter_plugin_meta[] = \
+        RADAPTER_PLUGIN_MARKER RADAPTER_PLUGIN_META_JSON(name, category); \
     static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
     extern "C" RADAPTER_PLUGIN_EXPORT int radapter_plugin_entry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
     { \
         return radapter::RunPluginEntry(inst, &plugin##_radapterPluginInit, args, argc, radapter::VerMinor); \
     } \
     static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
+
+// The stock radapter plugins (they register workers/backends) use the default
+// `radapter` category; other plugin kinds name their category explicitly.
+#define RADAPTER_PLUGIN(plugin, name) RADAPTER_PLUGIN_CATEGORY(plugin, name, "radapter")
 
 // A plugin linked into the SDK and initialized during Instance construction.
 #define RADAPTER_BUILTIN_PLUGIN(name) \

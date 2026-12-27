@@ -6,14 +6,14 @@ if mode == "load" then
     assert(test_plugin_args[2].greeting == "hello")
     local meta = plugin_meta(resolved)
     assert(meta.name == "radapter_test_plugin", "name: " .. tostring(meta.name))
-    assert(meta.type == "test", "type: " .. tostring(meta.type))
+    assert(meta.category == "radapter", "category: " .. tostring(meta.category))
     assert(type(meta.minor_version) == "number", "minor_version")
-    local found = find_plugin("test", "radapter_test_plugin")
-    assert(found, "find_plugin by type and name")
+    local found = find_plugin("radapter", "radapter_test_plugin")
+    assert(found, "find_plugin by category and name")
     local foundMeta = plugin_meta(found)
-    assert(foundMeta.name == "radapter_test_plugin" and foundMeta.type == "test")
-    assert(find_plugin("test", "no-such-plugin") == nil, "find_plugin by unknown name")
-    assert(find_plugin("no-such-type") == nil, "find_plugin by unknown type")
+    assert(foundMeta.name == "radapter_test_plugin" and foundMeta.category == "radapter")
+    assert(find_plugin("radapter", "no-such-plugin") == nil, "find_plugin by unknown name")
+    assert(find_plugin("no-such-category") == nil, "find_plugin by unknown category")
     for _, alias in ipairs { name, resolved } do
         local ok, err = pcall(load_plugin, alias)
         assert(not ok and err:find("already loaded", 1, true), tostring(err))
@@ -38,7 +38,7 @@ else
         end
     elseif mode == "invalid" then
         -- found a real library that is not a radapter plugin
-        assert(err:find("no valid radapter plugin metadata", 1, true), err)
+        assert(err:find("no radapter plugin metadata", 1, true), err)
     elseif mode == "explicit_missing" then
         assert(not err:find("/usr/lib/radapter/plugins/", 1, true), err)
         assert(not err:find(exe_dir .. "/plugins/", 1, true), err)

@@ -1,7 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
-#include "workers/wire.hpp"
+#include "../wire.hpp"
 #include "../../uv.hpp"
 #include <map>
 #include <cstdlib>

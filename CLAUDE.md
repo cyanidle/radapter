@@ -72,20 +72,29 @@ reuse the host-built tools (`radapter-embed`) from a separate host build dir
 
 ### DEB packaging
 
-Distribution packages are assembled in Docker by `scripts/packages.sh` (per arch:
-`PLATFORMS="amd64 arm64"`, outputs to `out/packages/`):
+Distribution artifacts are assembled in Docker by `scripts/packages.sh` (per arch:
+`PLATFORMS="amd64 arm64"`). Everything lands flat in `out/` (only the Alpine sysroot
+lives beside it): `radapter-linux-{x86_64,aarch64}` and the three plugins
+`libradapter_{gui,pq,ros}-linux-*.so`, plus one `radapter` DEB per architecture
+bundling the executable and all plugins under `/usr/lib/radapter/plugins/`.
+`scripts/make-deb.sh` turns a staged root into a DEB.
 
-- `scripts/Dockerfile.static` — `radapter` DEB: the fully static musl/Alpine
-  libstdc++/solo executable plus `/usr/lib/radapter/plugins/libradapter_gui.so`, built
-  on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
-  (`scripts/alpine-sysroot.sh`). `scripts/make-deb.sh` turns a staged root into a DEB.
-- `scripts/Dockerfile.libpq` — `radapter-libpq` DEB: `plugins/pq` built on ubuntu:20.04
-  (glibc 2.31) with clang-21 and libstdc++, linked `-nostdlib` so its SDK/C++/libc
-  symbols resolve from the static exe through solo.
-- `scripts/Dockerfile.ros` — `radapter-ros` DEB: a standalone glibc/libstdc++
-  `radapter-ros` executable built on ros:jazzy with `RADAPTER_ROS2=ON`; own binary,
-  not a solo plugin. The SDK shared lib and plugin live under `/usr/lib/radapter/`.
-  All arm64 builds are true cross-compiles on the build platform (no emulation).
+- `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable
+  and the `radapter_gui` Qt plugin, built on ubuntu:24.04 with clang-21; the Alpine
+  sysroot comes from `alpine:3.22` apk (`scripts/alpine-sysroot.sh`).
+- `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31) with
+  clang-21 and libstdc++.
+- `scripts/Dockerfile.ros` — `plugins/ros` built on ros:jazzy (RADAPTER_PLUGIN_ONLY=ros,
+  no standalone executable or SDK copy).
+  The pq and ros plugins are normal libstdc++ DSOs linked against the SDK headers:
+  their SDK symbols resolve from the static exe through solo (the `libradapter-sdk.so`
+  stub only supplies the DT_NEEDED name), while libstdc++/libgcc/libc load from the
+  host like for any glibc DSO. `libstdc++.so.6` is listed before `libradapter-sdk.so`
+  in DT_NEEDED so the plugin's own C++ symbols bind to the same libstdc++ as its glibc
+  library deps. The pinned solo fork commit prefers the glibc bridge over
+  static-provider symbols for glibc-ABI images and serves TLS symbols registered by
+  the executable. All arm64 builds are true cross-compiles on the build platform
+  (no emulation).
 
 ### Key CMake options
 
@@ -98,7 +107,7 @@ Distribution packages are assembled in Docker by `scripts/packages.sh` (per arch
   them; `OFF` forces headless. Every configure prints the resolved build kind, the
   setting, and the found/missing Qt GUI components. Package builds always pass
   `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the DEB variant.
-- `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (src/tools/embed.cpp) for
+- `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (src/embed/embed_tool.cpp) for
   cross-compiles; the normal build builds and runs the tool itself.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (in the
   `RADAPTER_MUSL` build solo loads them anyway).
@@ -119,10 +128,13 @@ Distribution packages are assembled in Docker by `scripts/packages.sh` (per arch
   pkg-config/find_package and fall back to the CPM fetch; must be `OFF` for `RADAPTER_MUSL`
   and for cross-compiles (`scripts/static-packages.sh` passes it explicitly).
   Runtime plugins in the `RADAPTER_MUSL` build go through the solo ELF loader
-  (`dlopen`/`dlsym` on the static executable): the exe registers its own dynamic symbols
-  with solo (`src/plugin_provider.cpp`); a plugin is a plain libstdc++ DSO linked
-  `-nostdlib` that lists `libradapter-sdk.so` in DT_NEEDED (a stub target with that name
-  satisfies the link and solo routes it to the exe).
+  (`dlopen`/`dlsym` on the static executable): the exe registers its own dynamic and
+  TLS symbols with solo (`src/plugin/plugin_provider.cpp`). A plugin lists
+  `libradapter-sdk.so` in DT_NEEDED (a stub target with that name satisfies the link
+  and solo routes it to the exe). Plugins built inside the musl build (gui/test/bench)
+  are linked `-nostdlib`; plugin-only builds (pq/ros) link normally, with
+  `libstdc++.so.6` listed before the SDK stub so plugin code uses the same libstdc++
+  as its glibc dependencies.
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
 - `RADAPTER_PQ` (default `ON`, forced `OFF` for `RADAPTER_STATIC`/`RADAPTER_MUSL`/`RADAPTER_SDK_ONLY`) —
   build the libpq SQL plugin (`plugins/pq/`).
@@ -391,8 +403,8 @@ from any `lua_State` via a registry lightuserdata key. Shutdown is cooperative: 
 
 Only **fundamental** Lua scripts are embedded: they live in `src/scripts/*.lua`, are
 compiled to bytecode by the `radapter-luac` host tool, and packed by the `radapter-embed`
-tool (`src/tools/embed.cpp`, zstd) into one bundle linked in as `.S` `.incbin` (Unix) or an
-RCDATA resource (Windows) — `src/embedded.cpp` reads it via `embedded::Find(name)`.
+tool (`src/embed/embed_tool.cpp`, zstd) into one bundle linked in as `.S` `.incbin` (Unix) or an
+RCDATA resource (Windows) — `src/embed/embedded.cpp` reads it via `embedded::Find(name)`.
 Under JIT/cross builds the scripts ship as source; a cross build needs a host-built
 `radapter-embed` via `-DRADAPTER_EMBED_TOOL=<path>`.
 `builtins.lua` defines the pipeline primitives; `async.lua` provides the promise
@@ -442,7 +454,7 @@ core — `Signal<T>` lives in `include/radapter/signal.hpp`, a weak `WorkerHandl
 - outbound: `SendMsg` / `SendMsgField(key, v)` (data channel) and `SendEvent` /
   `SendEventField(key, v)` (event channel). The `*Field` variants wrap the value in a
   single-key map. In Lua, the data channel feeds the worker's normal listeners; the event
-  channel feeds `worker.events` (see `radWorkerEvents` / `worker_index` in `src/worker.cpp`).
+  channel feeds `worker.events` (see `radWorkerEvents` / `worker_index` in `src/workers/worker.cpp`).
 - lifecycle: `Destroy()` emits `sigShutdownDone`, which schedules the worker's deletion on
   the loop (`Instance::_scheduleWorkerDelete`); `shutdown()` returns a future that settles
   once the worker is deleted. `sigSendMsg`/`sigSendEvent` are `Signal<void(Value const&)>`
@@ -496,7 +508,7 @@ receives the whole argument list; returning `Value` returns it as-is). Also avai
 worker) and `RegisterGlobal`.
 
 **Builtin plugins** are compiled into `radapter-sdk` and initialized during `Instance`
-construction: a source under `src/plugins/<sql|can>/<name>/` defined with
+construction: a source under `src/plugin/<sql|can>/<name>/` defined with
 `RADAPTER_BUILTIN_PLUGIN(name)` (`worker.hpp`) registers its backends there (SQL:
 `RegisterSqlBackend`, CAN: `RegisterCanBackend` — `include/radapter/sql.hpp`,
 `include/radapter/can.hpp`). CMake generates `_info/builtin_plugins.cpp` from the

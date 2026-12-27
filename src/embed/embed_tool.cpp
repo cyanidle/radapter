@@ -4,7 +4,7 @@
 //
 //   radapter-embed <asm|rc> <out-stub> <out-blob> <name=path>...
 
-#include "../embedded_format.hpp"
+#include "embedded_format.hpp"
 #include <zstd.h>
 #include <cstdint>
 #include <cstdlib>

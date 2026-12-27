@@ -6,7 +6,7 @@
 #include <ctime>
 #include <curl/curl.h>
 #include <thread>
-#include "embedded.hpp"
+#include "embed/embedded.hpp"
 #include "fmt/compile.h"
 #include "glua/glua.hpp"
 #include "instance_impl.hpp"

@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
-# radapter-ros: a standalone radapter executable with the ROS 2 plugin, built
-# on ros:jazzy (Ubuntu 24.04, libstdc++). ROS needs the glibc libstdc++ stack,
-# so it ships as its own binary rather than a plugin of the static musl build.
+# radapter_ros: the ROS 2 plugin as a solo runtime plugin of the static radapter
+# executable, built on ros:jazzy (Ubuntu 24.04, glibc/libstdc++) and linked
+# -nostdlib against the SDK headers; its SDK/C++/libc symbols resolve from the
+# executable through solo, its ROS dependencies from the ROS 2 install.
 # arm64 is a cross build on the build platform; the arm64 ros:jazzy rootfs is
 # the sysroot (no emulation).
 #
@@ -20,18 +21,15 @@ ENV CPM_SOURCE_CACHE=/cpm
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build make patch git pkg-config \
         g++-aarch64-linux-gnu gcc-aarch64-linux-gnu \
-        libssl-dev ca-certificates curl xz-utils dpkg-dev file \
+        ca-certificates xz-utils file \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ros-target /usr /sysroot/usr
 COPY --from=ros-target /opt/ros/jazzy /sysroot/opt/ros/jazzy
 
-COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
-RUN chmod +x /usr/local/bin/make-deb.sh
 COPY . /src
 WORKDIR /src
 
-ARG RADAPTER_VERSION=3.0
 ARG BUILD_JOBS=4
 
 RUN --mount=type=cache,target=/cpm \
@@ -43,44 +41,21 @@ RUN --mount=type=cache,target=/cpm \
                 -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
                 -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++"; \
             RPATH_LINK="-Wl,-rpath-link,/sysroot/opt/ros/jazzy/lib"; \
-            HOST_BUILD=/host-build; \
         else \
             CROSS="-DCMAKE_PREFIX_PATH=/opt/ros/jazzy"; \
-            HOST_BUILD=""; \
-        fi; \
-        if [ -n "$HOST_BUILD" ]; then \
-            cmake -G Ninja -B "$HOST_BUILD" -S /src \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DRADAPTER_GUI=OFF -DRADAPTER_JIT=OFF \
-                -DRADAPTER_SQL_PLUGINS=sqlite -DRADAPTER_CAN_PLUGINS= \
-                -DRADAPTER_PQ=OFF -DRADAPTER_ROS2=OFF; \
-            cmake --build "$HOST_BUILD" --target radapter-embed -j"$BUILD_JOBS"; \
-            CROSS="$CROSS -DRADAPTER_EMBED_TOOL=$HOST_BUILD/bin/radapter-embed"; \
         fi; \
         cmake -G Ninja -B /build -S /src \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,\\\$ORIGIN/../lib/radapter $RPATH_LINK" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath,\\\$ORIGIN/.. $RPATH_LINK" \
-            -DRADAPTER_GUI=OFF \
-            -DRADAPTER_ROS2=ON \
-            -DRADAPTER_PQ=OFF \
-            -DRADAPTER_JIT=OFF \
+            -DCMAKE_SHARED_LINKER_FLAGS="$RPATH_LINK" \
+            -DRADAPTER_PLUGIN_ONLY=ros \
+            -DRADAPTER_JIT=ON \
             $CROSS; \
-        cmake --build /build -j"$BUILD_JOBS" --target radapter radapter_ros'
+        cmake --build /build -j"$BUILD_JOBS" --target radapter_ros'
 
 RUN set -eux; \
-    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=linux-aarch64; else ARCH=amd64; NAME=linux-x86_64; fi; \
-    PKG=/pkg; \
-    mkdir -p "$PKG/usr/bin" "$PKG/usr/lib/radapter/plugins" /out; \
-    cp /build/bin/radapter "$PKG/usr/bin/radapter-ros"; \
-    cp /build/bin/libradapter-sdk.so "$PKG/usr/lib/radapter/"; \
-    cp /build/bin/libradapter_ros.so "$PKG/usr/lib/radapter/plugins/"; \
-    cp /build/bin/radapter "/out/radapter-ros-$NAME"; \
-    cp /build/bin/libradapter-sdk.so "/out/libradapter_sdk-$NAME.so"; \
-    cp /build/bin/libradapter_ros.so "/out/libradapter_ros-$NAME.so"; \
-    make-deb.sh /out "$PKG" radapter-ros "$RADAPTER_VERSION" "$ARCH" \
-        "libc6, libstdc++6, libssl3t64, ros-jazzy-rclcpp, ros-jazzy-rosidl-typesupport-introspection-cpp" \
-        "ROS 2 build of the radapter runtime"
+    if [ "$TARGETARCH" = arm64 ]; then NAME=linux-aarch64; else NAME=linux-x86_64; fi; \
+    mkdir -p /out; \
+    cp /build/bin/libradapter_ros.so "/out/libradapter_ros-$NAME.so"
 
 FROM scratch AS pkg
 COPY --from=builder /out/ /

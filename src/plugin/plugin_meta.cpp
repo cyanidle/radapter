@@ -1,0 +1,243 @@
+#include "radapter/plugin_meta.hpp"
+#include "radapter/logs.hpp"
+#include "radapter/radapter.hpp"
+#include "radapter/utils.hpp"
+#include "json_view/parse.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <limits>
+
+namespace {
+
+constexpr size_t MaxMetaJson = 4096;
+
+// Chunks overlap by the marker length so a marker or JSON spanning a read
+// boundary is still found.
+bool scanFile(std::string const& path, std::string* blob, std::string* error)
+{
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        if (error) {
+            *error = "cannot open " + path;
+        }
+        return false;
+    }
+    std::string_view const marker = radapter::PluginMetaMarker;
+    std::string buf;
+    buf.reserve(64 * 1024);
+    size_t searched = 0;
+    char chunk[64 * 1024];
+    bool found = false;
+    while (auto n = std::fread(chunk, 1, sizeof(chunk), f)) {
+        buf.append(chunk, n);
+        size_t pos = searched;
+        while (true) {
+            auto at = buf.find(marker, pos);
+            if (at == std::string::npos) {
+                searched = buf.size() >= marker.size() ? buf.size() - (marker.size() - 1) : 0;
+                break;
+            }
+            size_t start = at + marker.size();
+            auto nul = buf.find('\0', start);
+            if (nul != std::string::npos) {
+                blob->assign(buf, at, nul - at);
+                found = true;
+                break;
+            }
+            if (buf.size() - start > MaxMetaJson) {
+                pos = at + 1;
+                continue;
+            }
+            searched = at;
+            break;
+        }
+        if (found) {
+            break;
+        }
+        if (searched > 4096) {
+            buf.erase(0, searched);
+            searched = 0;
+        }
+    }
+    std::fclose(f);
+    if (!found) {
+        if (error) {
+            *error = "no radapter plugin metadata in " + path;
+        }
+    }
+    return found;
+}
+
+bool jsonInt(jv::JsonView const& v, int* out)
+{
+    if (v.GetType() == jv::t_signed) {
+        *out = int(v.GetUnsafe().d.integer);
+        return true;
+    }
+    if (v.GetType() == jv::t_unsigned) {
+        auto u = v.GetUnsafe().d.uinteger;
+        if (u > uint64_t(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        *out = int(u);
+        return true;
+    }
+    return false;
+}
+
+bool parseMeta(std::string_view text, radapter::PluginMeta* out, std::string* error)
+{
+    std::string copy(text);
+    jv::DefaultArena arena;
+    jv::JsonView json;
+    try {
+        jv::ParseSettings settings;
+        settings.maxDepth = 8;
+        json = jv::ParseJsonInPlace(copy.data(), copy.size(), arena, settings);
+    } catch (std::exception& e) {
+        if (error) {
+            *error = std::string("invalid plugin metadata JSON: ") + e.what();
+        }
+        return false;
+    }
+    if (json.GetType() != jv::t_object) {
+        if (error) {
+            *error = "plugin metadata is not a JSON object";
+        }
+        return false;
+    }
+    int format = 0;
+    if (!jsonInt(json["format"], &format) || format != radapter::PluginMetaFormat) {
+        if (error) {
+            *error = "unsupported plugin metadata format";
+        }
+        return false;
+    }
+    auto name = json["name"];
+    auto category = json["category"];
+    int minor = 0;
+    if (name.GetType() != jv::t_string || name.GetStringUnsafe().empty()) {
+        if (error) {
+            *error = "plugin metadata has no name";
+        }
+        return false;
+    }
+    if (category.GetType() != jv::t_string || category.GetStringUnsafe().empty()) {
+        if (error) {
+            *error = "plugin metadata has no category";
+        }
+        return false;
+    }
+    if (!jsonInt(json["minor_version"], &minor)) {
+        if (error) {
+            *error = "plugin metadata has no minor_version";
+        }
+        return false;
+    }
+    if (out) {
+        out->name = std::string(name.GetStringUnsafe());
+        out->category = std::string(category.GetStringUnsafe());
+        out->minor_version = minor;
+    }
+    return true;
+}
+
+}
+
+bool radapter::ParsePluginMetaBlob(std::string_view blob, PluginMeta* out, std::string* error)
+{
+    std::string_view marker(PluginMetaMarker);
+    if (blob.substr(0, marker.size()) != marker) {
+        if (error) {
+            *error = "plugin metadata blob has no marker";
+        }
+        return false;
+    }
+    auto json = blob.substr(marker.size());
+    if (auto nul = json.find('\0'); nul != std::string_view::npos) {
+        json = json.substr(0, nul);
+    }
+    return parseMeta(json, out, error);
+}
+
+bool radapter::TryReadPluginMeta(std::string const& path, PluginMeta* out, std::string* error)
+{
+    std::string blob;
+    if (!scanFile(path, &blob, error)) {
+        return false;
+    }
+    return ParsePluginMetaBlob(blob, out, error);
+}
+
+radapter::PluginMeta radapter::ReadPluginMeta(std::string const& path)
+{
+    PluginMeta m;
+    std::string err;
+    if (!TryReadPluginMeta(path, &m, &err)) {
+        Raise("{}", err);
+    }
+    return m;
+}
+
+std::string radapter::FindPlugin(std::string_view category, std::string_view name, Instance* log)
+{
+    namespace fs = std::filesystem;
+    if (log) {
+        log->Debug("plugins", "find_plugin(category='{}', name='{}')", category, name);
+    }
+    for (auto const& dir: PluginSearchDirs()) {
+        if (log) {
+            log->Debug("plugins", "  scanning {}", dir);
+        }
+        std::error_code ec;
+        fs::directory_iterator it(dir, ec);
+        if (ec) {
+            continue;
+        }
+        vector<fs::path> files;
+        for (auto const& entry: it) {
+            if (entry.is_regular_file(ec)) {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (auto const& file: files) {
+            PluginMeta m;
+            std::string err;
+            if (!TryReadPluginMeta(file.string(), &m, &err)) {
+                if (log) {
+                    log->Debug("plugins", "  {}: {}", file.string(), err);
+                }
+                continue;
+            }
+            if (m.category != category) {
+                if (log) {
+                    log->Debug("plugins", "  {}: category '{}' does not match", file.string(), m.category);
+                }
+                continue;
+            }
+            if (!name.empty() && m.name != name) {
+                if (log) {
+                    log->Debug("plugins", "  {}: name '{}' does not match", file.string(), m.name);
+                }
+                continue;
+            }
+            if (m.minor_version != VerMinor) {
+                if (log) {
+                    log->Debug("plugins", "  {}: ABI minor {} does not match {}", file.string(),
+                        m.minor_version, VerMinor);
+                }
+                continue;
+            }
+            if (log) {
+                log->Debug("plugins", "  {}: matched plugin '{}'", file.string(), m.name);
+            }
+            return file.string();
+        }
+    }
+    if (log) {
+        log->Debug("plugins", "find_plugin: no match");
+    }
+    return {};
+}

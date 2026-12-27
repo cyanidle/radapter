@@ -14,6 +14,11 @@
 #include <unistd.h>
 #include <vector>
 
+// The executable's own TLS symbols are exposed to solo-loaded images through
+// its static provider: the block's address relative to the thread pointer is
+// measured on the current thread from this anchor.
+__thread char radapter_tls_anchor = 0;
+
 namespace {
 
 int isMainObject(struct dl_phdr_info* info, size_t, void* data) {
@@ -29,6 +34,26 @@ uintptr_t mainLoadBase() {
     dl_iterate_phdr(isMainObject, &base);
     return base;
 }
+
+uintptr_t threadPointer() {
+#if defined(__x86_64__)
+    uintptr_t pointer;
+    __asm__("mov %%fs:0, %0" : "=r"(pointer));
+    return pointer;
+#elif defined(__aarch64__)
+    uintptr_t pointer;
+    __asm__("mrs %0, tpidr_el0" : "=r"(pointer));
+    return pointer;
+#else
+#  error "unsupported architecture for the thread pointer"
+#endif
+}
+
+struct TlsEntry {
+    std::string name;
+    size_t offset;
+    size_t size;
+};
 
 }
 
@@ -61,7 +86,23 @@ void RegisterExeSymbols()
         Raise("RADAPTER_MUSL: could not read the section headers of /proc/self/exe");
     }
     uintptr_t base = ehdr.e_type == ET_DYN ? mainLoadBase() : uintptr_t(0);
+    size_t tlsMemSize = 0;
+    if (ehdr.e_phoff && ehdr.e_phnum) {
+        std::vector<Elf64_Phdr> phdrs(ehdr.e_phnum);
+        if (lseek(fd, off_t(ehdr.e_phoff), SEEK_SET) >= 0
+            && read(fd, phdrs.data(), phdrs.size() * sizeof(Elf64_Phdr))
+                == ssize_t(phdrs.size() * sizeof(Elf64_Phdr))) {
+            for (auto const& phdr: phdrs) {
+                if (phdr.p_type == PT_TLS) {
+                    tlsMemSize = phdr.p_memsz;
+                }
+            }
+        }
+    }
     bool foundSymtab = false;
+    size_t anchorOffset = 0;
+    bool foundAnchor = false;
+    std::vector<TlsEntry> tlsSymbols;
     for (auto const& shdr: sections) {
         if (shdr.sh_type != SHT_SYMTAB || shdr.sh_link >= ehdr.e_shnum) {
             continue;
@@ -85,8 +126,8 @@ void RegisterExeSymbols()
             auto bind = ELF64_ST_BIND(sym.st_info);
             auto type = ELF64_ST_TYPE(sym.st_info);
             if ((bind != STB_GLOBAL && bind != STB_WEAK)
-                || sym.st_shndx == SHN_UNDEF || sym.st_value == 0 || sym.st_name == 0
-                || type == STT_TLS || type == STT_SECTION || type == STT_FILE) {
+                || sym.st_shndx == SHN_UNDEF || sym.st_name == 0
+                || type == STT_SECTION || type == STT_FILE) {
                 continue;
             }
             if (sym.st_name >= strings.size()) {
@@ -96,6 +137,17 @@ void RegisterExeSymbols()
             if (!name[0]) {
                 continue;
             }
+            if (type == STT_TLS) {
+                if (std::strcmp(name, "radapter_tls_anchor") == 0) {
+                    anchorOffset = sym.st_value;
+                    foundAnchor = true;
+                }
+                tlsSymbols.push_back({name, size_t(sym.st_value), size_t(sym.st_size)});
+                continue;
+            }
+            if (sym.st_value == 0) {
+                continue;
+            }
             stub_dlregister("radapter-sdk", name, reinterpret_cast<void*>(base + sym.st_value));
         }
     }
@@ -103,6 +155,14 @@ void RegisterExeSymbols()
     if (!foundSymtab) {
         Raise("RADAPTER_MUSL: the executable has no static symbol table; "
             "it must not be stripped (the solo loader resolves plugin symbols from it)");
+    }
+    if (tlsMemSize && foundAnchor) {
+        auto baseOffset = intptr_t(reinterpret_cast<uintptr_t>(&radapter_tls_anchor))
+            - intptr_t(threadPointer()) - intptr_t(anchorOffset);
+        stub_dlregister_tls_block("radapter-sdk", baseOffset, tlsMemSize);
+        for (auto const& entry: tlsSymbols) {
+            stub_dlregister_tls("radapter-sdk", entry.name.c_str(), entry.offset, entry.size);
+        }
     }
 }
 

@@ -28,8 +28,8 @@ set(RADAPTER_LUAJIT_COMMIT "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180")
 set(RADAPTER_LUAJIT_SHA256 "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e")
 # cyanidle/solo carries the NULL-deadline fix for the pthread clockwait/join
 # shims that Qt triggers (upstream pg83/solo is the base commit).
-set(RADAPTER_SOLO_COMMIT "eedf170f53ce122c2abcad1e00b597f555bc6361")
-set(RADAPTER_SOLO_SHA256 "a88807b695d009de8c33353f2a0a27cea0c68c7903268c5f153ef71e06aa92d0")
+set(RADAPTER_SOLO_COMMIT "e2c9cc4623141375b1926282ec0950753e9eb012")
+set(RADAPTER_SOLO_SHA256 "84911e0d83c59982d11db04fb4e2873518a1a7c842943d394db5e5b458cae1bf")
 
 set(RADAPTER_ALPINE_SYSROOT "" CACHE PATH
     "Alpine rootfs with musl-dev, libstdc++-dev and gcc (scripts/alpine-sysroot.sh)")

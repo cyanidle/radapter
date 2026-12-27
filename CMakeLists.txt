@@ -51,8 +51,8 @@ set(RADAPTER_BUILTIN_PLUGIN_NAMES)
 foreach(kind sql can)
     string(TOUPPER ${kind} KIND)
     file(GLOB _available CONFIGURE_DEPENDS LIST_DIRECTORIES true
-        RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${kind}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${kind}/*")
+        RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/*")
     list(SORT _available)
     foreach(name IN LISTS RADAPTER_${KIND}_PLUGINS)
         if (NOT name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
@@ -65,7 +65,7 @@ foreach(kind sql can)
             message(FATAL_ERROR "Builtin plugin '${name}' is selected more than once; plugin names must be unique across RADAPTER_SQL_PLUGINS and RADAPTER_CAN_PLUGINS")
         endif()
         list(APPEND RADAPTER_BUILTIN_PLUGIN_NAMES "${name}")
-        file(GLOB _plugin_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/${kind}/${name}/*.cpp")
+        file(GLOB _plugin_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/${name}/*.cpp")
         list(APPEND RADAPTER_PLUGIN_SRC ${_plugin_srcs})
     endforeach()
 endforeach()
@@ -125,15 +125,20 @@ if (RADAPTER_PLUGIN_ONLY)
         set(multi_args FILES)
         cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${args}" "${multi_args}")
         add_library(${name} SHARED ${ARG_FILES})
-        # a plugin is a plain DSO linked without libc/crt: the SDK, C++ runtime
-        # and libc symbols resolve from the executable through solo
-        set(crt_src "${CMAKE_BINARY_DIR}/_info/radapter_plugin_crt.c")
-        file(WRITE "${crt_src}" "void* __dso_handle = &__dso_handle;\n")
-        target_sources(${name} PRIVATE "${crt_src}")
         target_include_directories(${name} SYSTEM PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
         target_include_directories(${name} PRIVATE ${RADAPTER_PLUGIN_INCLUDES})
-        target_link_options(${name} PRIVATE -nostdlib -Wl,--no-as-needed)
-        target_link_libraries(${name} PRIVATE radapter_plugin_provider)
+        # The plugin links normally (libstdc++/libgcc/libc in DT_NEEDED); under
+        # solo its SDK symbols come from the static executable (the stub only
+        # supplies the libradapter-sdk.so name), libc goes through the glibc
+        # bridge and libstdc++ loads from the host like for any glibc DSO.
+        # libstdc++ comes first in DT_NEEDED so the plugin's own C++ symbols
+        # bind to the same libstdc++ as its glibc library dependencies.
+        # --no-as-needed is scoped to the stub: nothing references its anchor.
+        target_link_libraries(${name} PRIVATE
+            stdc++
+            -Wl,--push-state,--no-as-needed
+            radapter_plugin_provider
+            -Wl,--pop-state)
     endfunction()
 
     if ("pq" IN_LIST RADAPTER_PLUGIN_ONLY)
@@ -166,7 +171,7 @@ ${_plugin_table}}
 
 file(GLOB_RECURSE RADAPTER_SRC CONFIGURE_DEPENDS src/*.cpp)
 file(GLOB_RECURSE RADAPTER_HEADERS CONFIGURE_DEPENDS src/*.h src/*.hpp include/*.hpp)
-list(FILTER RADAPTER_SRC EXCLUDE REGEX "src/(plugins|tools)/")
+list(FILTER RADAPTER_SRC EXCLUDE REGEX "src/(embed/embed_tool\\.cpp|plugin/(sql|can)/)")
 list(APPEND RADAPTER_SRC "${CMAKE_BINARY_DIR}/_info/builtin_plugins.cpp" ${RADAPTER_PLUGIN_SRC})
 
 file(GLOB_RECURSE RADAPTER_SCRIPTS CONFIGURE_DEPENDS src/scripts/*.lua)
@@ -208,12 +213,12 @@ list(APPEND embed_deps "${CMAKE_CURRENT_SOURCE_DIR}/src/qmlcore/runtime.js")
 if (CMAKE_CROSSCOMPILING)
     if (NOT RADAPTER_EMBED_TOOL)
         message(FATAL_ERROR "Cross-compiling: pass -DRADAPTER_EMBED_TOOL=<path to a "
-            "host-built radapter-embed> (src/tools/embed.cpp, built for the host)")
+            "host-built radapter-embed> (src/embed/embed_tool.cpp, built for the host)")
     endif()
     set(radapter_embed_cmd ${RADAPTER_EMBED_TOOL})
     list(APPEND embed_deps ${RADAPTER_EMBED_TOOL})
 else()
-    add_executable(radapter-embed EXCLUDE_FROM_ALL src/tools/embed.cpp)
+    add_executable(radapter-embed EXCLUDE_FROM_ALL src/embed/embed_tool.cpp)
     target_link_libraries(radapter-embed PRIVATE radapter::zstd)
     set(radapter_embed_cmd $<TARGET_FILE:radapter-embed>)
     list(APPEND embed_deps radapter-embed)
