@@ -30,6 +30,8 @@ set(RADAPTER_SOLO_SHA256 "86a0d0d1754ec6b3c42d91e68773f4ce31e47dd7033ebe8a7f9020
 
 set(RADAPTER_MUSL_TARBALL "" CACHE FILEPATH
     "Local musl source tarball; when empty it is downloaded")
+set(RADAPTER_MUSL_UAPI_DIR "" CACHE PATH
+    "Target Linux UAPI header dir for a RADAPTER_MUSL cross build; empty = autodetect")
 
 # musl.libc.org is sometimes slow to reach; the Debian pool copy of the same
 # upstream tarball (identical SHA256) is the fallback.
@@ -105,9 +107,10 @@ endfunction()
 # before the dependency subprojects are configured. musl itself is small and
 # builds in seconds; libc++ and LuaJIT compile in the build graph.
 #
-# Kernel UAPI headers are not part of musl; they come from the host's
-# linux-libc-dev (header-only and independent of the C library).
-function(radapter_build_musl out_sysroot out_source out_obj)
+# Kernel UAPI headers are not part of musl; they come from linux-libc-dev
+# (header-only and independent of the C library). A cross build needs the
+# target's copy (linux-libc-dev-<arch>-cross).
+function(radapter_build_musl out_sysroot out_source out_obj triple arch cross)
     set(rt "${RADAPTER_RUNTIME_DIR}")
     set(tarball "${rt}/musl-${RADAPTER_MUSL_VERSION}.tar.gz")
     set(extract "${rt}/musl-extract")
@@ -123,27 +126,58 @@ function(radapter_build_musl out_sysroot out_source out_obj)
         if (NOT EXISTS "${source}/config.mak")
             file(MAKE_DIRECTORY "${extract}")
             radapter_exec("${extract}" ${CMAKE_COMMAND} -E tar xzf "${tarball}")
-            radapter_exec("${source}" ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
-                ./configure --prefix=/usr --disable-shared --enable-static)
+            if (cross)
+                radapter_exec("${source}" ${CMAKE_COMMAND} -E env
+                    "CC=${CMAKE_C_COMPILER} --target=${triple}"
+                    "AR=${CMAKE_AR}"
+                    "RANLIB=${CMAKE_RANLIB}"
+                    ./configure "--target=${triple}"
+                        "--build=${CMAKE_HOST_SYSTEM_PROCESSOR}-linux-gnu"
+                        --prefix=/usr --disable-shared --enable-static)
+            else()
+                radapter_exec("${source}" ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+                    ./configure --prefix=/usr --disable-shared --enable-static)
+            endif()
         endif()
         radapter_exec("${source}" "${RADAPTER_MAKE_EXE}" -s -j${RADAPTER_RT_JOBS})
         radapter_exec("${source}" "${RADAPTER_MAKE_EXE}" -s "DESTDIR=${sysroot}" install)
 
-        set(asm_dir "")
-        if (EXISTS "/usr/include/${CMAKE_LIBRARY_ARCHITECTURE}/asm")
-            set(asm_dir "/usr/include/${CMAKE_LIBRARY_ARCHITECTURE}/asm")
-        elseif (EXISTS "/usr/include/asm")
-            set(asm_dir "/usr/include/asm")
-        endif()
-        if (NOT asm_dir OR NOT EXISTS "/usr/include/linux/futex.h")
-            message(FATAL_ERROR "RADAPTER_MUSL needs the Linux UAPI headers (install linux-libc-dev)")
-        endif()
-        foreach (dir asm-generic cxl drm fwctl linux misc mtd rdma regulator scsi sound video xen)
-            if (EXISTS "/usr/include/${dir}")
-                file(COPY "/usr/include/${dir}/" DESTINATION "${sysroot}/usr/include/${dir}")
+        if (cross)
+            set(uapi_dir "${RADAPTER_MUSL_UAPI_DIR}")
+            if (NOT uapi_dir)
+                foreach (cand "/usr/${arch}-linux-gnu/include" "/usr/include/${arch}-linux-gnu")
+                    if (EXISTS "${cand}/asm")
+                        set(uapi_dir "${cand}")
+                        break()
+                    endif()
+                endforeach()
             endif()
-        endforeach()
-        file(COPY "${asm_dir}/" DESTINATION "${sysroot}/usr/include/asm")
+            if (NOT uapi_dir)
+                message(FATAL_ERROR "RADAPTER_MUSL cross build needs the ${arch} Linux UAPI headers "
+                    "(install linux-libc-dev-${arch}-cross or set RADAPTER_MUSL_UAPI_DIR)")
+            endif()
+            foreach (dir asm asm-generic cxl drm fwctl linux misc mtd rdma regulator scsi sound video xen)
+                if (EXISTS "${uapi_dir}/${dir}")
+                    file(COPY "${uapi_dir}/${dir}/" DESTINATION "${sysroot}/usr/include/${dir}")
+                endif()
+            endforeach()
+        else()
+            set(asm_dir "")
+            if (EXISTS "/usr/include/${CMAKE_LIBRARY_ARCHITECTURE}/asm")
+                set(asm_dir "/usr/include/${CMAKE_LIBRARY_ARCHITECTURE}/asm")
+            elseif (EXISTS "/usr/include/asm")
+                set(asm_dir "/usr/include/asm")
+            endif()
+            if (NOT asm_dir OR NOT EXISTS "/usr/include/linux/futex.h")
+                message(FATAL_ERROR "RADAPTER_MUSL needs the Linux UAPI headers (install linux-libc-dev)")
+            endif()
+            foreach (dir asm-generic cxl drm fwctl linux misc mtd rdma regulator scsi sound video xen)
+                if (EXISTS "/usr/include/${dir}")
+                    file(COPY "/usr/include/${dir}/" DESTINATION "${sysroot}/usr/include/${dir}")
+                endif()
+            endforeach()
+            file(COPY "${asm_dir}/" DESTINATION "${sysroot}/usr/include/asm")
+        endif()
     endif()
 
     set(${out_sysroot} "${sysroot}" PARENT_SCOPE)
@@ -151,10 +185,66 @@ function(radapter_build_musl out_sysroot out_source out_obj)
     set(${out_obj} "${source}/obj" PARENT_SCOPE)
 endfunction()
 
+# compiler-rt builtins (libclang_rt.builtins-<arch>.a, crtbegin/crtend) for a
+# cross target, so a cross musl build needs no gcc cross toolchain. The files
+# are placed in a private clang resource dir (with the builtin headers
+# symlinked from the real one) that the target flags point clang at.
+#
+# Like musl, this runs at configure time: the dependency probes link real
+# target executables and clang looks for the crt objects and builtins there.
+function(radapter_build_builtins llvm rt triple arch sysroot out_resource)
+    set(b "${rt}/builtins")
+    set(res "${rt}/clang-resource")
+    file(MAKE_DIRECTORY "${res}/lib/linux")
+    execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-resource-dir
+        OUTPUT_VARIABLE _resdir OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _resrc)
+    if (NOT _resrc EQUAL 0 OR NOT EXISTS "${_resdir}/include")
+        message(FATAL_ERROR "RADAPTER_MUSL cross build: cannot locate the clang resource dir "
+            "of ${CMAKE_C_COMPILER} ('-print-resource-dir')")
+    endif()
+    if (NOT EXISTS "${res}/include")
+        file(CREATE_LINK "${_resdir}/include" "${res}/include" SYMBOLIC)
+    endif()
+    set(out_archive "${b}/lib/linux/libclang_rt.builtins-${arch}.a")
+    if (NOT EXISTS "${out_archive}"
+            OR NOT EXISTS "${res}/lib/linux/clang_rt.crtbegin-${arch}.o")
+        if (NOT EXISTS "${b}/CMakeCache.txt")
+            radapter_exec("${rt}" ${CMAKE_COMMAND} -G "${CMAKE_GENERATOR}"
+                -S "${llvm}/compiler-rt/lib/builtins" -B "${b}"
+                "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+                -DCMAKE_BUILD_TYPE=Release
+                "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+                "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DCMAKE_ASM_COMPILER=${CMAKE_C_COMPILER}"
+                "-DCMAKE_C_COMPILER_TARGET=${triple}"
+                "-DCMAKE_CXX_COMPILER_TARGET=${triple}"
+                "-DCMAKE_ASM_COMPILER_TARGET=${triple}"
+                -DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${arch}"
+                "-DCMAKE_C_FLAGS=--sysroot=${sysroot}"
+                "-DCMAKE_ASM_FLAGS=--sysroot=${sysroot}"
+                -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
+                -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON)
+        endif()
+        radapter_exec("${rt}" ${CMAKE_COMMAND} --build "${b}"
+            --parallel ${RADAPTER_RT_JOBS})
+    endif()
+    foreach (f "libclang_rt.builtins-${arch}.a" "clang_rt.crtbegin-${arch}.o"
+            "clang_rt.crtend-${arch}.o")
+        execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${b}/lib/linux/${f}" "${res}/lib/linux/${f}"
+            RESULT_VARIABLE rc)
+        if (NOT rc EQUAL 0)
+            message(FATAL_ERROR "radapter: cannot copy ${f} into ${res}")
+        endif()
+    endforeach()
+    set(${out_resource} "${res}" PARENT_SCOPE)
+endfunction()
+
 # Nested CMake projects build libunwind, libc++abi and libc++ as static
 # archives for the active compiler target. The nested configure and build run
 # in the build graph, not during our configure.
-function(radapter_libcxx_commands llvm rt target_flags link_flags musl out_inc out_libs)
+function(radapter_libcxx_commands llvm rt target_flags link_flags musl cross arch out_inc out_libs)
     set(b_unw "${rt}/libunwind")
     set(b_cxx "${rt}/libcxx")
     set(b_abi "${rt}/libcxxabi")
@@ -179,12 +269,23 @@ function(radapter_libcxx_commands llvm rt target_flags link_flags musl out_inc o
         "-DCMAKE_C_FLAGS=${target_flags}"
         "-DCMAKE_ASM_FLAGS=${target_flags}"
         "-DCMAKE_EXE_LINKER_FLAGS=${link_flags}")
+    set(cross_lib_checks)
+    if (cross)
+        # the target has no libstdc++ yet (libc++ itself is what is being
+        # built): keep the nested configure's compiler checks compile-only
+        list(APPEND common -DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${arch}"
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY)
+        # compile-only checks cannot tell whether a library symbol exists
+        set(cross_lib_checks
+            -DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF)
+    endif()
 
     add_custom_command(OUTPUT "${lib_unw}"
         COMMAND ${CMAKE_COMMAND} -S "${rt}/libunwind-wrap" -B "${b_unw}" ${common}
             "-DCMAKE_CXX_FLAGS=${target_flags}"
             -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_STATIC=ON
             -DLIBUNWIND_ENABLE_TESTS=OFF -DLLVM_INCLUDE_TESTS=OFF
+            -DLIBUNWIND_HAS_GCC_LIB=OFF -DLIBUNWIND_HAS_GCC_S_LIB=OFF
         COMMAND ${CMAKE_COMMAND} --build "${b_unw}" --parallel ${RADAPTER_RT_JOBS}
         COMMENT "Building libunwind ${RADAPTER_LLVM_VERSION}"
         VERBATIM)
@@ -201,6 +302,7 @@ function(radapter_libcxx_commands llvm rt target_flags link_flags musl out_inc o
             "-DLIBCXX_CXX_ABI_INCLUDE_PATHS=${llvm}/libcxxabi/include"
             "-DLIBCXX_CXX_ABI_LIBRARY_PATH=${b_abi}/lib"
             "-DLIBCXX_HAS_MUSL_LIBC=${musl}"
+            -DLIBCXX_HAS_GCC_S_LIB=OFF
         COMMAND ${CMAKE_COMMAND} --build "${b_cxx}" --target cxx_static
             --parallel ${RADAPTER_RT_JOBS}
         COMMENT "Building libc++ ${RADAPTER_LLVM_VERSION}"
@@ -211,6 +313,8 @@ function(radapter_libcxx_commands llvm rt target_flags link_flags musl out_inc o
             "-DCMAKE_CXX_FLAGS=${target_flags} -I${b_cxx}/include/c++/v1 -I${llvm}/libcxxabi/include -I${llvm}/lib"
             -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_STATIC=ON
             -DLIBCXXABI_USE_LLVM_UNWINDER=OFF -DLLVM_INCLUDE_TESTS=OFF
+            -DLIBCXXABI_HAS_GCC_LIB=OFF -DLIBCXXABI_HAS_GCC_S_LIB=OFF
+            ${cross_lib_checks}
         COMMAND ${CMAKE_COMMAND} --build "${b_abi}" --parallel ${RADAPTER_RT_JOBS}
         DEPENDS "${lib_cxx}"
         COMMENT "Building libc++abi ${RADAPTER_LLVM_VERSION}"
@@ -244,8 +348,13 @@ function(radapter_setup_static_runtime)
         message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX and RADAPTER_MUSL require Clang; "
             "configure with -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++")
     endif()
-    if (CMAKE_CROSSCOMPILING)
-        message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX and RADAPTER_MUSL are native-build only")
+    set(radapter_cross FALSE)
+    if (CMAKE_CROSSCOMPILING OR NOT "${CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "${CMAKE_SYSTEM_PROCESSOR}")
+        set(radapter_cross TRUE)
+    endif()
+    if (radapter_cross AND NOT RADAPTER_MUSL)
+        message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX cross-compiling is only supported with "
+            "RADAPTER_MUSL=ON (the target needs its own musl sysroot)")
     endif()
     if (RADAPTER_GUI)
         message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX and RADAPTER_MUSL require a headless build; "
@@ -272,31 +381,40 @@ function(radapter_setup_static_runtime)
     set(musl_sysroot "")
     set(musl_source "")
     set(musl_obj "")
-    set(musl_triple "")
-    set(musl_arch "")
-    set(target_flags "")
-    set(link_flags "")
-    if (RADAPTER_MUSL)
-        radapter_musl_triple(musl_triple musl_arch)
-        radapter_build_musl(musl_sysroot musl_source musl_obj)
-        string(JOIN " " target_flags
-            "--target=${musl_triple}" "--sysroot=${musl_sysroot}" "--gcc-toolchain=/usr")
-        set(link_flags "${target_flags} -static")
-        message(STATUS "radapter: musl ${RADAPTER_MUSL_VERSION} (${musl_triple}) -> ${musl_sysroot}")
-    endif()
-
     CPMAddPackage(NAME llvm_project
         URL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${RADAPTER_LLVM_VERSION}/llvm-project-${RADAPTER_LLVM_VERSION}.src.tar.xz"
         URL_HASH SHA256=${RADAPTER_LLVM_SHA256}
         DOWNLOAD_ONLY YES)
     set(llvm_source "${llvm_project_SOURCE_DIR}")
 
+    set(musl_triple "")
+    set(musl_arch "")
+    set(target_flags "")
+    set(link_flags "")
     set(musl_libc OFF)
     if (RADAPTER_MUSL)
         set(musl_libc ON)
+        radapter_musl_triple(musl_triple musl_arch)
+        radapter_build_musl(musl_sysroot musl_source musl_obj
+            "${musl_triple}" "${musl_arch}" "${radapter_cross}")
+        if (radapter_cross)
+            string(JOIN " " target_flags
+                "--target=${musl_triple}" "--sysroot=${musl_sysroot}")
+            radapter_build_builtins("${llvm_source}" "${rt}"
+                "${musl_triple}" "${musl_arch}" "${musl_sysroot}" clang_resource_dir)
+            string(APPEND target_flags " -resource-dir=${clang_resource_dir}")
+            set(link_flags "${target_flags} -fuse-ld=lld -rtlib=compiler-rt -unwindlib=none -static")
+        else()
+            string(JOIN " " target_flags
+                "--target=${musl_triple}" "--sysroot=${musl_sysroot}" "--gcc-toolchain=/usr")
+            set(link_flags "${target_flags} -static")
+        endif()
+        message(STATUS "radapter: musl ${RADAPTER_MUSL_VERSION} (${musl_triple}) -> ${musl_sysroot}")
     endif()
+
     radapter_libcxx_commands("${llvm_source}" "${rt}/libcxx" "${target_flags}" "${link_flags}"
-        "${musl_libc}" libcxx_includes libcxx_libraries)
+        "${musl_libc}" "${radapter_cross}" "${musl_arch}"
+        libcxx_includes libcxx_libraries)
     add_dependencies(radapter_runtime_build radapter_runtime_libcxx)
     message(STATUS "radapter: libc++ ${RADAPTER_LLVM_VERSION} (${rt}/libcxx)")
 
@@ -345,9 +463,13 @@ function(radapter_setup_static_runtime)
     set(RADAPTER_MUSL_TRIPLE "${musl_triple}" PARENT_SCOPE)
     set(RADAPTER_MUSL_ARCH "${musl_arch}" PARENT_SCOPE)
     set(RADAPTER_MUSL_FLAGS "${target_flags}" PARENT_SCOPE)
+    set(RADAPTER_MUSL_CROSS "${radapter_cross}" PARENT_SCOPE)
     set(RADAPTER_LLVM_SOURCE_DIR "${llvm_source}" PARENT_SCOPE)
     set(RADAPTER_LIBCXX_INCLUDE_DIRS "${libcxx_includes}" PARENT_SCOPE)
     set(RADAPTER_LIBCXX_LIBRARIES "${libcxx_libraries}" PARENT_SCOPE)
+    if (radapter_cross)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE PARENT_SCOPE)
+    endif()
 endfunction()
 
 # solo's dlfcn.h maps dlopen/dlsym/dlclose/dlerror onto the in-process ELF

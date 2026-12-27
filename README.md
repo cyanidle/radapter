@@ -92,10 +92,11 @@ build/bin/radapter tests/smoke.lua   # smoke test (self-checking, no hardware ne
 
 Set `CPM_SOURCE_CACHE=$HOME/.cache/CPM` to cache dependencies across builds.
 
-TLS is fetched and built in-tree as a slim AWS-LC, so no OpenSSL development packages
-are needed. Pass `-D RADAPTER_PREFER_SYSTEM_LIBS=ON` to use the system OpenSSL (when
-installed, needs `libssl-dev`) and the other installed CPM dependencies; a missing
-library still falls back to the fetched copy.
+TLS is fetched and built in-tree as a slim AWS-LC when the system OpenSSL is not
+found. `RADAPTER_PREFER_SYSTEM_LIBS` defaults to `ON`: an installed OpenSSL (needs
+`libssl-dev`) and the other installed CPM dependencies are used when present, and a
+missing library still falls back to the fetched copy. Pass
+`-D RADAPTER_PREFER_SYSTEM_LIBS=OFF` to always build the dependencies from source.
 
 GUI support is detected, not assumed: `RADAPTER_GUI` defaults to `AUTO`, and the plain
 configure above builds with GUI when `qt6-base-dev` / `qt6-declarative-dev` are installed
@@ -109,6 +110,10 @@ and headless otherwise. Every configure reports the outcome, e.g.
 `-D RADAPTER_GUI=ON` requires the Qt GUI packages and fails the configure naming the
 missing components; `-D RADAPTER_GUI=OFF` forces a headless build even when they are
 present.
+
+`scripts/static-packages.sh` builds the three fully static headless executables
+(linux-x86_64, linux-aarch64, windows-x86_64) into `out/static/` — see
+[Static builds](#static-builds).
 
 SQL and CAN backends are builtin plugins linked statically into `radapter-sdk`. Configure
 which ones to include with semicolon-separated lists:
@@ -156,8 +161,8 @@ The packages install to `/usr/bin/radapter`, `/usr/lib/`, and `/usr/include/rada
 Runtime dependencies are declared explicitly in `cmake/Packaging.cmake` (shlibdeps is
 off): the common set is `libc6`, `libstdc++6`, `libgcc-s1`, `libpq5` (the GUI variant
 adds the Qt6 C++ libraries and the QML modules loaded dynamically at runtime). With
-`RADAPTER_PREFER_SYSTEM_LIBS=ON` the matching system libraries (`libssl3`,
-`libpcre2-8-0`, ...) are shared and must be installed on the target.
+`RADAPTER_PREFER_SYSTEM_LIBS=ON` (the default) the matching system libraries
+(`libssl3`, `libpcre2-8-0`, ...) are shared and must be installed on the target.
 
 Built packages:
 - `build-headless/radapter-headless_3.0_amd64.deb`
@@ -283,9 +288,9 @@ JIT mode targets Lua 5.1. Embedded scripts ship as source rather than bytecode.
 
 ## Fully static musl build
 
-Clang only, Linux, headless. musl 1.2.6, libc++/libc++abi/libunwind (from LLVM
-sources) and LuaJIT are fetched and built from source; the result is a fully
-static executable (`ldd` reports "not a dynamic executable").
+Clang only, Linux, headless. musl 1.2.6, compiler-rt builtins, libc++/libc++abi/
+libunwind (from LLVM sources) and LuaJIT are fetched and built from source; the
+result is a fully static executable (`ldd` reports "not a dynamic executable").
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -293,20 +298,47 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
     -DRADAPTER_MUSL=ON -DRADAPTER_STATIC_LIBCXX=ON \
     -DRADAPTER_PLUGINS_WITH_SOLO=ON \
+    -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
     -DRADAPTER_SQL_PLUGINS=sqlite \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build -j $(nproc)
 ```
 
-`RADAPTER_MUSL` implies `RADAPTER_STATIC_LIBCXX` and forbids `RADAPTER_PREFER_SYSTEM_LIBS=ON`
-(plus the `pq` SQL backend and the ROS2 plugin). A local musl tarball can be passed
-as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`.
+`RADAPTER_MUSL` implies `RADAPTER_STATIC_LIBCXX` and requires
+`RADAPTER_PREFER_SYSTEM_LIBS=OFF` (plus no `pq` SQL backend and no ROS2 plugin).
+A local musl tarball can be passed as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`.
 
 `RADAPTER_PLUGINS_WITH_SOLO` restores runtime plugins (otherwise `RADAPTER_STATIC`
 disables them) by routing `dlopen`/`dlsym` through the [solo](https://github.com/pg83/solo)
 ELF loader: the executable exports its own symbols to solo, and plugins are
 `-nostdlib` DSOs resolving SDK symbols from it. The symbols are read from the
 executable's static symbol table, so do not strip the binary when using plugins.
+
+## Static builds
+
+`scripts/static-packages.sh [linux-x86_64] [linux-aarch64] [windows-x86_64]`
+builds the static headless executables into `out/static/` (build trees under
+`out/static-build/`):
+
+| Target | Output | Toolchain |
+|---|---|---|
+| `linux-x86_64` | `radapter-linux-x86_64` | host clang, musl + static libc++ |
+| `linux-aarch64` | `radapter-linux-aarch64` | `scripts/cmake/toolchain_musl_aarch64.cmake`: host clang cross-compiles for aarch64-linux-musl |
+| `windows-x86_64` | `radapter-windows-x86_64.exe` | `scripts/cmake/toolchain_mingw_x86_64.cmake`: LLVM-MinGW, statically linked C/C++ runtime |
+
+Cross builds use the host-built tools (`radapter-embed`) from a separate host
+build dir (`$HOST_BUILD`, default `out/static-build/host`), configured and built
+on demand.
+
+Host tooling needed: `clang`/`clang++` (`CLANG`/`CLANGXX` override), `lld`; for
+aarch64 `linux-libc-dev-arm64-cross` (target kernel UAPI headers; or point
+`RADAPTER_MUSL_UAPI_DIR` at them); for Windows the unpacked LLVM-MinGW release at
+`LLVM_MINGW_ROOT` (default `/opt/llvm-mingw`). No gcc cross toolchain is needed —
+the aarch64 target's compiler-rt builtins, crtbegin/crtend, libc++ and LuaJIT are
+built from the fetched LLVM and LuaJIT sources.
+
+The Windows executable imports only Windows system DLLs (UCRT, KERNEL32, ...);
+the C/C++ runtime is linked statically.
 
 ## Examples
 

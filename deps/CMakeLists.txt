@@ -13,6 +13,7 @@ CPMAddPackage(NAME efsw
 
 set(BOOST_ENABLE_CMAKE ON)
 set(BOOST_SKIP_INSTALL_RULES ON)
+set(BOOST_UUID_LINK_LIBATOMIC OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF)
 # Additive: an embedding project that needs more of Boost (the cart's slam
 # plugin wants serialization) sets BOOST_INCLUDE_LIBRARIES before adding us.
@@ -76,6 +77,10 @@ if (RADAPTER_JIT OR RADAPTER_JIT_STATIC) #libluajit2-5.1-dev
     )
     set(luajit_build_dir "${RADAPTER_RUNTIME_DIR}/luajit")
     set(luajit_archive "${luajit_build_dir}/src/libluajit.a")
+    set(luajit_extra_args)
+    if (RADAPTER_MUSL_CROSS)
+        list(APPEND luajit_extra_args "TARGET_AR=${CMAKE_AR} rcus")
+    endif()
     add_custom_command(OUTPUT "${luajit_archive}"
       COMMAND ${CMAKE_COMMAND} -E copy_directory "${luajit_SOURCE_DIR}" "${luajit_build_dir}"
       COMMAND ${CMAKE_COMMAND} -E chdir "${luajit_build_dir}/src"
@@ -84,6 +89,7 @@ if (RADAPTER_JIT OR RADAPTER_JIT_STATIC) #libluajit2-5.1-dev
         "CC=${CMAKE_C_COMPILER} ${RADAPTER_MUSL_FLAGS}"
         "HOST_CC=${CMAKE_C_COMPILER}"
         TARGET_SYS=Linux
+        ${luajit_extra_args}
       COMMENT "Building LuaJIT (musl)"
       VERBATIM)
     add_custom_target(radapter_runtime_luajit DEPENDS "${luajit_archive}")

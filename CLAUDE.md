@@ -54,8 +54,16 @@ System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for th
 build, the Qt6 dev packages (`qt6-base-dev qt6-declarative-dev qt6-charts-dev
 qml6-module-qtquick-controls`). TLS is fetched and built in-tree as small-aws-lc
 (`deps/Ssl.cmake`, exposed as `OpenSSL::SSL`/`OpenSSL::Crypto` and `radapter::ssl`);
-`RADAPTER_PREFER_SYSTEM_LIBS=ON` prefers the system OpenSSL (then `libssl-dev`) and the
-system copies of the CPM deps when installed, falling back to the fetch. Full list in README.md.
+`RADAPTER_PREFER_SYSTEM_LIBS` (default `ON`) prefers the system OpenSSL (then `libssl-dev`)
+and the system copies of the CPM deps when installed, falling back to the fetch. Full list
+in README.md.
+
+`scripts/static-packages.sh [linux-x86_64] [linux-aarch64] [windows-x86_64]` builds the
+fully static headless executables into `out/static/`: musl + static libc++ for the two
+Linux targets (aarch64 cross-compiled with `scripts/cmake/toolchain_musl_aarch64.cmake`),
+LLVM-MinGW static runtime for Windows (`scripts/cmake/toolchain_mingw_x86_64.cmake`).
+Cross builds reuse the host-built tools (`radapter-embed`) from a separate host build
+dir (`$HOST_BUILD`, default `out/static-build/host`).
 
 ### DEB packaging
 
@@ -93,16 +101,27 @@ off): `RADAPTER_DEB_COMMON_DEPS`, `RADAPTER_DEB_GUI_CPP_DEPS` and
   cross-compiles; the normal build builds and runs the tool itself.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (unless
   `RADAPTER_PLUGINS_WITH_SOLO` is also set).
-- `RADAPTER_STATIC_LIBCXX` (Clang, Linux, headless) — link C++ statically against
-  libc++/libc++abi/libunwind built from the LLVM sources (fetched via CPM, built in the
-  build graph as custom commands under `deps/StaticRuntime.cmake`, archives under
-  `${CMAKE_BINARY_DIR}/_deps/runtime/libcxx/`).
-- `RADAPTER_MUSL` (Clang, Linux, headless, native, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, no
-  `pq`, no `RADAPTER_ROS2`) — target musl 1.2.6 built from source into a sysroot (at
-  configure time, needed for link probes) and link a fully static executable; implies
-  `RADAPTER_STATIC_LIBCXX`; LuaJIT is built from source in the build graph too. The
-  tarball is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>`
-  uses a local copy.
+- `RADAPTER_STATIC_LIBCXX` (Clang, Linux, headless; native unless `RADAPTER_MUSL=ON`) —
+  link C++ statically against libc++/libc++abi/libunwind built from the LLVM sources
+  (fetched via CPM, built in the build graph as custom commands under
+  `deps/StaticRuntime.cmake`, archives under `${CMAKE_BINARY_DIR}/_deps/runtime/libcxx/`).
+- `RADAPTER_MUSL` (Clang, Linux, headless, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, no `pq`, no
+  `RADAPTER_ROS2`, `RADAPTER_STATIC=ON`) — target musl 1.2.6 built from source into a
+  sysroot (at configure time, needed for link probes) and link a fully static executable;
+  implies `RADAPTER_STATIC_LIBCXX`; LuaJIT is built from source in the build graph too.
+  The tarball is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>`
+  uses a local copy. Cross-compiling is supported: the target triple follows
+  `CMAKE_SYSTEM_PROCESSOR` (see `scripts/cmake/toolchain_musl_aarch64.cmake`); a cross
+  build needs the target kernel UAPI headers (`linux-libc-dev-arm64-cross` or
+  `RADAPTER_MUSL_UAPI_DIR`) and builds compiler-rt builtins/crtbegin/crtend into a private
+  clang resource dir at configure time (no gcc cross toolchain). The nested libc++
+  configures run with compile-only checks (`CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY`)
+  and explicit `LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF` (musl has no such symbol).
+  The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for the initial
+  compiler check and `StaticRuntime` restores `EXECUTABLE` once the sysroot exists.
+- `RADAPTER_PREFER_SYSTEM_LIBS` (default `ON`) — use installed system libraries found by
+  pkg-config/find_package and fall back to the CPM fetch; must be `OFF` for `RADAPTER_MUSL`
+  and for cross-compiles (`scripts/static-packages.sh` passes it explicitly).
 - `RADAPTER_PLUGINS_WITH_SOLO` (requires `RADAPTER_MUSL`) — re-enables runtime plugins
   through the solo ELF loader (`dlopen`/`dlsym` on the static executable). The exe
   registers its own dynamic symbols with solo (`src/plugin_provider.cpp`); a plugin is a
@@ -436,11 +455,13 @@ types on demand via `v.get<T>()` (`bool`, integers, `double`, `string`, `string_
 and `Value::List(L)` make new tables, `Value::From(L, x)` pushes a native value.
 `include/radapter/json.hpp` bridges `Value` and `json_view` (`JsonOf`, `ToJson`,
 `FromJson`, `ParseJson`). Binary data is `radapter::Bytes` (the `bytes` Lua userdata).
+`include/radapter/utils.hpp` also exposes `BuildCliArgs`, `RandomUuid`, `PluginSearchDirs`
+and the `radapter::Url` parser.
 
 `Instance` exposes the state as its first public member `lua_State* _L` and is implicitly
 convertible to `lua_State*`; `LuaState()` returns the same. The GUI-only
 `ToQVariant(Value)` / `FromQVariant(L, QVariant)` bridge lives in
-`src/workers/gui/qt_bridge.cpp` (`include/radapter/qt_bridge.hpp` for the Qt config
+`src/workers/gui/qt_bridge.cpp` (`src/workers/gui/qt_bridge.hpp` for the Qt config
 types); the headless build never compiles it.
 
 **Pipelines are pure Lua** (`src/scripts/builtins.lua`):

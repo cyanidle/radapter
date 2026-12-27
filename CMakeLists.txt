@@ -22,7 +22,7 @@ set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
 option(RADAPTER_ROS2 "Develop ROS2 plugin" OFF)
 option(RADAPTER_PREFER_SYSTEM_LIBS
-    "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" OFF)
+    "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" ON)
 option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
 option(RADAPTER_STATIC_LIBCXX "Build and link libc++ statically (Clang only)" OFF)
