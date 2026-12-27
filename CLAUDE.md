@@ -50,6 +50,10 @@ Known limitation; don't try to "fix" it inside hook callbacks.
 Set `CPM_SOURCE_CACHE` (e.g. `export CPM_SOURCE_CACHE="$HOME/.cache/CPM"`) to cache fetched
 packages across builds/clones.
 
+All arm64 builds are true cross-compiles on the build host, never emulated; toolchains
+live in `cmake/toolchain/`. Static releases link mimalloc (`RADAPTER_MIMALLOC=ON`).
+Plugins are ordinary libstdc++ C++ (no libc++ anywhere).
+
 System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for the GUI
 build, the Qt6 dev packages (`qt6-base-dev qt6-declarative-dev qt6-charts-dev
 qml6-module-qtquick-controls`). TLS is fetched and built in-tree as small-aws-lc
@@ -59,8 +63,8 @@ and the system copies of the CPM deps when installed, falling back to the fetch.
 in README.md.
 
 `scripts/static-packages.sh [linux-x86_64] [linux-aarch64]` builds the fully static
-executables and the Qt GUI plugin into `out/static/`: musl + static libc++ for both
-Linux targets (aarch64 cross-compiled with `scripts/cmake/toolchain_musl_aarch64.cmake`).
+executables and the Qt GUI plugin into `out/static/`: musl + Alpine static libstdc++
+for both Linux targets (aarch64 cross-compiled with `cmake/toolchain/musl_aarch64.cmake`).
 The GUI plugin is a solo-loaded runtime plugin compiled against the target Qt headers
 (`EXTRA_CMAKE_ARGS` forwards configure options such as `-DQt6_DIR=...`). Cross builds
 reuse the host-built tools (`radapter-embed`) from a separate host build dir
@@ -71,19 +75,17 @@ reuse the host-built tools (`radapter-embed`) from a separate host build dir
 Distribution packages are assembled in Docker by `scripts/packages.sh` (per arch:
 `PLATFORMS="amd64 arm64"`, outputs to `out/packages/`):
 
-- `scripts/Dockerfile.static` — `radapter` DEB: the fully static musl/libc++/solo
-  executable plus `/usr/lib/radapter/plugins/libradapter_gui.so`, built on ubuntu:24.04
-  with clang-21 (the libc++ 21 headers need clang 20+). `scripts/make-deb.sh` turns a
-  staged root into a DEB.
+- `scripts/Dockerfile.static` — `radapter` DEB: the fully static musl/Alpine
+  libstdc++/solo executable plus `/usr/lib/radapter/plugins/libradapter_gui.so`, built
+  on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
+  (`scripts/alpine-sysroot.sh`). `scripts/make-deb.sh` turns a staged root into a DEB.
 - `scripts/Dockerfile.libpq` — `radapter-libpq` DEB: `plugins/pq` built on ubuntu:20.04
-  (glibc 2.31) with clang-21 and the LLVM 21 libc++ headers from apt.llvm.org, linked
-  `-nostdlib` so its SDK/libc++/libc symbols resolve from the static exe through solo.
-  The plugin's libc++ headers must match the engine's (LLVM 21); libc++ 10 failed at
-  load time on a removed internal symbol.
+  (glibc 2.31) with clang-21 and libstdc++, linked `-nostdlib` so its SDK/C++/libc
+  symbols resolve from the static exe through solo.
 - `scripts/Dockerfile.ros` — `radapter-ros` DEB: a standalone glibc/libstdc++
-  `radapter-ros` executable built on ros:jazzy with `RADAPTER_ROS2=ON`. ROS 2 is
-  libstdc++ and cannot cross the libc++ plugin boundary, so it is its own binary, not a
-  solo plugin. The SDK shared lib and plugin live under `/usr/lib/radapter/`.
+  `radapter-ros` executable built on ros:jazzy with `RADAPTER_ROS2=ON`; own binary,
+  not a solo plugin. The SDK shared lib and plugin live under `/usr/lib/radapter/`.
+  All arm64 builds are true cross-compiles on the build platform (no emulation).
 
 ### Key CMake options
 
@@ -96,39 +98,31 @@ Distribution packages are assembled in Docker by `scripts/packages.sh` (per arch
   them; `OFF` forces headless. Every configure prints the resolved build kind, the
   setting, and the found/missing Qt GUI components. Package builds always pass
   `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the DEB variant.
-- `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (tools/embed) for
+- `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (src/tools/embed.cpp) for
   cross-compiles; the normal build builds and runs the tool itself.
-- `RADAPTER_LLVM_SOURCE_DIR` — pre-extracted LLVM 21 source tree (skips the CPM
-  download of the full llvm-project tarball; the Dockerfile extracts only the
-  runtime components).
-- `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (unless
-  `RADAPTER_PLUGINS_WITH_SOLO` is also set).
-- `RADAPTER_MUSL` links C++ statically against libc++/libc++abi/libunwind built from
-  the LLVM 21.1.8 sources (fetched via CPM, built in the build graph as custom commands
-  under `deps/StaticRuntime.cmake`, libc++ headers under `${RADAPTER_RUNTIME_DIR}/libcxx`).
-  There is no separate libc++ option: musl requires it.
-- `RADAPTER_MUSL` (Clang, Linux, headless, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, no `pq`, no
+- `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (in the
+  `RADAPTER_MUSL` build solo loads them anyway).
+- `RADAPTER_MUSL` (Clang, Linux, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, no `pq`, no
   `RADAPTER_ROS2`, `RADAPTER_STATIC=ON`) — target musl 1.2.6 built from source into a
-  sysroot (at configure time, needed for link probes) and link a fully static executable;
-  implies `RADAPTER_STATIC` and static libc++; LuaJIT is built from source in the build graph too.
-  The tarball is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>`
-  uses a local copy. Cross-compiling is supported: the target triple follows
-  `CMAKE_SYSTEM_PROCESSOR` (see `scripts/cmake/toolchain_musl_aarch64.cmake`); a cross
-  build needs the target kernel UAPI headers (`linux-libc-dev-arm64-cross` or
-  `RADAPTER_MUSL_UAPI_DIR`) and builds compiler-rt builtins/crtbegin/crtend into a private
-  clang resource dir at configure time (no gcc cross toolchain). The nested libc++
-  configures run with compile-only checks (`CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY`)
-  and explicit `LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF` (musl has no such symbol).
-  The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for the initial
-  compiler check and `StaticRuntime` restores `EXECUTABLE` once the sysroot exists.
+  sysroot at configure time and link a fully static executable; C++ is the Alpine
+  Linux musl libstdc++/libgcc imported from `RADAPTER_ALPINE_SYSROOT`
+  (`scripts/alpine-sysroot.sh` creates one), no libc++. LuaJIT is built from source in
+  the build graph. Runtime plugins always go through solo (see below). The musl tarball
+  is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>` uses a
+  local copy. The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
+  the initial compiler check and `StaticRuntime` restores `EXECUTABLE` once the sysroot
+  exists. Cross-compiling is supported: the target triple follows
+  `CMAKE_SYSTEM_PROCESSOR` (see `cmake/toolchain/musl_aarch64.cmake`); a cross build
+  needs the target kernel UAPI headers (`linux-libc-dev-arm64-cross` or
+  `RADAPTER_MUSL_UAPI_DIR`) and an aarch64 Alpine sysroot; no gcc cross toolchain.
 - `RADAPTER_PREFER_SYSTEM_LIBS` (default `ON`) — use installed system libraries found by
   pkg-config/find_package and fall back to the CPM fetch; must be `OFF` for `RADAPTER_MUSL`
   and for cross-compiles (`scripts/static-packages.sh` passes it explicitly).
-- `RADAPTER_PLUGINS_WITH_SOLO` (requires `RADAPTER_MUSL`) — re-enables runtime plugins
-  through the solo ELF loader (`dlopen`/`dlsym` on the static executable). The exe
-  registers its own dynamic symbols with solo (`src/plugin_provider.cpp`); a plugin is a
-  plain `-nostdlib` DSO that lists `libradapter-sdk.so` in DT_NEEDED (a stub target with
-  that name satisfies the link and solo routes it to the exe).
+  Runtime plugins in the `RADAPTER_MUSL` build go through the solo ELF loader
+  (`dlopen`/`dlsym` on the static executable): the exe registers its own dynamic symbols
+  with solo (`src/plugin_provider.cpp`); a plugin is a plain libstdc++ DSO linked
+  `-nostdlib` that lists `libradapter-sdk.so` in DT_NEEDED (a stub target with that name
+  satisfies the link and solo routes it to the exe).
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
 - `RADAPTER_PQ` (default `ON`, forced `OFF` for `RADAPTER_STATIC`/`RADAPTER_MUSL`/`RADAPTER_SDK_ONLY`) —
   build the libpq SQL plugin (`plugins/pq/`).
@@ -397,7 +391,7 @@ from any `lua_State` via a registry lightuserdata key. Shutdown is cooperative: 
 
 Only **fundamental** Lua scripts are embedded: they live in `src/scripts/*.lua`, are
 compiled to bytecode by the `radapter-luac` host tool, and packed by the `radapter-embed`
-tool (`tools/embed/`, zstd) into one bundle linked in as `.S` `.incbin` (Unix) or an
+tool (`src/tools/embed.cpp`, zstd) into one bundle linked in as `.S` `.incbin` (Unix) or an
 RCDATA resource (Windows) — `src/embedded.cpp` reads it via `embedded::Find(name)`.
 Under JIT/cross builds the scripts ship as source; a cross build needs a host-built
 `radapter-embed` via `-DRADAPTER_EMBED_TOOL=<path>`.

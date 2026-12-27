@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Build the fully static radapter executables and the radapter_gui plugin:
-#   linux-x86_64    musl + static libc++, native clang
-#   linux-aarch64   musl + static libc++, cross-compiled with clang
+#   linux-x86_64    musl + Alpine static libstdc++, native clang
+#   linux-aarch64   musl + Alpine static libstdc++, cross-compiled with clang
 #
 # Qt is a glibc library: the GUI plugin is compiled against the target Qt
 # headers and links Qt dynamically, loaded at runtime through solo. Configure
-# points at Qt with CMAKE_PREFIX_PATH (see the Docker packaging scripts).
+# points at Qt with CMAKE_PREFIX_PATH and at the Alpine rootfs with
+# RADAPTER_ALPINE_SYSROOT (see the Docker packaging scripts).
 #
 # Artifacts land in ${OUT:-out/static}, build trees in
 # ${BUILD_ROOT:-out/static-build}. The cross builds use the host tools
@@ -63,7 +64,7 @@ build_linux_x86_64() {
         -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
         -DRADAPTER_MUSL=ON \
-        -DRADAPTER_PLUGINS_WITH_SOLO=ON \
+        -DRADAPTER_MIMALLOC=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_SQL_PLUGINS=sqlite \
         "${EXTRA_CMAKE_ARGS[@]}"
@@ -80,12 +81,12 @@ build_linux_aarch64() {
         extra+=("-DRADAPTER_MUSL_UAPI_DIR=$RADAPTER_MUSL_UAPI_DIR")
     fi
     configure_build "$dir" \
-        -DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/cmake/toolchain_musl_aarch64.cmake" \
+        -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchain/musl_aarch64.cmake" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
         -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
         -DRADAPTER_MUSL=ON \
-        -DRADAPTER_PLUGINS_WITH_SOLO=ON \
+        -DRADAPTER_MIMALLOC=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_SQL_PLUGINS=sqlite \
         -DRADAPTER_EMBED_TOOL="$EMBED_TOOL" \

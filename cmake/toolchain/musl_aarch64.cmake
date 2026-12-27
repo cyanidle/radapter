@@ -1,8 +1,8 @@
 # Cross toolchain: Linux aarch64, fully static musl (RADAPTER_MUSL=ON).
 #
 # The host clang compiles for aarch64-linux-musl; deps/StaticRuntime.cmake
-# builds the musl sysroot, compiler-rt builtins, libc++ and LuaJIT for the
-# target. No gcc cross toolchain is needed.
+# builds the musl sysroot, imports the Alpine libstdc++/libgcc for the target
+# and builds LuaJIT. No gcc cross toolchain is needed.
 #
 # Host tools needed: clang/clang++ (override with -DCMAKE_C_COMPILER /
 # -DCMAKE_CXX_COMPILER), lld (ld.lld in PATH), linux-libc-dev-arm64-cross

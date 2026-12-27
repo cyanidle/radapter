@@ -14,7 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
-#ifdef RADAPTER_PLUGINS_WITH_SOLO
+#ifdef RADAPTER_MUSL
 #include "dlfcn.h"
 #include "plugin_provider.hpp"
 #else
@@ -545,7 +545,7 @@ int radapter::RunPluginEntry(Instance* inst, PluginInit init, Value const* args,
     }
 }
 
-#if defined(RADAPTER_STATIC) && !defined(RADAPTER_PLUGINS_WITH_SOLO)
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
 
 int builtin::api::LoadPlugin(lua_State *)
 {
@@ -637,7 +637,7 @@ vector<string> candidateFiles(string const& path)
 
 void* radapter::OpenPluginLibrary(string const& name, string* error)
 {
-#ifdef RADAPTER_PLUGINS_WITH_SOLO
+#ifdef RADAPTER_MUSL
     RegisterExeSymbols();
 #endif
     vector<string> errors;
@@ -661,7 +661,7 @@ void* radapter::PluginLibrarySymbol(void* handle, char const* name)
 
 int builtin::api::LoadPlugin(lua_State *L)
 {
-#ifdef RADAPTER_PLUGINS_WITH_SOLO
+#ifdef RADAPTER_MUSL
     RegisterExeSymbols();
 #endif
     size_t len;

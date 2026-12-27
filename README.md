@@ -139,14 +139,13 @@ The shipped distribution is a set of DEBs assembled in Docker, per architecture
 
 | Package | Contents | Build environment |
 |---|---|---|
-| `radapter` | fully static `radapter` (musl + static libc++ + solo) and the Qt GUI plugin `/usr/lib/radapter/plugins/libradapter_gui.so` | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
-| `radapter-libpq` | `/usr/lib/radapter/plugins/libradapter_pq.so`, the libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libc++ 21 headers) |
+| `radapter` | fully static `radapter` (musl + Alpine static libstdc++ + solo) and the Qt GUI plugin `/usr/lib/radapter/plugins/libradapter_gui.so` | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
+| `radapter-libpq` | `/usr/lib/radapter/plugins/libradapter_pq.so`, the libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
 | `radapter-ros` | standalone `radapter-ros` executable bundled with ROS 2 (libstdc++, `/usr/lib/radapter/libradapter-sdk.so`, `/usr/lib/radapter/plugins/libradapter_ros.so`) | `scripts/Dockerfile.ros` (ros:jazzy) |
 
 `radapter` is fully static; Qt (glibc) and the libpq plugin are loaded at runtime
-through solo. Plugins are compiled against the LLVM 21 libc++ headers of the engine
-with `-nostdlib`, so their SDK/C++/libc symbols resolve from the executable. ROS 2 is
-libstdc++ throughout and cannot cross that boundary, so it ships as its own binary.
+through solo. Plugins are ordinary libstdc++ builds linked `-nostdlib`, so their
+SDK/C++/libc symbols resolve from the executable; ROS 2 ships as its own binary.
 
 ```bash
 scripts/packages.sh                     # all three packages, amd64 + arm64 -> out/packages/
@@ -271,9 +270,8 @@ its error.
 per-candidate resolution attempts are logged at debug level (category `plugin`).
 
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
-`RADAPTER_STATIC=OFF` (static SDK builds do not support runtime plugins unless
-built with `RADAPTER_MUSL=ON` + `RADAPTER_PLUGINS_WITH_SOLO=ON`, see
-[Fully static musl build](#fully-static-musl-build)). Install
+`RADAPTER_STATIC=OFF` (a static SDK only supports runtime plugins in the
+`RADAPTER_MUSL=ON` build, see [Fully static musl build](#fully-static-musl-build)). Install
 application plugins under `/usr/lib/radapter/plugins`. Their dependencies,
 including `libradapter-sdk.so`, must still be discoverable by the OS dynamic
 linker; plugin lookup does not configure dependency search paths.
@@ -294,36 +292,36 @@ JIT mode targets Lua 5.1. Embedded scripts ship as source rather than bytecode.
 
 ## Fully static musl build
 
-Clang only, Linux. musl 1.2.6, compiler-rt builtins, libc++/libc++abi/
-libunwind (from LLVM sources, 21.1.8) and LuaJIT are fetched and built from
-source; the result is a fully static executable (`ldd` reports "not a dynamic
-executable"). clang 20+ is required (the libc++ 21 headers need its builtins).
+Clang only, Linux. musl 1.2.6 (built from source with the glibc-TCB/compat
+layout solo needs) and LuaJIT; C++ comes from the Alpine Linux musl build of
+libstdc++/libgcc. No libc++; the result is a fully static executable (`ldd`
+reports "not a dynamic executable").
 
 ```bash
+scripts/alpine-sysroot.sh amd64 out/alpine-sysroot/amd64
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DRADAPTER_STATIC=ON \
     -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
     -DRADAPTER_MUSL=ON \
-    -DRADAPTER_PLUGINS_WITH_SOLO=ON \
+    -DRADAPTER_ALPINE_SYSROOT=$PWD/out/alpine-sysroot/amd64 \
     -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
     -DRADAPTER_SQL_PLUGINS=sqlite \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build build -j $(nproc)
 ```
 
-`RADAPTER_MUSL` implies `RADAPTER_STATIC` and static libc++ (there is no separate
-libc++ option), requires `RADAPTER_PREFER_SYSTEM_LIBS=OFF` and rejects the libpq
-and ROS 2 plugins. The GUI (`RADAPTER_GUI=ON`) is allowed with `RADAPTER_MUSL`
-only together with `RADAPTER_PLUGINS_WITH_SOLO=ON`: Qt is glibc/libstdc++ and is
-built as a runtime plugin loaded through solo. A local musl tarball can be passed
-as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`; `-DRADAPTER_LLVM_SOURCE_DIR=`
-points at a pre-extracted LLVM source tree instead of fetching the full tarball.
-
-`RADAPTER_PLUGINS_WITH_SOLO` enables runtime plugins (otherwise `RADAPTER_STATIC`
-disables them) by routing `dlopen`/`dlsym` through the [solo](https://github.com/pg83/solo)
-ELF loader: the executable exports its own symbols to solo, and plugins are
-`-nostdlib` DSOs resolving SDK symbols from it. The symbols are read from the
-executable's static symbol table, so do not strip the binary when using plugins.
+`RADAPTER_MUSL` implies `RADAPTER_STATIC`, requires
+`RADAPTER_ALPINE_SYSROOT` (an Alpine rootfs with `musl-dev libstdc++-dev gcc`,
+created by `scripts/alpine-sysroot.sh`), `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, and
+rejects the libpq and ROS 2 plugins. Runtime plugins always go through the
+[solo](https://github.com/cyanidle/solo) ELF loader (`dlopen`/`dlsym` on the static
+executable): compile every plugin as a normal libstdc++ DSO linked `-nostdlib`;
+the executable registers its own symbols with solo (`src/plugin_provider.cpp`),
+and plugin DSOs list `libradapter-sdk.so` in DT_NEEDED (a stub satisfies the
+link and solo routes it to the exe). The symbols are read from the executable's
+static symbol table, so do not strip the binary. Qt is glibc/libstdc++ and is
+built as a solo runtime plugin (GUI build). A local musl tarball can be passed
+as `-DRADAPTER_MUSL_TARBALL=/path/to/musl-1.2.6.tar.gz`.
 `-DRADAPTER_MIMALLOC=ON` swaps the allocator for mimalloc.
 
 ## Static builds
@@ -334,8 +332,8 @@ executables and the Qt GUI plugin into `out/static/` (build trees under
 
 | Target | Output | Toolchain |
 |---|---|---|
-| `linux-x86_64` | `radapter-linux-x86_64`, `libradapter_gui-linux-x86_64.so` | host clang, musl + static libc++ |
-| `linux-aarch64` | `radapter-linux-aarch64`, `libradapter_gui-linux-aarch64.so` | `scripts/cmake/toolchain_musl_aarch64.cmake`: host clang cross-compiles for aarch64-linux-musl |
+| `linux-x86_64` | `radapter-linux-x86_64`, `libradapter_gui-linux-x86_64.so` | host clang, musl + Alpine static libstdc++ |
+| `linux-aarch64` | `radapter-linux-aarch64`, `libradapter_gui-linux-aarch64.so` | `cmake/toolchain/musl_aarch64.cmake`: host clang cross-compiles for aarch64-linux-musl |
 
 The GUI plugin is compiled against Qt headers (point the configure at them with
 `EXTRA_CMAKE_ARGS="-DQt6_DIR=..."`; see `scripts/Dockerfile.static`) and links Qt
@@ -343,13 +341,12 @@ dynamically; solo loads it at runtime.
 
 Cross builds use the host-built tools (`radapter-embed`) from a separate host
 build dir (`$HOST_BUILD`, default `out/static-build/host`), configured and built
-on demand.
+on demand. All arm64 builds are true cross-compiles on amd64 — no emulation.
 
 Host tooling needed: `clang`/`clang++` (`CLANG`/`CLANGXX` override), `lld`; for
 aarch64 `linux-libc-dev-arm64-cross` (target kernel UAPI headers; or point
-`RADAPTER_MUSL_UAPI_DIR` at them). No gcc cross toolchain is needed — the aarch64
-target's compiler-rt builtins, crtbegin/crtend, libc++ and LuaJIT are built from
-the fetched LLVM and LuaJIT sources.
+`RADAPTER_MUSL_UAPI_DIR` at them) and an aarch64 Alpine sysroot
+(`scripts/alpine-sysroot.sh arm64 <dir>`, `EXTRA_CMAKE_ARGS="-DRADAPTER_ALPINE_SYSROOT=<dir>"`).
 
 ## Examples
 

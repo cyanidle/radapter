@@ -35,7 +35,8 @@ docker_build Dockerfile.static static
 docker_build Dockerfile.libpq libpq
 docker_build Dockerfile.ros ros
 
-mkdir -p "$OUT/packages"
+mkdir -p "$OUT/packages" "$OUT/bin"
 find "$OUT/static" "$OUT/libpq" "$OUT/ros" -name '*.deb' -exec cp -f {} "$OUT/packages/" \;
+find "$OUT/static" "$OUT/libpq" "$OUT/ros" -type f ! -name '*.deb' -exec cp -f {} "$OUT/bin/" \;
 echo "=== done ==="
-ls -la "$OUT/packages"
+ls -la "$OUT/packages" "$OUT/bin"

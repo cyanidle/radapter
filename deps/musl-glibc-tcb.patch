@@ -1,0 +1,59 @@
+diff -ruN musl-pristine/src/env/__init_tls.c musl-patched/src/env/__init_tls.c
+--- a/src/env/__init_tls.c	2026-03-20 17:40:00.000000000 +0200
++++ b/src/env/__init_tls.c	2026-12-27 20:19:44.464505634 +0200
+@@ -15,6 +15,9 @@
+ {
+ 	pthread_t td = p;
+ 	td->self = td;
++#ifndef TLS_ABOVE_TP
++	td->tcb = td;
++#endif
+ 	int r = __set_thread_area(TP_ADJ(p));
+ 	if (r < 0) return -1;
+ 	if (!r) libc.can_do_threads = 1;
+diff -ruN musl-pristine/src/internal/pthread_impl.h musl-patched/src/internal/pthread_impl.h
+--- a/src/internal/pthread_impl.h	2026-03-20 17:40:00.000000000 +0200
++++ b/src/internal/pthread_impl.h	2026-12-27 20:19:44.464466584 +0200
+@@ -18,17 +18,25 @@
+ struct pthread {
+ 	/* Part 1 -- these fields may be external or
+ 	 * internal (accessed via asm) ABI. Do not change. */
+-	struct pthread *self;
+ #ifndef TLS_ABOVE_TP
++	/* glibc x86_64 TCB layout: SoLo loads glibc-compiled shared objects
++	 * into this musl process, and their inline pthread_self()/stack guard
++	 * read TP+0x10 / TP+0x28. Keep tcb, dtv, self, sysinfo and canary at
++	 * the glibc offsets. */
++	struct pthread *tcb;
+ 	uintptr_t *dtv;
+-#endif
+-	struct pthread *prev, *next; /* non-ABI */
++	struct pthread *self;
++	uintptr_t _glibc_pad;
+ 	uintptr_t sysinfo;
+-#ifndef TLS_ABOVE_TP
+ #ifdef CANARY_PAD
+ 	uintptr_t canary_pad;
+ #endif
+ 	uintptr_t canary;
++	struct pthread *prev, *next; /* non-ABI */
++#else
++	struct pthread *self;
++	struct pthread *prev, *next; /* non-ABI */
++	uintptr_t sysinfo;
+ #endif
+ 
+ 	/* Part 2 -- implementation details, non-ABI. */
+diff -ruN musl-pristine/src/thread/pthread_create.c musl-patched/src/thread/pthread_create.c
+--- a/src/thread/pthread_create.c	2026-03-20 17:40:00.000000000 +0200
++++ b/src/thread/pthread_create.c	2026-12-27 20:19:44.464550394 +0200
+@@ -317,6 +317,9 @@
+ 	new->stack_size = stack - stack_limit;
+ 	new->guard_size = guard;
+ 	new->self = new;
++#ifndef TLS_ABOVE_TP
++	new->tcb = new;
++#endif
+ 	new->tsd = (void *)tsd;
+ 	new->locale = &libc.global_locale;
+ 	if (attr._a_detach) {

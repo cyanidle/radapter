@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 # radapter-libpq: the libpq SQL backend as a runtime plugin, built on Ubuntu
-# 20.04 (glibc 2.31) against the LLVM 21 libc++ headers the static engine is
-# built with, packaged as a DEB.
+# 20.04 (glibc 2.31) with libstdc++, packaged as a DEB. arm64 is a cross build
+# against an arm64 glibc 2.31 + libpq sysroot unpacked from ports debs.
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #       -f scripts/Dockerfile.libpq --output=out .
 ARG TARGETARCH
 
-FROM --platform=$TARGETPLATFORM ubuntu:20.04 AS builder
+FROM --platform=$BUILDPLATFORM ubuntu:20.04 AS builder
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
@@ -19,9 +19,33 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
     && echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
-        clang-21 libc++-21-dev cmake ninja-build make patch git \
+        clang-21 lld-21 libstdc++-10-dev cmake ninja-build make patch git \
         pkg-config libpq-dev dpkg-dev ca-certificates xz-utils file \
     && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eux; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        dpkg --add-architecture arm64; \
+        printf 'deb [arch=amd64] http://archive.ubuntu.com/ubuntu/ focal main universe\n\
+deb [arch=amd64] http://archive.ubuntu.com/ubuntu/ focal-updates main universe\n\
+deb [arch=amd64] http://security.ubuntu.com/ubuntu/ focal-security main universe\n\
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal main universe\n\
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-updates main universe\n\
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-security main universe\n' \
+            > /etc/apt/sources.list; \
+        apt-get update; \
+        mkdir -p /arm64debs /sysroot; \
+        apt-get install -y --no-install-recommends --download-only \
+            -o Dir::Cache::archives=/arm64debs \
+            libc6-dev:arm64 libpq-dev:arm64 libstdc++-10-dev:arm64; \
+        for deb in /arm64debs/*.deb; do \
+            case "$deb" in *_amd64.deb) continue ;; esac; \
+            dpkg-deb -x "$deb" /sysroot; \
+        done; \
+        ln -s ../../aarch64-linux-gnu/c++/10 /sysroot/usr/include/c++/10/aarch64-linux-gnu; \
+        rm -rf /arm64debs; \
+    fi
 
 COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
 RUN chmod +x /usr/local/bin/make-deb.sh
@@ -33,23 +57,32 @@ ARG BUILD_JOBS=4
 
 RUN --mount=type=cache,target=/cpm \
     set -eux; \
-    if [ "$TARGETARCH" = arm64 ]; then OUTLINE_ATOMICS="-mno-outline-atomics"; fi; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        CROSS="-DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain/gnu_aarch64.cmake -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib"; \
+        export RADAPTER_SYSROOT=/sysroot; \
+        OUTLINE_ATOMICS="-mno-outline-atomics"; \
+    else \
+        CROSS=""; \
+        OUTLINE_ATOMICS=""; \
+    fi; \
     cmake -G Ninja -B /build \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER=clang-21 \
         -DCMAKE_CXX_COMPILER=clang++-21 \
-        -DCMAKE_C_FLAGS="${OUTLINE_ATOMICS:-}" \
-        -DCMAKE_CXX_FLAGS="-stdlib=libc++ ${OUTLINE_ATOMICS:-}" \
+        -DCMAKE_C_FLAGS="${OUTLINE_ATOMICS}" \
+        -DCMAKE_CXX_FLAGS="${OUTLINE_ATOMICS}" \
         -DRADAPTER_PLUGIN_ONLY=pq \
-        -DRADAPTER_JIT=ON; \
+        -DRADAPTER_JIT=ON \
+        $CROSS; \
     cmake --build /build -j"$BUILD_JOBS" --target radapter_pq; \
-    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; else ARCH=amd64; fi; \
+    if [ "$TARGETARCH" = arm64 ]; then ARCH=arm64; NAME=linux-aarch64; else ARCH=amd64; NAME=linux-x86_64; fi; \
     PKG=/pkg; \
-    mkdir -p "$PKG/usr/lib/radapter/plugins"; \
+    mkdir -p "$PKG/usr/lib/radapter/plugins" /out; \
     cp /build/bin/libradapter_pq.so "$PKG/usr/lib/radapter/plugins/"; \
+    cp /build/bin/libradapter_pq.so "/out/libradapter_pq-$NAME.so"; \
     make-deb.sh /out "$PKG" radapter-libpq "$RADAPTER_VERSION" "$ARCH" \
         "radapter (>= $RADAPTER_VERSION), libpq5" \
         "libpq SQL backend plugin for radapter"
 
 FROM scratch AS pkg
-COPY --from=builder /out/*.deb /
+COPY --from=builder /out/ /

@@ -18,11 +18,21 @@ set(RPCXX_WITH_CODEGEN OFF CACHE BOOL "Build the rpcxx code generator" FORCE)
 CPMAddPackage(NAME rpcxx
   GITHUB_REPOSITORY Neolant-Service/rpcxx
   GIT_SHALLOW YES
-  VERSION 2.5
+  VERSION 2.6
   EXCLUDE_FROM_ALL YES
-  PATCHES
-    ./rpcxx-headers.patch
 )
+
+# Plugins see only the SDK headers, yet those pull out-of-line helpers from
+# fmt/fut. A static solo-host executable exports its symbols to plugins from
+# the ELF symtab, and lld turns hidden symbols local, so keep these libraries
+# exported; radapter's own code stays hidden behind RADAPTER_API.
+foreach(_exported_dep fmt rpcxx-future)
+    if (TARGET ${_exported_dep})
+        set_target_properties(${_exported_dep} PROPERTIES
+            CXX_VISIBILITY_PRESET default
+            VISIBILITY_INLINES_HIDDEN OFF)
+    endif()
+endforeach()
 
 if (RADAPTER_PLUGIN_ONLY)
     # plugins compile against the SDK headers only: no SDK library, no boost and
@@ -179,9 +189,6 @@ else()
   add_executable(radapter-luac EXCLUDE_FROM_ALL ${lua_luac})
   set_target_properties(radapter-luac PROPERTIES LINKER_LANGUAGE CXX)
   target_link_libraries(radapter-luac PRIVATE radapter-lua)
-  if (RADAPTER_MUSL)
-      target_link_libraries(radapter-luac PRIVATE ${RADAPTER_LIBCXX_LIBRARIES} m dl)
-  endif()
 endif()
 
 

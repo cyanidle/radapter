@@ -1,64 +1,63 @@
 # syntax=docker/dockerfile:1
-# Fully static radapter (musl + static libc++ + solo) and the radapter_gui Qt
-# plugin, packaged as the `radapter` DEB for linux/amd64 and linux/arm64.
+# Fully static radapter (musl + Alpine static libstdc++ + solo) and the
+# radapter_gui Qt plugin, packaged as the `radapter` DEB for linux/amd64 and
+# linux/arm64. arm64 is a cross build on the build platform; the Qt and Alpine
+# sysroots come from unpacked arm64 packages (no emulation).
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #       -f scripts/Dockerfile.static --output=out .
-#
-# The executable is static; the GUI plugin is compiled against the target's Qt
-# headers and links the distro Qt, loaded at runtime through solo (Qt is glibc).
 ARG TARGETARCH
 
-# Target-architecture Qt headers and shared libraries for the GUI plugin.
-FROM --platform=$TARGETPLATFORM ubuntu:24.04 AS target-qt
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev \
-        qt6-qpa-plugins \
-    && rm -rf /var/lib/apt/lists/*
+FROM --platform=$BUILDPLATFORM alpine:3.22 AS alpine-sysroot
+ARG TARGETARCH
+RUN set -eux; \
+    case "$TARGETARCH" in amd64) A=x86_64 ;; arm64) A=aarch64 ;; esac; \
+    mkdir -p /out/etc/apk && cp -a /etc/apk/. /out/etc/apk/; \
+    apk add --no-cache --allow-untrusted --root /out --initdb --no-scripts \
+        --arch "$A" musl-dev libstdc++-dev gcc; \
+    rm -rf /out/dev /out/media /out/mnt /out/proc /out/sys /out/tmp
 
-# Cross/host builder: clang + lld compile both targets.
 FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS builder
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
 # prefer IPv4: the container network has no usable IPv6 path and downloads stall
 RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
-RUN apt-get update && apt-get install -y --no-install-recommends \
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -eux; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        dpkg --add-architecture arm64; \
+        sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources; \
+        printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            > /etc/apt/sources.list.d/ubuntu-ports.sources; \
+    fi; \
+    apt-get update; \
+    if [ "$TARGETARCH" = arm64 ]; then \
+        mkdir -p /arm64debs /sysroot; \
+        apt-get install -y --no-install-recommends --download-only \
+            -o Dir::Cache::archives=/arm64debs \
+            qt6-base-dev:arm64 qt6-declarative-dev:arm64; \
+        for deb in /arm64debs/*.deb; do \
+            case "$deb" in *_amd64.deb) continue ;; esac; \
+            dpkg-deb -x "$deb" /sysroot; \
+        done; \
+        rm -rf /arm64debs; \
+    fi
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
         gnupg curl ca-certificates \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
-    && echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" > /etc/apt/sources.list.d/llvm.list \
+    && echo "deb [arch=amd64] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
         clang-21 lld-21 g++ cmake ninja-build make patch git python3 \
-        pkg-config dpkg-dev file xz-utils libgl-dev libegl-dev \
+        pkg-config dpkg-dev file libgl-dev libegl-dev \
         linux-libc-dev-arm64-cross \
-        qt6-base-dev-tools \
+        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=alpine-sysroot /out /alpine
 ENV LANG=C.UTF-8
 ENV CPM_SOURCE_CACHE=/cpm
-
-# Only the runtime components are needed; extracting the whole LLVM tree would
-# write 2.2 GB to the build filesystem.
-ARG LLVM_VERSION=21.1.8
-ARG LLVM_SHA256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
-RUN --mount=type=cache,target=/llvm-cache \
-    set -eux; \
-    TAR="/llvm-cache/llvm-project-${LLVM_VERSION}.src.tar.xz"; \
-    if [ ! -f "$TAR" ] || ! echo "${LLVM_SHA256}  $TAR" | sha256sum -c - 2>/dev/null; then \
-        rm -f "$TAR"; \
-        curl -4 -fsSL --retry 5 --retry-delay 2 --connect-timeout 20 --speed-time 30 --speed-limit 10000 \
-            -o "$TAR" \
-            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/llvm-project-${LLVM_VERSION}.src.tar.xz"; \
-        echo "${LLVM_SHA256}  $TAR" | sha256sum -c -; \
-    fi; \
-    mkdir -p /opt/llvm-project; \
-    tar -xJf "$TAR" -C /opt/llvm-project --strip-components=1 \
-        --exclude='*/libcxx/test/*' --exclude='*/libcxx/docs/*' --exclude='*/libcxx/benchmarks/*' \
-        --exclude='*/libc/test/*' --exclude='*/libc/docs/*' --exclude='*/libc/benchmarks/*' \
-        --exclude='*/compiler-rt/test/*' --exclude='*/libcxxabi/test/*' --exclude='*/libunwind/test/*' \
-        --wildcards '*/libcxx/*' '*/libcxxabi/*' '*/libunwind/*' '*/compiler-rt/*' \
-        '*/cmake/*' '*/runtimes/*' '*/third-party/*' '*/libc/*'
-
-COPY --from=target-qt /usr/ /sysroot/usr/
 
 COPY . /src
 COPY scripts/make-deb.sh /usr/local/bin/make-deb.sh
@@ -73,12 +72,13 @@ RUN --mount=type=cache,target=/cpm \
     set -eux; \
     cd /src; \
     if [ "$TARGETARCH" = arm64 ]; then \
-        cp -f /usr/lib/qt6/libexec/moc /sysroot/usr/lib/qt6/libexec/moc; \
-        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu -DPython3_EXECUTABLE=/usr/bin/python3 -DRADAPTER_LLVM_SOURCE_DIR=/opt/llvm-project -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
+        rm -rf /sysroot/usr/lib/qt6/bin /sysroot/usr/lib/qt6/libexec; \
+        cp -a /usr/lib/qt6/bin /usr/lib/qt6/libexec /sysroot/usr/lib/qt6/; \
+        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu -DPython3_EXECUTABLE=/usr/bin/python3 -DRADAPTER_ALPINE_SYSROOT=/alpine -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-aarch64; \
     else \
-        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DRADAPTER_LLVM_SOURCE_DIR=/opt/llvm-project" \
+        EXTRA_CMAKE_ARGS="-DRADAPTER_ALPINE_SYSROOT=/alpine" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-x86_64; \
     fi; \
@@ -94,4 +94,4 @@ RUN --mount=type=cache,target=/cpm \
         "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless"
 
 FROM scratch AS pkg
-COPY --from=builder /out/*.deb /
+COPY --from=builder /out/ /

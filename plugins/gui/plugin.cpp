@@ -154,8 +154,7 @@ void destroyApplication() {
 }
 
 void schedule(void (*fn)(void*), void* ctx) {
-    // QTimer::singleShot's functor overload takes a std::chrono duration, whose
-    // mangled name differs between Qt's libstdc++ and our libc++; use a timer object
+    // a timer object owned by qApp: teardown deletes pending posts
     auto* timer = new QTimer(qApp);
     timer->setSingleShot(true);
     QObject::connect(timer, &QTimer::timeout, qApp, [timer, fn, ctx]{
