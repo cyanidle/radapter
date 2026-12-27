@@ -649,7 +649,8 @@ nested described structs all compose recursively.
   schedule the work with `Post()` or call `Loop::Stop()` and let the driver loop go on.
 - `LuaValue` / `LuaUserData` (`include/radapter/value.hpp`) are RAII handles to Lua
   registry refs. `LuaFunction` (`function.hpp`) wraps a callable Lua value: `Call(args)`
-  (returns a `fut::Future`) and `CallNoWait(args, ctx)`.
+  returns a `fut::Future`, `Call(args, ctx)` calls on a fiber without waiting and logs an
+  uncaught error under `ctx`, `Call(args, onError)` does the same with a callback.
 - `async_helpers.hpp` bridges C++ `fut::Future`s to Lua: `MakeLuaPromise` /
   `ResolveLuaCallback` turn a future into a Lua promise. Workers like Redis
   expose async ops this way (`cache:Exec("GET test"):await()` in `tests/redis.lua`).

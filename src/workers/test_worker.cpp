@@ -58,7 +58,7 @@ public:
     void Call(std::optional<LuaFunction> fn) {
         if (fn) {
             auto* L = fn->_L;
-            fn->CallNoWait({Value::From(L, 1), Value::From(L, 2), Value::From(L, 3)}, "TestWorker");
+            fn->Call({Value::From(L, 1), Value::From(L, 2), Value::From(L, 3)}, "TestWorker");
         }
     }
 };

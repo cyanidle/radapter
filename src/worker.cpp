@@ -307,7 +307,7 @@ static void worker_notify(WorkerImpl* impl, Value const& msg, bool is_event) {
     LuaValue workerObj(listeners._L, RegistryRef, impl->workerSelfRef);
     try {
         LuaFunction::Global(w->_Inst->_L, "call_all")
-            .CallOnFiber({listeners, msg, workerObj},
+            .Call({listeners, msg, workerObj},
                 [w = WorkerHandle(w)](std::string_view err) {
                     if (w)
                         w->Error("Could not notify listeners: {}", err);

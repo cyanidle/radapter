@@ -29,9 +29,11 @@ struct RADAPTER_API LuaFunction : LuaValue {
     /// Calls on a fiber of the instance, reporting a lua error as its traceback through
     /// `onError`, which runs on that fiber - so it may raise before a synchronous entry
     /// returns. Nothing runs while the fiber is being torn down.
-    void CallOnFiber(vector<Value> args, fut::MoveFunc<void(std::string_view)> onError) const;
+    void Call(vector<Value> args, fut::MoveFunc<void(std::string_view)> onError) const;
 
-    void CallNoWait(vector<Value> args, std::string ctx) const;
+    /// Same, logging an uncaught error under the `ctx` category.
+    void Call(vector<Value> args, string ctx) const;
+
     fut::Future<Value> Call(vector<Value> args) const;
 };
 

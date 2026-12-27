@@ -23,7 +23,7 @@ static void pushPipable(lua_State* L, LuaValue& listeners) {
 static void callListeners(Instance* inst, LuaValue& listeners, Value const& ev) {
     if (!listeners) return;
     LuaFunction::Global(inst->LuaState(), "call_all")
-        .CallOnFiber({listeners, ev, Value{}}, [inst](std::string_view err) {
+        .Call({listeners, ev, Value{}}, [inst](std::string_view err) {
             inst->Error("tags", "call_all error: {}", err);
         });
 }
@@ -184,7 +184,7 @@ void TagRegistry::notifyTag(string const& tagName, Tag const& tag) {
     ev.Set("ts", Value::From(L, tag.ts));
 
     for (auto& fn : tag.subscribers) {
-        fn.CallNoWait({ev}, "tags");
+        fn.Call({ev}, "tags");
     }
 
     callListeners(_inst, changedListeners, ev);       // tags.changed

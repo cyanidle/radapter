@@ -315,7 +315,7 @@ public:
                             members->fini_function(ros_msg);
                             auto it = w->m_config.subs.value.find(topic);
                             if (it != w->m_config.subs.value.end() && it->second.handler) {
-                                it->second.handler->CallNoWait({value}, "ros");
+                                it->second.handler->Call({value}, "ros");
                             }
                             w->SendMsgField(topic, value);
                         } catch (std::exception& e) {

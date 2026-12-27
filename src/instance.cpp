@@ -384,7 +384,7 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
             d->insideLogHandler = false;
         };
         Fibers()->Run([drop = defer{cleanup}, self = std::move(handler), record](Fiber*) {
-            self.CallNoWait({record}, "log handler");
+            self.Call({record}, "log handler");
         });
     }
 } catch (std::exception& e) {
@@ -518,7 +518,7 @@ static void installHttpSearcher(lua_State* L)
 static void runChunkOnFiber(lua_State* L, string what)
 {
     LuaFunction chunk(L, ConsumeTop);
-    chunk.CallOnFiber({}, [what = std::move(what)](std::string_view err) {
+    chunk.Call({}, [what = std::move(what)](std::string_view err) {
         Raise("{} error:\n\t{}", what, err);
     });
 }
@@ -624,7 +624,7 @@ void Instance::Shutdown(unsigned int timeout)
     Warn("radapter", "Shutting down...");
     for (auto& fn : d->shutdownHandlers) {
         try {
-            fn.CallNoWait({}, "on_shutdown");
+            fn.Call({}, "on_shutdown");
         } catch (ForcedShutdown const&) {
             // a handler may request exit (os.exit); the sequence still has to finish
         }

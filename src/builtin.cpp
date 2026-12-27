@@ -357,7 +357,7 @@ static int timer(lua_State* L, bool oneshot) {
     auto func = LuaFunction(L, 2);
     auto* loop = inst->GetLoop();
     auto id = loop->StartTimer(uint64_t(period), [inst, t, f = std::move(func)]() mutable {
-        f.CallNoWait({}, "timers");
+        f.Call({}, "timers");
         if (t->single && t->id) {
             inst->_GetPrivate()->luaTimers.erase(t->id);
             if (t->ref != LUA_NOREF) {
