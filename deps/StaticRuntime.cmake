@@ -360,7 +360,8 @@ function(radapter_setup_static_runtime)
     if (CMAKE_CROSSCOMPILING OR NOT "${CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "${CMAKE_SYSTEM_PROCESSOR}")
         set(radapter_cross TRUE)
     endif()
-    if (RADAPTER_GUI AND NOT RADAPTER_PLUGINS_WITH_SOLO)
+    # AUTO is resolved later by the Qt probe (to OFF here when solo is absent)
+    if (RADAPTER_GUI AND NOT RADAPTER_GUI STREQUAL "AUTO" AND NOT RADAPTER_PLUGINS_WITH_SOLO)
         message(FATAL_ERROR "RADAPTER_GUI with RADAPTER_MUSL requires "
             "RADAPTER_PLUGINS_WITH_SOLO=ON (Qt is linked against libstdc++ and glibc, "
             "so it can only be loaded at runtime through solo)")

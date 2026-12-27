@@ -89,7 +89,9 @@ RUN --mount=type=cache,target=/cpm \
     cp "/out/libradapter_gui-$NAME.so" "$PKG/usr/lib/radapter/plugins/libradapter_gui.so"; \
     make-deb.sh /out "$PKG" radapter "$RADAPTER_VERSION" "$ARCH" \
         "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtcore, qml6-module-qt-labs-settings, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtcharts" \
-        "Fully static radapter runtime with the Qt GUI plugin"
+        "Fully static radapter runtime with the Qt GUI plugin" \
+        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless" \
+        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless"
 
 FROM scratch AS pkg
 COPY --from=builder /out/*.deb /
