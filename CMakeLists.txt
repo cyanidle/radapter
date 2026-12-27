@@ -14,9 +14,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
-set(CMAKE_C_VISIBILITY_PRESET hidden)
-set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 
 option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
@@ -32,6 +29,19 @@ option(RADAPTER_PLUGINS_WITH_SOLO
     "Load plugins through the solo ELF loader (requires RADAPTER_MUSL)" OFF)
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
 set(RADAPTER_PLUGIN_ONLY "" CACHE STRING "Build only the listed plugins against the SDK headers (semicolon list: pq, ros); skips the SDK library, executable and tests")
+
+# A static executable that loads plugins through solo exports its static
+# symbol table to the loader: with hidden visibility lld turns those symbols
+# local and solo cannot resolve deps (fmt, libc++, ...) from the plugin.
+if (RADAPTER_MUSL AND RADAPTER_PLUGINS_WITH_SOLO)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN OFF)
+    set(CMAKE_C_VISIBILITY_PRESET default)
+    set(CMAKE_CXX_VISIBILITY_PRESET default)
+else()
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+endif()
 
 # Builtin backend plugins are linked into radapter-sdk; excluded plugins are not
 # compiled and their dependencies are not required.
@@ -95,6 +105,13 @@ if (NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
 endif()
 if (NOT CMAKE_LIBRARY_OUTPUT_DIRECTORY)
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endif()
+
+include(deps/StaticRuntime.cmake)
+if (NOT RADAPTER_PLUGIN_ONLY)
+    radapter_setup_static_runtime()
+    list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
+    include(deps/Ssl.cmake)
 endif()
 
 if (NOT RADAPTER_PLUGIN_ONLY)
@@ -166,12 +183,6 @@ else()
     set(RADAPTER_GUI OFF)
 endif()
 
-include(deps/StaticRuntime.cmake)
-if (NOT RADAPTER_PLUGIN_ONLY)
-    radapter_setup_static_runtime()
-    list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
-    include(deps/Ssl.cmake)
-endif()
 add_subdirectory(deps)
 
 get_build_identity(RADAPTER)

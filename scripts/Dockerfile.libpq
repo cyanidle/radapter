@@ -33,11 +33,13 @@ ARG BUILD_JOBS=4
 
 RUN --mount=type=cache,target=/cpm \
     set -eux; \
+    if [ "$TARGETARCH" = arm64 ]; then OUTLINE_ATOMICS="-mno-outline-atomics"; fi; \
     cmake -G Ninja -B /build \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER=clang-21 \
         -DCMAKE_CXX_COMPILER=clang++-21 \
-        -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+        -DCMAKE_C_FLAGS="${OUTLINE_ATOMICS:-}" \
+        -DCMAKE_CXX_FLAGS="-stdlib=libc++ ${OUTLINE_ATOMICS:-}" \
         -DRADAPTER_PLUGIN_ONLY=pq \
         -DRADAPTER_JIT=ON; \
     cmake --build /build -j"$BUILD_JOBS" --target radapter_pq; \

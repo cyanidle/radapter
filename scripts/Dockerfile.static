@@ -74,7 +74,7 @@ RUN --mount=type=cache,target=/cpm \
     cd /src; \
     if [ "$TARGETARCH" = arm64 ]; then \
         cp -f /usr/lib/qt6/libexec/moc /sysroot/usr/lib/qt6/libexec/moc; \
-        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DRADAPTER_LLVM_SOURCE_DIR=/opt/llvm-project -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
+        EXTRA_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=/sysroot/usr -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu -DPython3_EXECUTABLE=/usr/bin/python3 -DRADAPTER_LLVM_SOURCE_DIR=/opt/llvm-project -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
             scripts/static-packages.sh linux-aarch64; \
     else \

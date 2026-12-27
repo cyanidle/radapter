@@ -231,6 +231,7 @@ function(radapter_build_builtins llvm rt triple arch sysroot out_resource)
                 "-DCMAKE_ASM_COMPILER_TARGET=${triple}"
                 -DCMAKE_SYSTEM_NAME=Linux "-DCMAKE_SYSTEM_PROCESSOR=${arch}"
                 "-DCMAKE_C_FLAGS=--sysroot=${sysroot}"
+                "-DCMAKE_CXX_FLAGS=--sysroot=${sysroot}"
                 "-DCMAKE_ASM_FLAGS=--sysroot=${sysroot}"
                 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
                 -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON)

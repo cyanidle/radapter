@@ -3,10 +3,10 @@
 #include "radapter_info.hpp"
 
 #if !defined(RADAPTER_API)
-#  if defined(RADAPTER_STATIC)
-#    define RADAPTER_API
-#  elif defined(_WIN32)
-#    ifdef RADAPTER_BUILDING
+#  if defined(_WIN32)
+#    if defined(RADAPTER_STATIC)
+#      define RADAPTER_API
+#    elif defined(RADAPTER_BUILDING)
 #      define RADAPTER_API __declspec(dllexport)
 #    else
 #      define RADAPTER_API __declspec(dllimport)
