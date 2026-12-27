@@ -3,7 +3,8 @@
 #include "instance_impl.hpp"
 #include "glua/glua.hpp"
 #include "worker_impl.hpp"
-#include "tags.hpp"
+#include "builtin.hpp"
+#include "radapter/tags.hpp"
 
 namespace radapter
 {
@@ -432,6 +433,42 @@ void Instance::RegisterWorker(const char* name, Factory factory, ExtraMethods co
     glua::Push(L, FactoryContext{name, factory, extra});
     lua_pushcclosure(L, builtin::protect<workerFactory>, 1);
     lua_setglobal(L, name);
+}
+
+Value WorkerToLua(lua_State* L, Worker* w)
+{
+    if (!w || w->_luaSelfRef == LUA_NOREF) {
+        return Value::From(L, nullptr);
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, w->_luaSelfRef);
+    return Value(L, ConsumeTop);
+}
+
+Worker* WorkerFromLua(Value const& v)
+{
+    if (!v.IsValid() || v.IsNil()) {
+        return nullptr;
+    }
+    auto* L = v.Lua();
+    if (!lua_checkstack(L, 3)) {
+        Raise("WorkerFromLua: no Lua stack space");
+    }
+    v.Push(L);
+    auto idx = lua_gettop(L);
+    auto isWorker = lua_getmetatable(L, idx);
+    if (isWorker) {
+        lua_getfield(L, -1, "__marker");
+        isWorker = lua_type(L, -1) == LUA_TLIGHTUSERDATA
+            && lua_touserdata(L, -1) == &builtin::workers::Marker;
+        lua_pop(L, 2);
+    }
+    Worker* res = nullptr;
+    if (isWorker) {
+        auto* impl = static_cast<WorkerImpl*>(lua_touserdata(L, idx));
+        res = impl->self.data();
+    }
+    lua_pop(L, 1);
+    return res;
 }
 
 } //radapter

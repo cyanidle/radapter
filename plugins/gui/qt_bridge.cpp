@@ -1,7 +1,5 @@
 #include "radapter/radapter.hpp"
 #include "qt_bridge.hpp"
-#include "builtin.hpp"
-#include "worker_impl.hpp"
 #include "glua/glua.hpp"
 #include <QStringDecoder>
 
@@ -9,13 +7,13 @@ using namespace radapter;
 using namespace glua;
 
 static void pushQStr(lua_State* L, QString const& str) {
-    auto std = str.toStdString();
-    lua_pushlstring(L, std.data(), std.size());
+    auto u8 = str.toUtf8();
+    lua_pushlstring(L, u8.constData(), size_t(u8.size()));
 }
 
 static QString toStrOrBinary(lua_State* L, int idx) {
     size_t len;
-    auto s = luaL_tolstring(L, idx, &len);
+    auto s = radapter::compat::luaL_tolstring(L, idx, &len);
     lua_pop(L, 1);
     QStringDecoder utf8("UTF-8");
     QString res = utf8(QByteArrayView(s, static_cast<qsizetype>(len)));
@@ -99,10 +97,10 @@ static QVariant toQVar(lua_State* L, int idx) {
         return QVariant::fromValue(LuaFunction(L, idx));
     }
     case LUA_TUSERDATA: {
-        if (auto b = builtin::help::testBytes(L, idx)) {
+        if (auto b = TestBytes(L, idx)) {
             return QByteArray(reinterpret_cast<char const*>(b->data()), qsizetype(b->size()));
         }
-        if (auto* w = builtin::help::ToWorker(Value(L, idx))) {
+        if (auto* w = WorkerFromLua(Value(L, idx))) {
             return QVariant::fromValue(w);
         }
         return QVariant::fromValue(LuaUserData(L, idx));
@@ -206,7 +204,7 @@ void glua::Push(lua_State* L, QVariant const& val) {
     }
     case QMetaType::QByteArray: {
         auto ba = val.toByteArray();
-        builtin::help::pushBytes(L, Bytes(ba.constData(), size_t(ba.size())));
+        PushBytes(L, Bytes(ba.constData(), size_t(ba.size())));
         break;
     }
     case QMetaType::QStringList: {
@@ -226,7 +224,7 @@ void glua::Push(lua_State* L, QVariant const& val) {
         } else if (auto v = val.value<LuaValue>()) {
             v.Push(L);
         } else if (auto w = val.value<Worker*>()) {
-            builtin::help::FromWorker(L, w).Push(L);
+            WorkerToLua(L, w).Push(L);
         } else {
             lua_pushnil(L);
         }

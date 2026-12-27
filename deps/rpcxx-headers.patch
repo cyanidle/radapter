@@ -1,0 +1,25 @@
+--- a/CMakeLists.txt	2026-12-27 11:53:01.690570825 +0200
++++ b/CMakeLists.txt	2026-12-27 11:53:03.979513772 +0200
+@@ -45,7 +45,9 @@
+ include(cmake/RPCXXCodegen.cmake)
+ include(cmake/CPM.cmake)
+ 
+-CPMAddPackage("gh:p-ranav/argparse@3.0")
++if(RPCXX_WITH_CODEGEN)
++  CPMAddPackage("gh:p-ranav/argparse@3.0")
++endif()
+ CPMAddPackage("gh:fmtlib/fmt#11.0.2")
+ CPMAddPackage("gh:cyanidle/describe@3.1")
+ 
+@@ -88,7 +90,10 @@
+     DOWNLOAD_ONLY YES
+ )
+ 
+-target_include_directories(rpcxx-json PRIVATE ${rapidjson_SOURCE_DIR}/include)
++# json_view headers include rapidjson, so consumers of rpcxx-json's headers
++# need its include directory too; downstream projects get it from the
++# rpcxx-json target's INTERFACE_INCLUDE_DIRECTORIES instead of guessing.
++target_include_directories(rpcxx-json PUBLIC ${rapidjson_SOURCE_DIR}/include)
+ 
+ if(RPCXX_WITH_TESTS)
+     CPMAddPackage("gh:doctest/doctest@2.4.11")

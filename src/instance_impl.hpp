@@ -7,13 +7,7 @@
 #include "radapter/loop.hpp"
 #include "radapter/can.hpp"
 #include "radapter/sql.hpp"
-#include "tags.hpp"
-
-#ifdef RADAPTER_GUI
-#include <QObject>
-#include <QPointer>
-class QQuickItem;
-#endif
+#include "radapter/tags.hpp"
 
 struct radapter::Instance::Impl {
     Instance* self;
@@ -53,12 +47,6 @@ struct radapter::Instance::Impl {
     // non-empty when the running script was loaded over HTTP; base URL that relative
     // `require` paths resolve against.
     string scriptBaseUrl;
-#ifdef RADAPTER_GUI
-    QPointer<QObject> guiRecordFilter;
-    // non-window QQuickItem roots from QML{} workers with an Item-rooted QML file;
-    // QML_Tester searches these when there is no QQuickWindow to search through
-    std::vector<QPointer<QQuickItem>> guiItems;
-#endif
 
     static int luaLog(lua_State* L);
     static int log_level(lua_State* L);

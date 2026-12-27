@@ -7,7 +7,6 @@ namespace radapter
 
 #cmakedefine CMAKE_CROSSCOMPILING
 #cmakedefine RADAPTER_JIT
-#cmakedefine RADAPTER_GUI 1
 #cmakedefine RADAPTER_STATIC
 
 constexpr int VerMajor = @RADAPTER_VERSION_MAJOR@;
@@ -24,8 +23,8 @@ constexpr bool JIT =
 #else
     false;
 #endif
-constexpr bool GUI = 
-#ifdef RADAPTER_GUI
+constexpr bool GUI =
+#if @RADAPTER_GUI_BOOL@
     true;
 #else
     false;

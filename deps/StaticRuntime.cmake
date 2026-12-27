@@ -1,16 +1,18 @@
 # Fully static runtimes, fetched from source and built as part of the build:
 #
-#   RADAPTER_STATIC_LIBCXX  compile with Clang and link C++ statically against a
-#                           libc++ built from LLVM sources for the target libc
 #   RADAPTER_MUSL           target musl libc (built from musl sources into a
-#                           sysroot) and link a fully static executable; implies
-#                           RADAPTER_STATIC_LIBCXX
+#                           sysroot) and link a fully static executable. C++
+#                           is linked statically against a libc++ built from
+#                           LLVM sources for musl: a musl build cannot use the
+#                           system libstdc++. Requires Clang.
 #   RADAPTER_PLUGINS_WITH_SOLO
 #                           only with RADAPTER_MUSL: route dlopen/dlsym through
-#                           the solo ELF loader (https://github.com/pg83/solo)
+#                           the solo ELF loader (https://github.com/pg83/solo).
+#                           Qt is a glibc library and can only be loaded at
+#                           runtime through solo, so a GUI musl build needs it.
 #
-# All of them require Clang and a headless build: the system Qt is linked
-# against libstdc++/glibc and cannot be mixed with static libc++ or musl.
+# The system Qt is linked against libstdc++/glibc and cannot be linked into a
+# static binary; a GUI musl build loads it through solo as a runtime plugin.
 #
 # The sources are fetched at configure time (CPM); compiling musl, libc++ and
 # LuaJIT runs as custom commands in the build graph. Every other target gets
@@ -19,6 +21,7 @@
 # CMakeLists.txt), so a parallel build cannot compile anything before its
 # libc / C++ runtime headers exist.
 
+set(RADAPTER_DEPS_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(RADAPTER_MUSL_VERSION "1.2.6")
 set(RADAPTER_MUSL_SHA256 "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a")
 set(RADAPTER_LLVM_VERSION "21.1.8")
@@ -126,6 +129,9 @@ function(radapter_build_musl out_sysroot out_source out_obj triple arch cross)
         if (NOT EXISTS "${source}/config.mak")
             file(MAKE_DIRECTORY "${extract}")
             radapter_exec("${extract}" ${CMAKE_COMMAND} -E tar xzf "${tarball}")
+            # glibc-compiled objects (loaded through solo) read pthread_self()
+            # inlined from the TCB at offset 0x10; mirror that slot in musl
+            radapter_exec("${source}" patch -p1 -s -i "${RADAPTER_DEPS_DIR}/musl-glibc-self.patch")
             if (cross)
                 radapter_exec("${source}" ${CMAKE_COMMAND} -E env
                     "CC=${CMAKE_C_COMPILER} --target=${triple}"
@@ -327,51 +333,39 @@ function(radapter_libcxx_commands llvm rt target_flags link_flags musl cross arc
 endfunction()
 
 function(radapter_setup_static_runtime)
-    if (NOT RADAPTER_STATIC_LIBCXX AND NOT RADAPTER_MUSL AND NOT RADAPTER_PLUGINS_WITH_SOLO)
+    if (NOT RADAPTER_MUSL)
+        if (RADAPTER_PLUGINS_WITH_SOLO)
+            message(FATAL_ERROR "RADAPTER_PLUGINS_WITH_SOLO requires RADAPTER_MUSL=ON "
+                "(solo is the ELF loader for a fully static musl binary)")
+        endif()
         return()
     endif()
-    if (RADAPTER_MUSL)
-        set(RADAPTER_STATIC_LIBCXX ON CACHE BOOL "" FORCE)
-    endif()
-    if (RADAPTER_PLUGINS_WITH_SOLO AND NOT RADAPTER_MUSL)
-        message(FATAL_ERROR "RADAPTER_PLUGINS_WITH_SOLO requires RADAPTER_MUSL=ON "
-            "(solo is the ELF loader for a fully static musl binary)")
-    endif()
-    if ((RADAPTER_MUSL OR RADAPTER_PLUGINS_WITH_SOLO) AND NOT RADAPTER_STATIC)
-        message(FATAL_ERROR "RADAPTER_MUSL and RADAPTER_PLUGINS_WITH_SOLO require RADAPTER_STATIC=ON "
+    if (NOT RADAPTER_STATIC)
+        message(FATAL_ERROR "RADAPTER_MUSL requires RADAPTER_STATIC=ON "
             "(the executable links the SDK statically)")
     endif()
     if (NOT UNIX OR APPLE)
-        message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX and RADAPTER_MUSL are Linux-only")
+        message(FATAL_ERROR "RADAPTER_MUSL is Linux-only")
     endif()
     if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX and RADAPTER_MUSL require Clang; "
+        message(FATAL_ERROR "RADAPTER_MUSL requires Clang; "
             "configure with -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++")
     endif()
     set(radapter_cross FALSE)
     if (CMAKE_CROSSCOMPILING OR NOT "${CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "${CMAKE_SYSTEM_PROCESSOR}")
         set(radapter_cross TRUE)
     endif()
-    if (radapter_cross AND NOT RADAPTER_MUSL)
-        message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX cross-compiling is only supported with "
-            "RADAPTER_MUSL=ON (the target needs its own musl sysroot)")
+    if (RADAPTER_GUI AND NOT RADAPTER_PLUGINS_WITH_SOLO)
+        message(FATAL_ERROR "RADAPTER_GUI with RADAPTER_MUSL requires "
+            "RADAPTER_PLUGINS_WITH_SOLO=ON (Qt is linked against libstdc++ and glibc, "
+            "so it can only be loaded at runtime through solo)")
     endif()
-    if (RADAPTER_GUI)
-        message(FATAL_ERROR "RADAPTER_STATIC_LIBCXX and RADAPTER_MUSL require a headless build; "
-            "pass -DRADAPTER_GUI=OFF (Qt is linked against libstdc++ and the system libc)")
+    if (RADAPTER_PREFER_SYSTEM_LIBS)
+        message(FATAL_ERROR "RADAPTER_MUSL cannot use system libraries (they use the system glibc); "
+            "pass -DRADAPTER_PREFER_SYSTEM_LIBS=OFF")
     endif()
-    if (RADAPTER_MUSL)
-        if (RADAPTER_PREFER_SYSTEM_LIBS)
-            message(FATAL_ERROR "RADAPTER_MUSL cannot use system libraries (they use the system glibc); "
-                "pass -DRADAPTER_PREFER_SYSTEM_LIBS=OFF")
-        endif()
-        if ("pq" IN_LIST RADAPTER_SQL_PLUGINS)
-            message(FATAL_ERROR "RADAPTER_MUSL cannot use the pq plugin (libpq is the system glibc build); "
-                "pass -DRADAPTER_SQL_PLUGINS=sqlite")
-        endif()
-        if (RADAPTER_ROS2)
-            message(FATAL_ERROR "RADAPTER_MUSL cannot build the ROS2 plugin")
-        endif()
+    if (RADAPTER_ROS2)
+        message(FATAL_ERROR "RADAPTER_MUSL cannot build the ROS2 plugin")
     endif()
 
     set(rt "${RADAPTER_RUNTIME_DIR}")
@@ -391,29 +385,25 @@ function(radapter_setup_static_runtime)
     set(musl_arch "")
     set(target_flags "")
     set(link_flags "")
-    set(musl_libc OFF)
-    if (RADAPTER_MUSL)
-        set(musl_libc ON)
-        radapter_musl_triple(musl_triple musl_arch)
-        radapter_build_musl(musl_sysroot musl_source musl_obj
-            "${musl_triple}" "${musl_arch}" "${radapter_cross}")
-        if (radapter_cross)
-            string(JOIN " " target_flags
-                "--target=${musl_triple}" "--sysroot=${musl_sysroot}")
-            radapter_build_builtins("${llvm_source}" "${rt}"
-                "${musl_triple}" "${musl_arch}" "${musl_sysroot}" clang_resource_dir)
-            string(APPEND target_flags " -resource-dir=${clang_resource_dir}")
-            set(link_flags "${target_flags} -fuse-ld=lld -rtlib=compiler-rt -unwindlib=none -static")
-        else()
-            string(JOIN " " target_flags
-                "--target=${musl_triple}" "--sysroot=${musl_sysroot}" "--gcc-toolchain=/usr")
-            set(link_flags "${target_flags} -static")
-        endif()
-        message(STATUS "radapter: musl ${RADAPTER_MUSL_VERSION} (${musl_triple}) -> ${musl_sysroot}")
+    radapter_musl_triple(musl_triple musl_arch)
+    radapter_build_musl(musl_sysroot musl_source musl_obj
+        "${musl_triple}" "${musl_arch}" "${radapter_cross}")
+    if (radapter_cross)
+        string(JOIN " " target_flags
+            "--target=${musl_triple}" "--sysroot=${musl_sysroot}")
+        radapter_build_builtins("${llvm_source}" "${rt}"
+            "${musl_triple}" "${musl_arch}" "${musl_sysroot}" clang_resource_dir)
+        string(APPEND target_flags " -resource-dir=${clang_resource_dir}")
+        set(link_flags "${target_flags} -fuse-ld=lld -rtlib=compiler-rt -unwindlib=none -static")
+    else()
+        string(JOIN " " target_flags
+            "--target=${musl_triple}" "--sysroot=${musl_sysroot}" "--gcc-toolchain=/usr")
+        set(link_flags "${target_flags} -static")
     endif()
+    message(STATUS "radapter: musl ${RADAPTER_MUSL_VERSION} (${musl_triple}) -> ${musl_sysroot}")
 
     radapter_libcxx_commands("${llvm_source}" "${rt}/libcxx" "${target_flags}" "${link_flags}"
-        "${musl_libc}" "${radapter_cross}" "${musl_arch}"
+        ON "${radapter_cross}" "${musl_arch}"
         libcxx_includes libcxx_libraries)
     add_dependencies(radapter_runtime_build radapter_runtime_libcxx)
     message(STATUS "radapter: libc++ ${RADAPTER_LLVM_VERSION} (${rt}/libcxx)")
@@ -422,25 +412,18 @@ function(radapter_setup_static_runtime)
     # the same target libc and standard library as radapter itself. The base
     # values are kept so a reconfigure replaces the appended part instead of
     # growing it.
+    set(libcxx_include_flags "")
+    foreach (dir IN LISTS libcxx_includes)
+        string(APPEND libcxx_include_flags " -I${dir}")
+    endforeach()
     set(c_flags_extra "${target_flags}")
-    set(cxx_flags_extra "${target_flags}")
+    set(cxx_flags_extra "${target_flags} -nostdinc++${libcxx_include_flags}")
     set(asm_flags_extra "${target_flags}")
-    set(exe_link_extra "${link_flags}")
-    set(shared_link_extra "${target_flags}")
-    set(module_link_extra "${target_flags}")
-    set(cxx_std_libs_extra "")
-    if (RADAPTER_STATIC_LIBCXX)
-        set(libcxx_include_flags "")
-        foreach (dir IN LISTS libcxx_includes)
-            string(APPEND libcxx_include_flags " -I${dir}")
-        endforeach()
-        string(REPLACE ";" " " libcxx_libs_str "${libcxx_libraries}")
-        set(cxx_flags_extra "${target_flags} -nostdinc++${libcxx_include_flags}")
-        set(exe_link_extra "${link_flags} -nostdlib++")
-        set(shared_link_extra "${target_flags} -nostdlib++")
-        set(module_link_extra "${target_flags} -nostdlib++")
-        set(cxx_std_libs_extra "${libcxx_libs_str} -lm -ldl")
-    endif()
+    set(exe_link_extra "${link_flags} -nostdlib++")
+    # shared objects are plugins: the SDK/libc++ symbols they import resolve
+    # from the executable through solo, so they link no C++ runtime of their own
+    set(shared_link_extra "${target_flags} -nostdlib++ -fuse-ld=lld")
+    set(module_link_extra "${target_flags} -nostdlib++ -fuse-ld=lld")
 
     macro(_radapter_apply_rt_flags var extra)
         if (NOT DEFINED RADAPTER_RT_BASE_${var})
@@ -455,7 +438,6 @@ function(radapter_setup_static_runtime)
     _radapter_apply_rt_flags(CMAKE_EXE_LINKER_FLAGS "${exe_link_extra}")
     _radapter_apply_rt_flags(CMAKE_SHARED_LINKER_FLAGS "${shared_link_extra}")
     _radapter_apply_rt_flags(CMAKE_MODULE_LINKER_FLAGS "${module_link_extra}")
-    _radapter_apply_rt_flags(CMAKE_CXX_STANDARD_LIBRARIES "${cxx_std_libs_extra}")
 
     set(RADAPTER_MUSL_SYSROOT "${musl_sysroot}" PARENT_SCOPE)
     set(RADAPTER_MUSL_SOURCE_DIR "${musl_source}" PARENT_SCOPE)
@@ -480,6 +462,8 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
     CPMAddPackage(NAME solo
         URL "https://github.com/pg83/solo/archive/${RADAPTER_SOLO_COMMIT}.tar.gz"
         URL_HASH SHA256=${RADAPTER_SOLO_SHA256}
+        PATCHES
+            "${RADAPTER_DEPS_DIR}/solo-deadline-null.patch"
         DOWNLOAD_ONLY YES)
     set(solo_src "${solo_SOURCE_DIR}")
     set(solo_build "${RADAPTER_RUNTIME_DIR}/solo")

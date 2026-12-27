@@ -25,16 +25,7 @@
 #include <unistd.h>
 #endif
 
-#ifdef RADAPTER_GUI
-#include <QCoreApplication>
-#include <QApplication>
-#include <QGuiApplication>
-#include <QTimer>
-#include <QSocketNotifier>
-#include <QJsonDocument>
-#include <QFile>
-#include <uv.h>
-#endif
+#include "radapter/gui_driver.hpp"
 
 using namespace efsw;
 using std::vector;
@@ -81,69 +72,6 @@ static void reexec() {
     std::perror("# Re-exec failed");
 #endif
 }
-
-#ifdef RADAPTER_GUI
-// Drives the instance's libuv loop from the Qt event loop while the remaining Qt
-// workers still need QCoreApplication. The backend fd wakes on uv events; a Qt
-// timer reproduces uv_backend_timeout for uv timers.
-class UvPump : public QObject {
-public:
-    void attach(radapter::Loop* l) {
-        loop = l;
-        timer = new QTimer(this);
-        timer->setSingleShot(true);
-        QObject::connect(timer, &QTimer::timeout, this, [this]{ run(); });
-        int fd = uv_backend_fd(loop->Handle());
-        if (fd >= 0) {
-            notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
-            QObject::connect(notifier, &QSocketNotifier::activated, this, [this]{ run(); });
-        } else {
-            poll = true;
-        }
-        loop->SetWakeup([this]{ schedule(); });
-        schedule();
-    }
-    void detach() {
-        if (!loop) {
-            return;
-        }
-        loop->SetWakeup({});
-        delete timer;
-        timer = nullptr;
-        delete notifier;
-        notifier = nullptr;
-        loop = nullptr;
-        poll = false;
-    }
-private:
-    void run() {
-        if (!loop) {
-            return;
-        }
-        loop->RunOnce();
-        schedule();
-    }
-    void schedule() {
-        if (!loop || !timer) {
-            return;
-        }
-        if (poll) {
-            timer->start(10);
-            return;
-        }
-        int timeout = uv_backend_timeout(loop->Handle());
-        if (timeout < 0) {
-            timer->stop();
-        } else {
-            timer->start(timeout);
-        }
-    }
-    radapter::Loop* loop = nullptr;
-    QTimer* timer = nullptr;
-    QSocketNotifier* notifier = nullptr;
-    bool poll = false;
-};
-#endif
 
 class Listener final : public efsw::FileWatchListener {
 public:
@@ -192,7 +120,17 @@ struct AppConfig {
     Strings& exprs;
     Listener* listener;
     bool shutdownOnLastClosed;
+    radapter::GuiDriver const* gui = nullptr;
 };
+
+static std::function<void()> g_deferred;
+
+static void runDeferred(void*)
+{
+    if (auto fn = std::move(g_deferred)) {
+        fn();
+    }
+}
 
 class AppState {
 public:
@@ -204,9 +142,12 @@ public:
     bool wantReload = false;
     bool execOnReload = false;
     fut::MoveFunc<void()> onStopped;
-#ifdef RADAPTER_GUI
-    QObject qtContext;
-#endif
+    unsigned lastWindowClosedId = 0;
+
+    static void onLastWindowClosed(void* ctx) {
+        auto* self = static_cast<AppState*>(ctx);
+        self->inst->Shutdown();
+    }
 
     AppState(const AppConfig* _config) : config(_config), listener(_config->listener) {
         inst = std::make_unique<radapter::Instance>();
@@ -226,47 +167,21 @@ public:
             loop->Post([this]{ shutdown(); });
         });
 
-#ifdef RADAPTER_GUI
-        if (auto* gapp = qobject_cast<QGuiApplication*>(qApp); gapp && config->shutdownOnLastClosed) {
-            QObject::connect(gapp, &QGuiApplication::lastWindowClosed, &qtContext, [inst=inst.get()]{
-                inst->Shutdown();
-            });
+        auto* gui = config->gui;
+        if (gui && gui->hasApplication()) {
+            gui->initInstance(inst.get());
+            if (config->shutdownOnLastClosed) {
+                lastWindowClosedId = gui->onLastWindowClosed(&AppState::onLastWindowClosed, this);
+            }
         }
-#endif
-
-#ifdef RADAPTER_GUI
-        if (qobject_cast<QGuiApplication*>(qApp)) {
-            inst->EnableGui();
-        }
-#endif
 
         // --gui-record: start recording before user code runs (so windows created
         // during eval are captured) and save on any exit path.
-        if constexpr (radapter::GUI) {
-#ifdef RADAPTER_GUI
+        if (gui && gui->hasApplication()) {
             if (auto recPath = config->cli.present<std::string>("gui-record")) {
-                auto path = QString::fromStdString(*recPath);
-                radapter::gui::StartRecording(inst.get());
+                gui->startRecording(inst.get(), *recPath);
                 std::cerr << "# --gui-record: recording to " << *recPath << std::endl;
-
-                auto saveRec = [this, path, saved = std::make_shared<bool>(false)] {
-                    if (*saved) return;
-                    *saved = true;
-                    try {
-                        auto evs = radapter::gui::StopRecording(inst.get());
-                        auto data = QJsonDocument::fromVariant(evs).toJson(QJsonDocument::Indented);
-                        QFile f(path);
-                        if (!f.open(QIODevice::WriteOnly))
-                            radapter::Raise("QML_Tester: cannot write '{}'", path.toStdString());
-                        f.write(data);
-                    } catch (std::exception& e) {
-                        std::cerr << "# --gui-record: save error: " << e.what() << std::endl;
-                    }
-                };
-                inst->sigShutdownRequest.connect(saveRec);
-                QObject::connect(qApp, &QCoreApplication::aboutToQuit, &qtContext, saveRec);
             }
-#endif
         }
 
         if (config->cli["tags"] == true) {
@@ -313,20 +228,17 @@ public:
 
         // --gui-replay: once the event loop is running and windows exist, replay the
         // recorded events then exit. The single-shot fires after eval, inside the loop.
-        if constexpr (radapter::GUI) {
-#ifdef RADAPTER_GUI
+        if (gui && gui->hasApplication()) {
             if (auto replayPath = config->cli.present<std::string>("gui-replay")) {
-                auto path = QString::fromStdString(*replayPath);
-                loop->StartTimer(1000, [this, path]{
-                    try {
-                        radapter::gui::ReplayFile(path, 1.0);
-                    } catch (std::exception& e) {
-                        std::cerr << "# --gui-replay error: " << e.what() << std::endl;
+                auto path = *replayPath;
+                loop->StartTimer(1000, [this, gui, path]{
+                    auto err = gui->replayFile(inst.get(), path, 1.0);
+                    if (!err.empty()) {
+                        std::cerr << "# --gui-replay error: " << err << std::endl;
                     }
                     inst->Shutdown();
                 });
             }
-#endif
         }
 
         // Lua reload() performs the same hot reload as -w, on demand and regardless of
@@ -342,6 +254,9 @@ public:
     ~AppState() {
         if (listener) {
             listener->detach();
+        }
+        if (config->gui && lastWindowClosedId) {
+            config->gui->disconnect(lastWindowClosedId);
         }
     }
 
@@ -379,36 +294,40 @@ public:
 int main (int argc, char **argv) try {
     g_argv.assign(argv, argv + argc);
     bool shutdownOnLastClosed = false;
-#ifdef RADAPTER_GUI
-    std::unique_ptr<QCoreApplication> app;
-    for (auto it = argv; it != argv + argc; ++it) {
-        if (strncmp(*it, "--gui", 5) == 0) {
-            auto gapp = new QApplication(argc, argv);
-            gapp->setQuitOnLastWindowClosed(false);
-            app.reset(gapp);
+    bool guiRequested = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strncmp(argv[i], "--gui", 5) == 0) {
+            guiRequested = true;
             break;
         }
     }
-#endif
-#ifdef RADAPTER_GUI
-    if (!app) {
-        app.reset(new QCoreApplication(argc, argv));
+    radapter::GuiDriver const* gui = nullptr;
+    if (guiRequested) {
+        string err;
+        auto* handle = radapter::OpenPluginLibrary("radapter_gui", &err);
+        if (!handle) {
+            std::cerr << "Error: --gui is unavailable: could not load the radapter_gui plugin:\n"
+                      << err << std::endl;
+            return 1;
+        }
+        using GetDriver = radapter::GuiDriver const*(*)();
+        auto getDriver = reinterpret_cast<GetDriver>(
+            radapter::PluginLibrarySymbol(handle, "radapter_gui_driver"));
+        if (!getDriver || !(gui = getDriver())) {
+            std::cerr << "Error: the radapter_gui plugin does not export radapter_gui_driver"
+                      << std::endl;
+            return 1;
+        }
+        gui->initApplication(argc, argv);
     }
-    // QtQuick.Dialogs' fallback file dialog persists its state via QSettings, which warns
-    // unless the application identity is set — give it one so the GUI runs noise-free
-    QCoreApplication::setOrganizationName("radapter");
-    QCoreApplication::setOrganizationDomain("radapter.local");
-    QCoreApplication::setApplicationName("radapter");
     std::vector<std::string> args;
-    for (auto a: app->arguments()) {
-        args.push_back(a.toStdString());
+    if (gui) {
+        args = gui->arguments();
+    } else {
+        for (int i = 0; i < argc; ++i) {
+            args.emplace_back(argv[i]);
+        }
     }
-#else
-    std::vector<std::string> args;
-    for (int i = 0; i < argc; ++i) {
-        args.emplace_back(argv[i]);
-    }
-#endif
 
     std::vector<std::string> exprs;
     std::vector<std::string> watch_dirs;
@@ -487,12 +406,8 @@ int main (int argc, char **argv) try {
         "  NO_COLOR=<any>         Disable ANSI colors in log output\n"
         "  CLICOLOR_FORCE=<any>   Force ANSI colors in log output even when stderr is\n"
         "                         not a terminal; takes precedence over NO_COLOR\n";
-    if constexpr (!radapter::GUI) {
-        epilog += "\nThis is a headless build: the --gui, --gui-no-auto-quit, --gui-record,\n"
-                  "and --gui-replay flags are accepted but rejected at startup (RADAPTER_GUI\n"
-                  "was OFF, or the Qt GUI development packages were missing, at configure\n"
-                  "time).\n";
-    }
+    epilog += "\nThe --gui, --gui-no-auto-quit, --gui-record and --gui-replay flags load the\n"
+              "radapter_gui plugin; without it they fail at startup.\n";
     cli.add_epilog(epilog);
     try {
         cli.parse_args(args);
@@ -507,26 +422,11 @@ int main (int argc, char **argv) try {
         }
         return 0;
     }
-    if constexpr (!radapter::GUI) {
-        for (auto flag : {"gui", "gui-no-auto-quit", "gui-record", "gui-replay"}) {
-            if (cli.is_used(flag)) {
-                std::cerr << "Error: --" << flag << " is unavailable: this radapter build is "
-                          "headless (RADAPTER_GUI was OFF, or the Qt GUI development packages "
-                          "were missing, at configure time). Rebuild with -DRADAPTER_GUI=ON to "
-                          "require GUI support." << std::endl;
-                return 1;
-            }
-        }
+    // auto-quit on last window close is the default for any --gui* mode;
+    // --gui-no-auto-quit opts out
+    if (gui && gui->hasApplication() && cli["gui-no-auto-quit"] != true) {
+        shutdownOnLastClosed = true;
     }
-#ifdef RADAPTER_GUI
-        // auto-quit on last window close is the default for any --gui* mode;
-        // --gui-no-auto-quit opts out
-        if (cli["gui-no-auto-quit"] != true) {
-            if (auto* guiApp = qobject_cast<QGuiApplication*>(app.get())) {
-                shutdownOnLastClosed = true;
-            }
-        }
-#endif
 
     std::optional<Listener> listener;
     std::optional<FileWatcher> watcher;
@@ -544,11 +444,9 @@ int main (int argc, char **argv) try {
         }
     }
 
-    AppConfig cfg{cli, lua_args, exprs, listener ? &*listener : nullptr, shutdownOnLastClosed};
+    AppConfig cfg{cli, lua_args, exprs, listener ? &*listener : nullptr, shutdownOnLastClosed, gui};
 
-#ifdef RADAPTER_GUI
-    if (qobject_cast<QGuiApplication*>(app.get())) {
-        UvPump pump;
+    if (gui && gui->hasApplication()) {
         std::unique_ptr<AppState> state;
         fut::MoveFunc<bool()> startState;
         startState = [&]() -> bool {
@@ -560,15 +458,15 @@ int main (int argc, char **argv) try {
                 state.reset();
                 return false;
             }
-            pump.attach(state->inst->GetLoop());
+            gui->attach(state->inst->GetLoop());
             // teardown must not run inside the uv callback that emitted ShutdownDone:
             // defer it to the Qt event loop
             state->onStopped = [&]{
-                QTimer::singleShot(0, app.get(), [&]{
+                g_deferred = [&]{
                     bool exec = state->execOnReload;
                     bool reload = state->wantReload;
                     int code = state->inst->ExitCode();
-                    pump.detach();
+                    gui->detach();
                     state.reset();
                     g_reloading = false;
                     if (exec) {
@@ -577,17 +475,18 @@ int main (int argc, char **argv) try {
                     if (!reload) {
                         g_exited = true;
                         g_exit_code = code;
-                        app->exit(code);
+                        gui->exit(code);
                         return;
                     }
                     if (!startState()) {
                         g_exited = true;
                         g_exit_code = 1;
-                        app->exit(1);
+                        gui->exit(1);
                         return;
                     }
                     std::cerr << "# Hot reload done." << std::endl;
-                });
+                };
+                gui->schedule(&runDeferred, nullptr);
             };
             return true;
         };
@@ -597,20 +496,21 @@ int main (int argc, char **argv) try {
         if (watcher) {
             watcher->watch();
         }
-        QObject::connect(qApp, &QCoreApplication::aboutToQuit, &state->qtContext, []{
+        auto aboutId = gui->onAboutToQuit([](void*){
             std::cerr << "# About to quit" << std::endl;
-        });
-        int rc = g_exited ? g_exit_code : app->exec();
-        // quit() returns from exec() before the final deferred deletes are
+        }, nullptr);
+        int rc = g_exited ? g_exit_code : gui->exec();
+        // exit() returns from exec() before the final deferred deletes are
         // dispatched; flush them while the QCoreApplication is still alive
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        gui->flushDeferred();
+        gui->disconnect(aboutId);
         if (state) {
-            pump.detach();
+            gui->detach();
             state.reset();
         }
+        gui->destroyApplication();
         return rc;
     }
-#endif
 
     if (watcher) {
         watcher->watch();

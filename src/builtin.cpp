@@ -479,36 +479,11 @@ vector<Value> builtin::help::toArgs(lua_State* L, int start = 1) {
 }
 
 Value builtin::help::FromWorker(lua_State* L, Worker* w) {
-    if (!w || w->_luaSelfRef == LUA_NOREF) {
-        return Value::From(L, nullptr);
-    }
-    lua_rawgeti(L, LUA_REGISTRYINDEX, w->_luaSelfRef);
-    return Value(L, ConsumeTop);
+    return WorkerToLua(L, w);
 }
 
 Worker* builtin::help::ToWorker(Value const& v) {
-    if (!v.IsValid() || v.IsNil()) {
-        return nullptr;
-    }
-    auto* L = v.Lua();
-    if (!lua_checkstack(L, 3)) {
-        Raise("ToWorker: no Lua stack space");
-    }
-    v.Push(L);
-    auto idx = lua_gettop(L);
-    auto isWorker = lua_getmetatable(L, idx);
-    if (isWorker) {
-        lua_getfield(L, -1, "__marker");
-        isWorker = lua_type(L, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(L, -1) == &workers::Marker;
-        lua_pop(L, 2);
-    }
-    Worker* res = nullptr;
-    if (isWorker) {
-        auto* impl = static_cast<WorkerImpl*>(lua_touserdata(L, idx));
-        res = impl->self.data();
-    }
-    lua_pop(L, 1);
-    return res;
+    return WorkerFromLua(v);
 }
 
 
@@ -577,6 +552,19 @@ int builtin::api::LoadPlugin(lua_State *)
     Raise("load_plugin() disabled: radapter-sdk is built as static");
 }
 
+void* radapter::OpenPluginLibrary(string const&, string* error)
+{
+    if (error) {
+        *error = "plugins are disabled: radapter-sdk is built as static";
+    }
+    return nullptr;
+}
+
+void* radapter::PluginLibrarySymbol(void*, char const*)
+{
+    return nullptr;
+}
+
 #else
 
 namespace {
@@ -620,6 +608,55 @@ string canonicalKey(string const& path) {
     return ec ? path : full.string();
 }
 
+vector<string> candidateFiles(string const& path)
+{
+    vector<string> candidates;
+    bool shortName = !path.empty() && path.find('/') == string::npos && path.find('\\') == string::npos;
+    if (shortName) {
+        for (auto const& dir: PluginSearchDirs()) {
+            candidates.push_back((fs::path(dir) / path).string());
+        }
+        // last resort: let the dynamic loader's own paths resolve the bare name
+        candidates.push_back(path);
+    } else {
+        candidates.push_back(path);
+    }
+    vector<string> files;
+    for (auto const& candidate: candidates) {
+        fs::path p(candidate);
+        if (p.filename().string().find('.') == string::npos) {
+            files.push_back((p.parent_path() / (string(libPrefix) + p.filename().string() + libSuffix)).string());
+        } else {
+            files.push_back(candidate);
+        }
+    }
+    return files;
+}
+
+}
+
+void* radapter::OpenPluginLibrary(string const& name, string* error)
+{
+#ifdef RADAPTER_PLUGINS_WITH_SOLO
+    RegisterExeSymbols();
+#endif
+    vector<string> errors;
+    for (auto const& file: candidateFiles(name)) {
+        string err;
+        if (auto* h = openLib(file, err)) {
+            return h;
+        }
+        errors.push_back(fmt::format("{} => {}", file, err));
+    }
+    if (error) {
+        *error = fmt::format("{}", fmt::join(errors, "\n"));
+    }
+    return nullptr;
+}
+
+void* radapter::PluginLibrarySymbol(void* handle, char const* name)
+{
+    return handle ? libSymbol(handle, name) : nullptr;
 }
 
 int builtin::api::LoadPlugin(lua_State *L)

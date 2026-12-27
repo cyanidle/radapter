@@ -1,0 +1,33 @@
+--- a/src/internal/pthread_impl.h
++++ b/src/internal/pthread_impl.h
+@@ -22,6 +22,10 @@
+ #ifndef TLS_ABOVE_TP
+ 	uintptr_t *dtv;
+ #endif
++	/* glibc's TCB keeps pthread_self() at offset 0x10 (the "self" pointer
++	 * glibc-compiled code reads straight from the thread pointer); SoLo loads
++	 * glibc shared objects into this musl process, so mirror that slot. */
++	struct pthread *self_glibc;
+ 	struct pthread *prev, *next; /* non-ABI */
+ 	uintptr_t sysinfo;
+ #ifndef TLS_ABOVE_TP
+--- a/src/env/__init_tls.c
++++ b/src/env/__init_tls.c
+@@ -15,6 +15,7 @@
+ {
+ 	pthread_t td = p;
+ 	td->self = td;
++	td->self_glibc = td;
+ 	int r = __set_thread_area(TP_ADJ(p));
+ 	if (r < 0) return -1;
+ 	if (!r) libc.can_do_threads = 1;
+--- a/src/thread/pthread_create.c
++++ b/src/thread/pthread_create.c
+@@ -317,6 +317,7 @@
+ 	new->stack_size = stack - stack_limit;
+ 	new->guard_size = guard;
+ 	new->self = new;
++	new->self_glibc = new;
+ 	new->tsd = (void *)tsd;
+ 	new->locale = &libc.global_locale;
+ 	if (attr._a_detach) {

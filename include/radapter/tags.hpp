@@ -5,7 +5,7 @@
 
 namespace radapter {
 
-class TagRegistry {
+class RADAPTER_API TagRegistry {
 public:
     enum class Quality : uint8_t { Good, CommFail };
     static constexpr const char* qualityStr(Quality q) noexcept {

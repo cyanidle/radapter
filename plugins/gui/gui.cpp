@@ -1,11 +1,10 @@
 #include <radapter/radapter.hpp>
 #include <radapter/logs.hpp>
 #include <radapter/function.hpp>
-#include "builtin.hpp"
-#include "instance_impl.hpp"
+#include <radapter/tags.hpp>
 #include "radapter/async_helpers.hpp"
-#include "tags.hpp"
 #include "qt_bridge.hpp"
+#include "gui_state.hpp"
 #include <QQmlEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -13,6 +12,7 @@
 #include <QQuickItem>
 #include <QDir>
 #include <QUrl>
+#include <filesystem>
 #include <QEventLoop>
 #include <QMetaObject>
 #include <QTimer>
@@ -136,15 +136,15 @@ public:
     {
         for (auto const& name : reg->TagNames()) {
             if (auto const* tag = reg->GetTag(name)) {
-                auto qname = QString::fromStdString(name);
+                auto qname = QStringFromUtf8(name);
                 QQmlPropertyMap::insert(qname, ToQVariant(tag->value));
                 _quality->insert(qname, QString(radapter::TagRegistry::qualityStr(tag->quality)));
             }
         }
         _conn = reg->tagChanged.connect([this](string const& name, Value const& value, string const& q) {
-            auto qname = QString::fromStdString(name);
+            auto qname = QStringFromUtf8(name);
             auto qvalue = ToQVariant(value);
-            auto qquality = QString::fromStdString(q);
+            auto qquality = QStringFromUtf8(q);
             // queued: re-emit on the next event loop turn, like the old queued signal
             QMetaObject::invokeMethod(this, [this, qname, qvalue, qquality]{
                 QQmlPropertyMap::insert(qname, qvalue);
@@ -217,27 +217,27 @@ public:
             if (first.IsString()) {
                 creator = new QQmlComponent(engine);
                 auto f = inst->CurrentFile();
-                auto base = QUrl::fromLocalFile(f ? QString::fromStdString(f->u8string()) : QDir::currentPath());
+                auto base = QUrl::fromLocalFile(f ? QStringFromUtf8(f->u8string()) : QDir::currentPath());
                 auto code = first.get<string>();
                 creator->setData(QByteArray(code.data(), int(code.size())), base);
             } else {
                 Parse(config, first);
                 // A relative url resolves against the running script's URL when that script was
                 // itself loaded over HTTP, mirroring how `require` resolves Lua modules.
-                QUrl qmlUrl(QString::fromStdString(config.url));
-                auto const& scriptBase = inst->_GetPrivate()->scriptBaseUrl;
+                QUrl qmlUrl(QStringFromUtf8(config.url));
+                auto scriptBase = inst->ScriptBaseUrl();
                 if (qmlUrl.isRelative() && !scriptBase.empty()) {
-                    qmlUrl = QUrl(QString::fromStdString(scriptBase)).resolved(qmlUrl);
+                    qmlUrl = QUrl(QStringFromUtf8(scriptBase)).resolved(qmlUrl);
                 }
                 if (qmlUrl.scheme() == "http" || qmlUrl.scheme() == "https") {
                     creator = new QQmlComponent(engine, qmlUrl);
                 } else {
-                    creator = new QQmlComponent(engine, QString::fromStdString(config.url));
+                    creator = new QQmlComponent(engine, QStringFromUtf8(config.url));
                 }
             }
             if (config.properties) {
                 for (auto const& [key, val] : config.properties->Fields()) {
-                    ctx->setContextProperty(QString::fromStdString(key), ToQVariant(val));
+                    ctx->setContextProperty(QStringFromUtf8(key), ToQVariant(val));
                 }
             }
             // Remote QML (http/https) loads asynchronously; block until the component resolves
@@ -245,7 +245,10 @@ public:
             if (creator->isLoading()) {
                 QEventLoop loop;
                 QObject::connect(creator, &QQmlComponent::statusChanged, &loop, &QEventLoop::quit);
-                QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+                QTimer timeout;
+                timeout.setSingleShot(true);
+                QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+                timeout.start(30000);
                 loop.exec();
                 if (creator->isLoading()) {
                     Raise("Timed out loading remote QML: {}", config.url);
@@ -257,14 +260,14 @@ public:
             }
             // Item-rooted QML (no QQuickWindow) — register for QML_Tester searches
             if (auto* item = qobject_cast<QQuickItem*>(root))
-                inst->_GetPrivate()->guiItems.push_back(item);
+                GuiState(inst).items.push_back(item);
         });
     }
     ~QMLWorker() override {
         // tear the view (and its bindings) down first, so they don't re-evaluate
         // against a half-destroyed `radapter`/model during teardown
         if (auto* item = qobject_cast<QQuickItem*>(root)) {
-            auto& items = _Inst->_GetPrivate()->guiItems;
+            auto& items = GuiState(_Inst).items;
             items.erase(std::remove_if(items.begin(), items.end(),
                 [item](auto const& p) { return p.data() == item || !p; }), items.end());
         }
@@ -333,14 +336,10 @@ void GuiInstanceProxy::note(QVariant const& data) {
     gui::RecordNote(w->_Inst, data);
 }
 
-}
-
-namespace radapter::builtin {
-void workers::gui(Instance* inst)
+void RegisterQmlWorker(Instance* inst)
 {
-	using namespace radapter::gui;
     inst->RegisterWorker<QMLWorker>("QML");
-	inst->RegisterSchema<QMLConfig>("QML");
+    inst->RegisterSchema<QMLConfig>("QML");
 }
 
 }

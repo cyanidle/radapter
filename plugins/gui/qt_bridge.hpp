@@ -21,6 +21,21 @@ template<> struct fmt::formatter<QString> : fmt::formatter<const char*> {
 
 namespace radapter {
 
+class Value;
+QVariant RADAPTER_API ToQVariant(Value const& v);
+Value RADAPTER_API FromQVariant(lua_State* L, QVariant const& v);
+
+// QString <-> UTF-8 string_view helpers that stay on Qt's own (libstdc++-free)
+// API side: a Qt library built against libstdc++ has no std::__1 symbols.
+inline QString QStringFromUtf8(string_view s) {
+    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+inline string QStringToStd(QString const& s) {
+    auto u8 = s.toUtf8();
+    return string(u8.constData(), size_t(u8.size()));
+}
+
 inline void Parse(QString& out, Value const& conf, TraceFrame const& frame = {}) {
     if (!conf.IsString()) {
         Raise("{}: Could not convert to 'string' from '{}'", frame, TypeNameOf(conf));

@@ -44,4 +44,10 @@ private:
 /// directory, its `plugins` subdirectory, /usr/lib/radapter/plugins.
 vector<string> RADAPTER_API PluginSearchDirs();
 
+/// Open a plugin library by short name or path using the same search order as
+/// `load_plugin`. Returns an opaque handle, or nullptr with *error set.
+RADAPTER_API void* OpenPluginLibrary(string const& name, string* error = nullptr);
+/// Resolve a symbol from a handle returned by OpenPluginLibrary.
+RADAPTER_API void* PluginLibrarySymbol(void* handle, char const* name);
+
 }

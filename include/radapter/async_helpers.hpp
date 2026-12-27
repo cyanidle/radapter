@@ -18,11 +18,6 @@ namespace detail {
 
 template<typename T>
 Value ToLuaValue(lua_State* L, T const& v) {
-#ifdef RADAPTER_GUI
-    if constexpr (std::is_same_v<std::decay_t<T>, QVariant>) {
-        return FromQVariant(L, v);
-    } else
-#endif
     if constexpr (std::is_same_v<std::decay_t<T>, Value>) {
         return v;
     } else {
@@ -106,7 +101,7 @@ Value MakeLuaPromise(Instance* instance, Future<T>& future) {
     return detail::MakeLuaPromiseOn(instance->LuaState(), WorkerHandle{}, "spawn callback", future);
 }
 
-void RunOnLoop(Instance* inst, fut::MoveFunc<void()> body);
+RADAPTER_API void RunOnLoop(Instance* inst, fut::MoveFunc<void()> body);
 
 /// Call `fn` on a fresh fiber and WAIT for it, returning its result. Must run on
 /// the instance's loop thread outside a fiber (an HTTP/worker event handler): a

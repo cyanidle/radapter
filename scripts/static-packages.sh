@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Build the fully static headless radapter executables:
+# Build the fully static radapter executables:
 #   linux-x86_64    musl + static libc++, native clang
 #   linux-aarch64   musl + static libc++, cross-compiled with clang
-#   windows-x86_64  LLVM-MinGW, statically linked C/C++ runtime
 #
 # Artifacts land in ${OUT:-out/static}, build trees in
 # ${BUILD_ROOT:-out/static-build}. The cross builds use the host tools
@@ -12,9 +11,8 @@
 # Host tooling (Linux host):
 #   - clang / clang++ (CLANG, CLANGXX override), lld
 #   - linux-libc-dev-arm64-cross                            (aarch64)
-#   - LLVM_MINGW_ROOT (default /opt/llvm-mingw)             (windows)
 #
-# Usage: scripts/static-packages.sh [linux-x86_64] [linux-aarch64] [windows-x86_64]
+# Usage: scripts/static-packages.sh [linux-x86_64] [linux-aarch64]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,8 +25,6 @@ CLANG="$(command -v "$CLANG")"
 CLANGXX="$(command -v "$CLANGXX")"
 CPM_CACHE="${CPM_SOURCE_CACHE:-$HOME/.cache/CPM}"
 JOBS="${JOBS:-$(nproc)}"
-LLVM_MINGW_ROOT="${LLVM_MINGW_ROOT:-/opt/llvm-mingw}"
-export LLVM_MINGW_ROOT
 
 mkdir -p "$OUT" "$BUILD_ROOT"
 EMBED_TOOL="$HOST_BUILD/bin/radapter-embed"
@@ -57,7 +53,7 @@ build_linux_x86_64() {
     configure_build "$dir" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
-        -DRADAPTER_MUSL=ON -DRADAPTER_STATIC_LIBCXX=ON \
+        -DRADAPTER_MUSL=ON \
         -DRADAPTER_PLUGINS_WITH_SOLO=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_SQL_PLUGINS=sqlite
@@ -76,7 +72,7 @@ build_linux_aarch64() {
         -DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/cmake/toolchain_musl_aarch64.cmake" \
         -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
         -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
-        -DRADAPTER_MUSL=ON -DRADAPTER_STATIC_LIBCXX=ON \
+        -DRADAPTER_MUSL=ON \
         -DRADAPTER_PLUGINS_WITH_SOLO=ON \
         -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
         -DRADAPTER_SQL_PLUGINS=sqlite \
@@ -86,29 +82,16 @@ build_linux_aarch64() {
     cp "$dir/bin/radapter" "$OUT/radapter-linux-aarch64"
 }
 
-build_windows_x86_64() {
-    echo "=== windows-x86_64 (LLVM-MinGW static) ==="
-    local dir="$BUILD_ROOT/windows-x86_64"
-    configure_build "$dir" \
-        -DCMAKE_TOOLCHAIN_FILE="$ROOT/scripts/cmake/toolchain_mingw_x86_64.cmake" \
-        -DRADAPTER_JIT=OFF \
-        -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
-        -DRADAPTER_SQL_PLUGINS=sqlite \
-        -DRADAPTER_EMBED_TOOL="$EMBED_TOOL"
-    cmake --build "$dir" --target radapter -j"$JOBS"
-    cp "$dir/bin/radapter.exe" "$OUT/radapter-windows-x86_64.exe"
-}
-
 TARGETS=("$@")
 if [ ${#TARGETS[@]} -eq 0 ]; then
-    TARGETS=(linux-x86_64 linux-aarch64 windows-x86_64)
+    TARGETS=(linux-x86_64 linux-aarch64)
 fi
 
 need_host=0
 for t in "${TARGETS[@]}"; do
     case "$t" in
         linux-x86_64) ;;
-        linux-aarch64|windows-x86_64) need_host=1 ;;
+        linux-aarch64) need_host=1 ;;
         *) echo "Unknown target: $t" >&2; exit 1 ;;
     esac
 done
@@ -121,7 +104,6 @@ for t in "${TARGETS[@]}"; do
     case "$t" in
         linux-x86_64) build_linux_x86_64 ;;
         linux-aarch64) build_linux_aarch64 ;;
-        windows-x86_64) build_windows_x86_64 ;;
     esac
 done
 

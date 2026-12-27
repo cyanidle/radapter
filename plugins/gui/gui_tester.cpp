@@ -16,9 +16,8 @@
 
 #include "radapter/async_helpers.hpp"
 #include "radapter/radapter.hpp"
-#include "builtin.hpp"
-#include "instance_impl.hpp"
 #include "qt_bridge.hpp"
+#include "gui_state.hpp"
 
 namespace radapter {
 namespace qml_test {
@@ -134,7 +133,7 @@ public:
         flusher->callOnTimeout(this, &RecordFilter::flushPendingMove);
         flusher->start(150);
         if (inst) {
-            inst->_GetPrivate()->guiRecordFilter = this;
+            gui::GuiState(inst).recordFilter = this;
         }
     }
 
@@ -142,14 +141,14 @@ public:
         if (active) {
             qApp->removeEventFilter(this);
         }
-        if (inst && inst->_GetPrivate()->guiRecordFilter == this) {
-            inst->_GetPrivate()->guiRecordFilter = nullptr;
+        if (inst && gui::GuiState(inst).recordFilter == this) {
+            gui::GuiState(inst).recordFilter = nullptr;
         }
     }
 
     void start() {
         qApp->installEventFilter(this);
-        inst->_GetPrivate()->guiRecordFilter = this;
+        gui::GuiState(inst).recordFilter = this;
         events = {};
         pendingMove.reset();
         timer.start();
@@ -158,7 +157,7 @@ public:
 
     QVariantList stop() {
         qApp->removeEventFilter(this);
-        inst->_GetPrivate()->guiRecordFilter = nullptr;
+        gui::GuiState(inst).recordFilter = nullptr;
         active = false;
         flushPendingMove();
         return events;
@@ -379,7 +378,7 @@ private:
         if (!curWindow) {
             // give a specific hint when there are Item-rooted (non-window) QML workers
             bool hasItems = false;
-            for (auto& p : _Inst->_GetPrivate()->guiItems)
+            for (auto& p : gui::GuiState(_Inst).items)
                 if (p) { hasItems = true; break; }
             if (hasItems)
                 Raise("QML_Tester: {} requires a QQuickWindow root, but the loaded QML has an Item root — wrap it in Window{{}} or ApplicationWindow{{}} to enable this", op);
@@ -421,7 +420,7 @@ private:
             }
         }
         // fall back to non-window Item roots (Item-rooted QML files)
-        for (auto& p : _Inst->_GetPrivate()->guiItems) {
+        for (auto& p : gui::GuiState(_Inst).items) {
             if (!p) continue;
             if (auto* found = findRecursive(p.data(), name)) {
                 curItem = found;
@@ -435,7 +434,7 @@ private:
         std::vector<QQuickItem*> out;
         for (auto* win : allWindows())
             findAllRecursive(win->contentItem(), name, out);
-        for (auto& p : _Inst->_GetPrivate()->guiItems)
+        for (auto& p : gui::GuiState(_Inst).items)
             if (p) findAllRecursive(p.data(), name, out);
         return out;
     }
@@ -477,7 +476,7 @@ private:
     }
 
     // Action methods below are bound straight to Lua by name where the C++
-    // signature already matches (see qml_test_init); wrappers exist only where a
+    // signature already matches (see RegisterQmlTester); wrappers exist only where a
     // call needs default/optional/variadic handling.
 public:
     void runWait(int ms) {
@@ -771,27 +770,27 @@ public:
 // created later during eval are captured.
 // ---------------------------------------------------------------------------
 
-RADAPTER_API void gui::StartRecording(Instance* inst) {
-    auto* rec = static_cast<qml_test::RecordFilter*>(inst->_GetPrivate()->guiRecordFilter.data());
+void gui::StartRecording(Instance* inst) {
+    auto* rec = static_cast<qml_test::RecordFilter*>(gui::GuiState(inst).recordFilter.data());
     if (!rec) rec = new qml_test::RecordFilter(inst);
     rec->start();
 }
 
 // radapter.note(data) from QML: append a marker to the active --gui-record stream;
 // noop when no recording is running.
-RADAPTER_API void gui::RecordNote(Instance* inst, QVariant const& data) {
-    auto* rec = static_cast<qml_test::RecordFilter*>(inst->_GetPrivate()->guiRecordFilter.data());
+void gui::RecordNote(Instance* inst, QVariant const& data) {
+    auto* rec = static_cast<qml_test::RecordFilter*>(gui::GuiState(inst).recordFilter.data());
     if (rec && rec->active)
         rec->addNote(data);
 }
 
-RADAPTER_API QVariantList gui::StopRecording(Instance* inst) {
-    auto* rec = static_cast<qml_test::RecordFilter*>(inst->_GetPrivate()->guiRecordFilter.data());
+QVariantList gui::StopRecording(Instance* inst) {
+    auto* rec = static_cast<qml_test::RecordFilter*>(gui::GuiState(inst).recordFilter.data());
     if (!rec || !rec->active) return {};
     return rec->stop();
 }
 
-RADAPTER_API void gui::ReplayFile(QString const& path, double speed) {
+void gui::ReplayFile(QString const& path, double speed) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         Raise("--gui-replay: cannot open '{}'", path);
@@ -801,9 +800,7 @@ RADAPTER_API void gui::ReplayFile(QString const& path, double speed) {
     qml_test::replayEventsOn(wins.front(), qml_test::parseEventsArray(f.readAll(), "--gui-replay"), speed);
 }
 
-namespace builtin::workers {
-
-void qml_test_init(Instance* inst) {
+void gui::RegisterQmlTester(Instance* inst) {
     using namespace radapter::qml_test;
     inst->RegisterWorker<QML_Tester>("QML_Tester", {
         {"wait",           AsExtraMethod<&QML_Tester::runWait>},
@@ -834,8 +831,6 @@ void qml_test_init(Instance* inst) {
         {"replay_data",    AsExtraMethod<&QML_Tester::replay_data>},
     });
 }
-
-} // namespace builtin::workers
 
 } // namespace radapter
 

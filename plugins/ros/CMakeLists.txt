@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(radapter_ros C CXX)
 
-find_package(rpcxx REQUIRED)
+if (NOT TARGET rpcxx::rpcxx)
+    find_package(rpcxx REQUIRED)
+endif()
 find_package(rclcpp REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 

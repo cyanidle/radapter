@@ -8,10 +8,6 @@
 #include "fibers.hpp"
 #include "radapter/config.hpp"
 
-#ifdef RADAPTER_GUI
-#include <QVariant>
-#endif
-
 struct lua_State;
 typedef int(*lua_CFunction)(lua_State*);
 
@@ -47,11 +43,6 @@ inline void rawseti(lua_State* L, int idx, lua_Integer n) {
 #endif
 }
 }
-
-#ifdef RADAPTER_GUI
-QVariant RADAPTER_API ToQVariant(Value const& v);
-Value RADAPTER_API FromQVariant(lua_State* L, QVariant const& v);
-#endif
 
 struct WorkerArguments;
 
@@ -131,9 +122,9 @@ public:
     FiberPool* Fibers();
     Loop* GetLoop();
 
-    void EnableGui();
     void EnableTags();
     TagRegistry* Tags() const;
+    string ScriptBaseUrl() const;
 
     void RegisterWorker(const char* name, Factory factory, ExtraMethods const& extra = {});
 
@@ -213,6 +204,7 @@ public:
     Signal<void(Worker*)> sigWorkerCreated;
     Signal<void()> sigShutdownDone;
     Signal<void()> sigReloadRequest;
+    Signal<void()> sigDestroyed;
 
     void ShutdownRequest() { sigShutdownRequest(); }
     void WorkerCreated(Worker* w) { sigWorkerCreated(w); }
@@ -231,16 +223,6 @@ using FlatValue = vector<KeyVal<Value>>;
 void RADAPTER_API Flatten(FlatValue& out, Value const& input);
 void RADAPTER_API Unflatten(Value& out, FlatValue const& flat);
 size_t RADAPTER_API MergePatch(Value& out, Value const& patch, Value* diff = nullptr);
-
-#ifdef RADAPTER_GUI
-namespace gui
-{
-RADAPTER_API void StartRecording(Instance* inst);
-RADAPTER_API QVariantList StopRecording(Instance* inst);
-RADAPTER_API void ReplayFile(QString const& path, double speed);
-RADAPTER_API void RecordNote(radapter::Instance* inst, QVariant const& data);
-}
-#endif
 
 namespace detail {
 

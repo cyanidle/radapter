@@ -44,16 +44,6 @@ static int workers_index(lua_State* L) {
     return 1;
 }
 
-void Instance::EnableGui() {
-    if constexpr (GUI) {
-        builtin::workers::gui(this);
-        builtin::workers::qml_test_init(this);
-        RegisterGlobal("RADAPTER_GUI", Value::From(LuaState(), true));
-    } else {
-        Raise("GUI support was not enabled during build");
-    }
-}
-
 extern "C" {
 int luaopen_lfs(lua_State *L);
 int luaopen_socket_core(lua_State *L);
@@ -229,15 +219,14 @@ Instance::Instance() :
         builtin::workers::all[i](this);
     }
 
-    // Globals that only exist once a feature is enabled (QML -> EnableGui via --gui,
-    // tags -> EnableTags via --tags) get an erroring stub so that using them otherwise
-    // reports the cause instead of a bare "attempt to call/index a nil value". The
-    // real value overwrites the stub when the feature is enabled.
-    registerUnavailable(L, "QML", "QML worker is unavailable: run with --gui (needs a RADAPTER_GUI build)");
-    registerUnavailable(L, "QML_Tester", "QML_Tester is unavailable: run with --gui (needs a RADAPTER_GUI build)");
+    // Globals that only exist once a feature is enabled (QML -> the gui plugin in
+    // --gui mode, tags -> EnableTags via --tags) get an erroring stub so that using
+    // them otherwise reports the cause instead of a bare "attempt to call/index a
+    // nil value". The real value overwrites the stub when the feature is enabled.
+    registerUnavailable(L, "QML", "QML worker is unavailable: run with --gui (needs the radapter_gui plugin)");
+    registerUnavailable(L, "QML_Tester", "QML_Tester is unavailable: run with --gui (needs the radapter_gui plugin)");
     registerUnavailable(L, "tags", "tag API is unavailable: run with --tags");
 
-    // flipped to true by EnableGui() (GUI build + --gui)
     lua_pushboolean(L, false);
     lua_setglobal(L, "RADAPTER_GUI");
 }
@@ -271,6 +260,11 @@ void Instance::LoadEmbeddedFile(string name, int opts)
 optional<fs::path> Instance::CurrentFile()
 {
     return d->currentFile;
+}
+
+string Instance::ScriptBaseUrl() const
+{
+    return d->scriptBaseUrl;
 }
 
 Instance *Instance::FromLua(lua_State *L)
@@ -721,11 +715,6 @@ Instance::~Instance()
     // Lua when they are destroyed; drop them here while the state and the fiber
     // pool are still alive
     d->loop->ClearPosted();
-#ifdef RADAPTER_GUI
-    if (d->guiRecordFilter) {
-        delete d->guiRecordFilter.data();
-    }
-#endif
     auto temp = d->workers; // modified due to deletion of each entry
     for (auto* w: temp) {
         delete w;
@@ -742,6 +731,7 @@ Instance::~Instance()
     d->loop.reset();
     lua_close(_L);
     _L = nullptr;
+    sigDestroyed();
 }
 
 void Instance::RegisterGlobal(const char *name, const Value &value)

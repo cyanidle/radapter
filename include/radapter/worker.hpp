@@ -138,6 +138,11 @@ protected:
 void RADAPTER_API PluginError(string msg);
 string RADAPTER_API PluginTakeError();
 
+// Worker userdata <-> Worker* across the Lua boundary, for code that walks a
+// generic Value (the Qt bridge, external plugins).
+RADAPTER_API Worker* WorkerFromLua(Value const& v);
+RADAPTER_API Value WorkerToLua(lua_State* L, Worker* w);
+
 using PluginInit = void(*)(Instance*, vector<Value> const&);
 int RADAPTER_API RunPluginEntry(Instance* inst, PluginInit init, Value const* args, size_t argc, int ver_minor) noexcept;
 

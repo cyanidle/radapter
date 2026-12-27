@@ -1,7 +1,10 @@
 CPMAddPackage("gh:cyanidle/describe@3.1")
-CPMAddPackage("gh:p-ranav/argparse@3.1")
 CPMAddPackage("gh:cyanidle/glua@2.1.1")
 CPMAddPackage("gh:fmtlib/fmt#11.0.2")
+
+# argparse and efsw are only used by the executable (CLI parsing and file watching).
+if (NOT RADAPTER_SDK_ONLY AND NOT RADAPTER_PLUGIN_ONLY)
+CPMAddPackage("gh:p-ranav/argparse@3.1")
 CPMAddPackage(NAME efsw
   GITHUB_REPOSITORY SpartanJ/efsw
   GIT_TAG 0c70ed2
@@ -9,7 +12,38 @@ CPMAddPackage(NAME efsw
     ./efsw-char32.patch
     ./efsw-musl.patch
 )
+endif()
 
+set(RPCXX_WITH_CODEGEN OFF CACHE BOOL "Build the rpcxx code generator" FORCE)
+CPMAddPackage(NAME rpcxx
+  GITHUB_REPOSITORY Neolant-Service/rpcxx
+  GIT_SHALLOW YES
+  VERSION 2.5
+  EXCLUDE_FROM_ALL YES
+  PATCHES
+    ./rpcxx-headers.patch
+)
+
+if (RADAPTER_PLUGIN_ONLY)
+    # plugins compile against the SDK headers only: no SDK library, no boost and
+    # none of the libraries the engine links. The headers pull fmt, describe, glua,
+    # rpcxx (+ rapidjson) and the Lua headers.
+    if (RADAPTER_JIT)
+        CPMAddPackage(NAME luajit
+          URL "https://github.com/LuaJIT/LuaJIT/archive/${RADAPTER_LUAJIT_COMMIT}.tar.gz"
+          URL_HASH SHA256=${RADAPTER_LUAJIT_SHA256}
+          DOWNLOAD_ONLY YES)
+        set(RADAPTER_PLUGIN_LUA_INCLUDES "${luajit_SOURCE_DIR}/src" PARENT_SCOPE)
+    else()
+        CPMAddPackage(NAME lua
+          URL https://www.lua.org/ftp/lua-5.4.7.tar.gz
+          URL_HASH SHA256=9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
+          VERSION 5.4.7
+          DOWNLOAD_ONLY YES)
+        set(RADAPTER_PLUGIN_LUA_INCLUDES "${lua_SOURCE_DIR}/src" PARENT_SCOPE)
+    endif()
+    return()
+endif()
 
 set(BOOST_ENABLE_CMAKE ON)
 set(BOOST_SKIP_INSTALL_RULES ON)
@@ -37,13 +71,6 @@ CPMAddPackage(NAME Boost
 file(GLOB RADAPTER_BOOST_INCLUDE_DIRS LIST_DIRECTORIES true "${Boost_SOURCE_DIR}/libs/*/include")
 set(RADAPTER_BOOST_INCLUDE_DIRS ${RADAPTER_BOOST_INCLUDE_DIRS} PARENT_SCOPE)
 
-CPMAddPackage(NAME rpcxx
-  GITHUB_REPOSITORY Neolant-Service/rpcxx
-  GIT_SHALLOW YES
-  VERSION 2.5
-  EXCLUDE_FROM_ALL YES
-)
-
 CPMAddPackage(NAME hiredis
   GITHUB_REPOSITORY cyanidle/hiredis
   GIT_SHALLOW YES
@@ -63,7 +90,9 @@ set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 find_package(Threads REQUIRED)
 
-target_link_libraries(efsw-static PUBLIC Threads::Threads)
+if (TARGET efsw-static)
+    target_link_libraries(efsw-static PUBLIC Threads::Threads)
+endif()
 
 include(../cmake/SystemLink.cmake)
 
@@ -150,6 +179,9 @@ else()
   add_executable(radapter-luac EXCLUDE_FROM_ALL ${lua_luac})
   set_target_properties(radapter-luac PROPERTIES LINKER_LANGUAGE CXX)
   target_link_libraries(radapter-luac PRIVATE radapter-lua)
+  if (RADAPTER_MUSL)
+      target_link_libraries(radapter-luac PRIVATE ${RADAPTER_LIBCXX_LIBRARIES} m dl)
+  endif()
 endif()
 
 
@@ -396,12 +428,6 @@ if ("sqlite" IN_LIST RADAPTER_SQL_PLUGINS)
     endif()
 endif()
 
-if ("pq" IN_LIST RADAPTER_SQL_PLUGINS)
-    find_package(PostgreSQL REQUIRED)
-    radapter_alias(pq PostgreSQL::PostgreSQL)
-    message(STATUS "radapter: pq <- system (${PostgreSQL_VERSION_STRING})")
-endif()
-
 radapter_system_dep(curl libcurl)
 if (NOT TARGET radapter::curl)
     # A fetched libcurl looks its zlib up with find_package(ZLIB). FindZLIB inside
@@ -559,6 +585,23 @@ if (NOT TARGET radapter::websockets)
     )
     radapter_alias(websockets websockets)
     message(STATUS "radapter: websockets <- fetched")
+endif()
+
+if (RADAPTER_MIMALLOC)
+    set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_STATIC OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_OBJECT ON CACHE BOOL "" FORCE)
+    set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(MI_INSTALL_TOPLEVEL ON CACHE BOOL "" FORCE)
+    CPMAddPackage(NAME mimalloc
+        GITHUB_REPOSITORY microsoft/mimalloc
+        GIT_TAG v3.1.5
+        GIT_SHALLOW YES)
+    add_library(radapter_mimalloc INTERFACE)
+    target_link_libraries(radapter_mimalloc INTERFACE mimalloc-obj)
+    add_library(radapter::mimalloc ALIAS radapter_mimalloc)
+    message(STATUS "radapter: mimalloc <- fetched")
 endif()
 
 if (RADAPTER_PREFER_SYSTEM_LIBS)
