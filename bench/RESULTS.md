@@ -205,3 +205,45 @@ independent of the message size.
    scales with message width.
 5. **`tostring` on a message is Lua's default**; use `json_encode` explicitly
    when JSON is needed.
+
+## Build flags matrix — static musl build (2026-12-28)
+
+Same machine; musl static-pie build (`RADAPTER_MUSL=ON`, clang-21, `-O3`), the
+LTO×mimalloc matrix plus the link-flag experiments. Startup numbers are CPU time
+per process (median; 100 runs for the empty cases, 33 for plugin/GUI, offscreen).
+The C++ workload is a Lua script doing `json_encode`/`json_decode`, `schema()`
+and `set`/`get` (12 runs, median CPU ms).
+
+| build | empty start | `load_plugin(pq)` | `--gui -e shutdown()` | C++ workload | clean build | stripped |
+|---|---:|---:|---:|---:|---:|---:|
+| no LTO, no mimalloc | 2.45 ms | 6.18 ms | 34.93 ms | 98.2 ms | 22.7 s | 14.20 MB |
+| no LTO, mimalloc | 2.55 ms | 6.40 ms | 32.51 ms | 86.8 ms | — | 14.37 MB |
+| LTO, no mimalloc | 2.40 ms | 5.95 ms | 34.84 ms | 94.2 ms | — | 14.15 MB |
+| LTO, mimalloc | 2.49 ms | 6.08 ms | 32.38 ms | 85.5 ms | 33.7 s | 14.23 MB |
+
+- **LTO** (`RADAPTER_LTO=ON`, ThinLTO): −4 % on the C++ workload without mimalloc,
+  −1.5 % with it; no measurable startup effect; clean build +48 %.
+- **mimalloc**: −9…−12 % on the allocation-heavy workload, −2.4 ms on `--gui`
+  (the solo loader allocates through the executable's allocator); empty start is
+  ~0.1 ms slower.
+- `bench/run_all.lua` (LuaJIT interpreter bound) shows nothing above noise for
+  either flag (21.4–25.4 s total).
+- `-Wl,--lto-O3` / `--lto-CGO3` and `-march=x86-64-v3`: no measurable gain
+  (the latter costs +0.3 MB and AVX2-only portability). PGO for this build needs
+  a musl-built compiler-rt profile runtime (clang's prebuilt archive is glibc);
+  `llvm-bolt` is not installed on the build host.
+
+Size-only link flags (on the LTO+mimalloc build; plugins and `--gui` verified):
+
+| change | text | stripped |
+|---|---:|---:|
+| baseline | 13.68 MB | 14.23 MB |
+| `-Wl,--gc-sections` | 12.34 MB | 12.87 MB |
+| `-Wl,--icf=all` | 13.48 MB | 14.02 MB |
+| `--gc-sections --icf=all` | 12.22 MB | 12.75 MB |
+| `-Wl,--pack-dyn-relocs=relr` | — | 13.38 MB |
+| all three | — | 11.94 MB (unstripped 14.47 MB, was 17.23) |
+| `strip --strip-all` | | 17.23 → 14.23 MB (`.symtab`+`.strtab` = 2.8 MB) |
+
+`--pack-dyn-relocs=relr` needs DT_RELR in the static-pie crt (musl ≥ 1.2.4;
+this build is 1.2.6): `.rela.dyn` 862 KB → `.relr.dyn` 8.5 KB.
