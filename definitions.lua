@@ -518,7 +518,7 @@ function TestWorker (params) end
 ---@field user string? -- PostgreSQL user
 ---@field pass string? -- PostgreSQL password
 ---@field port integer? -- PostgreSQL port (default 5432)
----@field reconnect_timeout integer? -- ms between PostgreSQL reconnect attempts after a lost connection (default 1000; 0 retries back-to-back and can spin the event loop while the server refuses connections)
+---@field reconnect_timeout integer? -- ms before the first PostgreSQL reconnect attempt; each further failure doubles it up to 30 s and a successful connection resets it (default 1000; 0 retries back-to-back and can spin the event loop while the server refuses connections)
 
 ---SQL database connection, one connection per worker. SQLite queries run on a
 ---dedicated thread, PostgreSQL runs non-blocking on the event loop. Placeholders
@@ -560,8 +560,10 @@ function Sql (params) end
 
 
 ---@class ModbusMasterDevice
+---@field reconnect_timeout_ms integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 1000)
 
 ---@class ModbusSlaveDevice
+---@field reconnect_timeout_ms integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 1000)
 
 ---@class WorkerBaseParams
 ---@field name string? explicit unique worker name (auto-generated if omitted)
@@ -814,7 +816,7 @@ function RedisCacheWorker:Exec(query, args, callback) end
 ---@field host string?
 ---@field port number?
 ---@field db number?
----@field reconnect_timeout number?
+---@field reconnect_timeout number? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 1000)
 
 ---@class RedisCacheConfig : RedisConfig
 ---@field hash_key string?
@@ -845,7 +847,7 @@ function RedisStream(params) end
 
 ---@class WebsocketClientParams : WorkerConfig
 ---@field url string -- websocket server URL (ws:// or wss://)
----@field reconnect_timeout integer? -- ms between reconnect attempts (default 10000)
+---@field reconnect_timeout integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 10000)
 ---@field origin string? -- Origin header value (default "radapter")
 ---@field cert_file string? -- PEM certificate for wss://
 ---@field key_file string? -- PEM private key for wss://
@@ -871,7 +873,7 @@ function WebsocketClient(params) end
 ---@field socket string -- server socket name to connect to
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
 ---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
----@field reconnect_timeout integer? -- ms between reconnect attempts (default 300)
+---@field reconnect_timeout integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 300)
 
 ---Per-client routed local-IPC server (QLocalServer). Inbound arrives as
 ---{ ["<clientId>"] = payload }; send { ["<clientId>"] = payload } to reply to one.

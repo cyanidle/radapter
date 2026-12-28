@@ -449,7 +449,7 @@ QML { url = "...", properties = { persistUi = false, ... } }
   This is the engine: Lua VM wrapper, config/schema system, and all built-in workers.
 - `include/radapter/` → the public SDK headers installed for SDK consumers and plugin
   authors (`radapter.hpp`, `worker.hpp`, `config.hpp`, `function.hpp`, `value.hpp`,
-  `async_helpers.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `logs.hpp`). They never include
+  `async_helpers.hpp`, `backoff.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `logs.hpp`). They never include
   `lua.h` or `uv.h`: `lua_State` is an opaque pointer (the stack primitives `PushValue`
   needs are exported `detail::` functions) and `Loop` hides its uv loop behind the pimpl —
   so a plugin links neither LuaJIT nor libuv. Engine code reaches them through
@@ -751,6 +751,11 @@ nested described structs all compose recursively.
   from one; posted callbacks are drained *after* `uv_run` returns, so a posted callback
   (e.g. the shutdown sequence) may call `Loop::Run` and wait for events. From a callback,
   schedule the work with `Post()` or call `Loop::Stop()` and let the driver loop go on.
+  Every reconnect (redis, modbus, websocket, local IPC, the pq SQL backend) arms its
+  retry timer with `radapter::Backoff` (`include/radapter/backoff.hpp`): the configured
+  `reconnect_timeout` (`reconnect_timeout_ms` on modbus) is the first delay, each further
+  failure doubles it up to 30 s, and a successful connection calls `Reset()` — do not
+  re-derive that policy per worker.
 - `LuaValue` / `LuaUserData` (`include/radapter/value.hpp`) are RAII handles to Lua
   registry refs. `LuaFunction` (`function.hpp`) wraps a callable Lua value: `Call(args)`
   returns a `fut::Future`, `Call(args, onError)` calls on a fiber without waiting and

@@ -3,6 +3,7 @@
 #include "future/future.hpp"
 #include "radapter/radapter.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/backoff.hpp"
 #include <forward_list>
 #include <functional>
 #include <map>
@@ -57,6 +58,7 @@ class Client {
     bool reconPending = false;
     bool detached = false;
     Loop::Id reconTimer = 0;
+    Backoff backoff;
     redisAsyncContext* ctx = nullptr;
     Worker* logger = nullptr;
 public:

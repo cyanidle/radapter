@@ -1,5 +1,6 @@
 #include "radapter/radapter.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/backoff.hpp"
 #include "builtin.hpp"
 #include "../wire.hpp"
 #include "../../uv.hpp"
@@ -360,6 +361,7 @@ class Client : public Worker {
                 }
                 return;
             }
+            self->backoff.Reset();
             self->emitState("ConnectedState");
             uv_read_start(reinterpret_cast<uv_stream_t*>(s->h->get()), &ConnState::alloc, &ConnState::onRead);
         }
@@ -399,6 +401,7 @@ class Client : public Worker {
 
     ClientConfig config;
     std::shared_ptr<ConnState> st;
+    Backoff backoff;
 
     void emitState(string_view state) {
         Info("state: {}", state);
@@ -420,7 +423,7 @@ class Client : public Worker {
             return;
         }
         auto s = st;
-        st->reconnect = st->loop->StartTimer(config.reconnect_timeout.value, [s]{
+        st->reconnect = st->loop->StartTimer(backoff.Next(config.reconnect_timeout.value), [s]{
             s->reconnect = 0;
             if (s->self) {
                 s->self->connect();

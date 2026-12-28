@@ -123,6 +123,7 @@ struct Client::Impl
                 Raise("Could not change db to {}", client->config.db.value);
             }
             client->ok = true;
+            client->backoff.Reset();
             if (client->logger) {
                 client->logger->Info("connected");
             }
@@ -300,7 +301,11 @@ void Client::doConnect()
         auto* old = ctx;
         ctx = nullptr;
         redisAsyncFree(old);
-        // its disconnect callback ran ReconnectLater(), which a pending flag must suppress
+        // its disconnect callback armed ReconnectLater(); this connect replaces that timer
+    }
+    if (reconTimer) {
+        loop->StopTimer(reconTimer);
+        reconTimer = 0;
     }
     reconPending = false;
     auto options = redisOptions{};
@@ -337,7 +342,7 @@ void Client::ReconnectLater()
         return;
     }
     reconPending = true;
-    reconTimer = loop->StartTimer(config.reconnect_timeout.value, [this] {
+    reconTimer = loop->StartTimer(backoff.Next(config.reconnect_timeout.value), [this] {
         reconTimer = 0;
         doConnect();
     });

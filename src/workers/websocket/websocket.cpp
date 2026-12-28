@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/backoff.hpp"
 #include "builtin.hpp"
 #include "lua.hpp"
 #include "../../uv.hpp"
@@ -420,6 +421,7 @@ class Client : public Worker {
     vector<uint8_t> rx;
     std::deque<vector<uint8_t>> tx;
     Loop::Id reconnectTimer = 0;
+    Backoff backoff;
 
 public:
     Client(WsClientConfig conf, Instance* inst) :
@@ -464,6 +466,7 @@ public:
         if (w != wsi) return;
         connecting = false;
         connected = true;
+        backoff.Reset();
         Info("connected to {}", config.url);
         emitState("ConnectedState");
         if (!tx.empty()) {
@@ -555,7 +558,7 @@ private:
 
     void scheduleReconnect() {
         if (!wsCtx || !wsCtx->ctx || reconnectTimer) return;
-        reconnectTimer = _Inst->GetLoop()->StartTimer(config.reconnect_timeout.value, [this] {
+        reconnectTimer = _Inst->GetLoop()->StartTimer(backoff.Next(config.reconnect_timeout.value), [this] {
             reconnectTimer = 0;
             connect();
         });

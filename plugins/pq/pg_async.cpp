@@ -719,7 +719,7 @@ void PgAsync::connected()
         failConnect(connError(pg));
         return;
     }
-    reconnectFailing = false;
+    backoff.Reset();
     if (auto* w = worker.get()) {
         w->Info("reconnected");
     }
@@ -733,13 +733,12 @@ void PgAsync::failConnect(string const& reason)
 {
     dropConnection();
     if (auto* w = worker.get()) {
-        if (reconnectFailing) {
+        if (backoff.Repeated()) {
             w->Debug("reconnect failed: {}", reason);
         } else {
             w->Warn("reconnect failed: {}", reason);
         }
     }
-    reconnectFailing = true;
     scheduleReconnect();
 }
 
@@ -748,7 +747,7 @@ void PgAsync::scheduleReconnect()
     if (closed || reconnectTimer || connecting || pg) {
         return;
     }
-    reconnectTimer = loop->StartTimer(reconnectTimeout, [this] {
+    reconnectTimer = loop->StartTimer(backoff.Next(reconnectTimeout), [this] {
         reconnectTimer = 0;
         try {
             reconnect();

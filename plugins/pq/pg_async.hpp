@@ -1,6 +1,7 @@
 #pragma once
 #include "radapter/sql.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/backoff.hpp"
 #include <deque>
 #include <optional>
 
@@ -54,6 +55,7 @@ private:
     WorkerHandle worker;
     string info;
     unsigned reconnectTimeout;
+    Backoff backoff;
     pg_conn* pg = nullptr;
     Loop::Id poll = 0;
     int pollFd = -1;
@@ -62,7 +64,6 @@ private:
     std::deque<Job> queue;
     bool closed = false;
     bool connecting = false;
-    bool reconnectFailing = false;
 };
 
 }

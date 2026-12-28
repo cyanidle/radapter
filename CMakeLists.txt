@@ -561,6 +561,11 @@ target_link_libraries(value_test PRIVATE radapter-sdk radapter-lua)
 add_test(NAME value COMMAND value_test)
 set_tests_properties(value PROPERTIES TIMEOUT 30)
 
+add_executable(backoff_test tests/backoff.cpp)
+target_link_libraries(backoff_test PRIVATE radapter-sdk)
+add_test(NAME backoff COMMAND backoff_test)
+set_tests_properties(backoff PROPERTIES TIMEOUT 30)
+
 if (NOT WIN32)
     add_executable(loop_test tests/loop.cpp)
     target_link_libraries(loop_test PRIVATE radapter-sdk)

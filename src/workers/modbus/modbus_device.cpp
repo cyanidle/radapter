@@ -1,6 +1,7 @@
 #include "modbus_device.hpp"
 #include "builtin.hpp"
 #include "radapter/loop.hpp"
+#include "radapter/backoff.hpp"
 #include "serial_port.hpp"
 #include "lua.hpp"
 #include "../../uv.hpp"
@@ -71,6 +72,7 @@ struct MasterDevice::Impl : std::enable_shared_from_this<MasterDevice::Impl> {
 
     Loop::Id gapTimer = 0;
     Loop::Id reconnectTimer = 0;
+    Backoff backoff;
     Loop::Id responseTimer = 0;
     Loop::Id silenceTimer = 0;
 
@@ -325,6 +327,7 @@ struct MasterDevice::Impl : std::enable_shared_from_this<MasterDevice::Impl> {
 
     void setConnected() {
         connected = true;
+        backoff.Reset();
         inst->Info("modbus", "{}: connected", label);
         gapTimer = loop->StartTimer(config.frame_gap, [self = shared_from_this()] {
             self->pump();
@@ -336,7 +339,7 @@ struct MasterDevice::Impl : std::enable_shared_from_this<MasterDevice::Impl> {
         if (reconnectTimer || !started) {
             return;
         }
-        reconnectTimer = loop->StartTimer(config.reconnect_timeout_ms, [self = shared_from_this()] {
+        reconnectTimer = loop->StartTimer(backoff.Next(config.reconnect_timeout_ms.value), [self = shared_from_this()] {
             self->reconnectTimer = 0;
             self->doConnect();
         });
@@ -710,6 +713,7 @@ struct SlaveDevice::Impl : std::enable_shared_from_this<SlaveDevice::Impl> {
 
     bool started = false;
     Loop::Id reconnectTimer = 0;
+    Backoff backoff;
     Loop::Id silenceTimer = 0;
     Worker* claimer = nullptr;
     SlaveProto proto;
@@ -748,7 +752,7 @@ struct SlaveDevice::Impl : std::enable_shared_from_this<SlaveDevice::Impl> {
         if (reconnectTimer || !started) {
             return;
         }
-        reconnectTimer = loop->StartTimer(config.reconnect_timeout_ms, [self = shared_from_this()] {
+        reconnectTimer = loop->StartTimer(backoff.Next(config.reconnect_timeout_ms.value), [self = shared_from_this()] {
             self->reconnectTimer = 0;
             self->doListen();
         });
@@ -774,6 +778,7 @@ struct SlaveDevice::Impl : std::enable_shared_from_this<SlaveDevice::Impl> {
                 scheduleReconnect();
                 return;
             }
+            backoff.Reset();
             inst->Info("modbus", "{}: listening", label);
             return;
         }
@@ -828,6 +833,7 @@ struct SlaveDevice::Impl : std::enable_shared_from_this<SlaveDevice::Impl> {
             scheduleReconnect();
             return;
         }
+        backoff.Reset();
         inst->Info("modbus", "{}: listening", label);
     }
 
