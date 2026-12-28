@@ -28,11 +28,12 @@ set(RADAPTER_LUAJIT_COMMIT "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180")
 set(RADAPTER_LUAJIT_SHA256 "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e")
 # cyanidle/solo carries the NULL-deadline fix for the pthread clockwait/join
 # shims that Qt triggers (upstream pg83/solo is the base commit) and the
-# precomputed glibc stub tables (glibc-shim-precomputed-tables: the generated
+# load-path optimizations of glibc-shim-precomputed-tables: the generated
 # symbols are sorted with compile-time lengths, so the shim's adapter no longer
-# builds its lookup maps per load).
-set(RADAPTER_SOLO_COMMIT "cd9efb4ae4b1a6d8e1dea338062acaa15266de2f")
-set(RADAPTER_SOLO_SHA256 "a384f5023acdc7097e4e7ebc4aba748ad787fe4947beb08da43c3107328d4def")
+# builds its lookup maps per load, and searchScope reuses its queue and stamps
+# the visited images with an epoch instead of allocating on every lookup.
+set(RADAPTER_SOLO_COMMIT "0c706b1f30c6be4a5f568187ac3f23692d0b7b12")
+set(RADAPTER_SOLO_SHA256 "2023b5a56ba38e086c5968d41f25cc958db063c322f119fe02e93f18d4188503")
 
 set(RADAPTER_ALPINE_SYSROOT "" CACHE PATH
     "Alpine rootfs with musl-dev, libstdc++-dev and gcc (scripts/alpine-sysroot.sh)")
@@ -402,15 +403,6 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
     if (solo_shim_padded EQUAL -1)
         radapter_exec("${solo_build}" patch -p1 -s -i
             "${RADAPTER_DEPS_DIR}/solo-aarch64-mutex-size.patch")
-    endif()
-    # Every relocation resolves through searchScope, so a walk that allocates
-    # its visited set, queue and symbol copy is what the Qt load profile shows.
-    set(solo_loader "${solo_build}/lib/elf_loader.cpp")
-    file(READ "${solo_loader}" solo_loader_text)
-    string(FIND "${solo_loader_text}" "searchStamp" solo_loader_patched)
-    if (solo_loader_patched EQUAL -1)
-        radapter_exec("${solo_build}" patch -p1 -s -i
-            "${RADAPTER_DEPS_DIR}/solo-searchscope.patch")
     endif()
     configure_file("${solo_src}/lib/dlfcn.h" "${solo_build}/include/dlfcn.h" COPYONLY)
     if (NOT EXISTS "${solo_build}/ext/musl")
