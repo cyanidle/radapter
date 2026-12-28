@@ -12,6 +12,10 @@ CPMAddPackage(NAME efsw
     ./efsw-char32.patch
     ./efsw-musl.patch
 )
+# efsw defines two libraries over the same sources; the executable links efsw-static.
+if (TARGET efsw AND TARGET efsw-static)
+    set_target_properties(efsw PROPERTIES EXCLUDE_FROM_ALL TRUE)
+endif()
 endif()
 
 set(RPCXX_WITH_CODEGEN OFF CACHE BOOL "Build the rpcxx code generator" FORCE)

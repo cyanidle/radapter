@@ -9,7 +9,7 @@
 #include <optional>
 
 // Shared message codec for framed transports: json|msgpack payloads with optional
-// zlib or zstd compression. Stream transports (e.g. local sockets) prepend a
+// zlib, zstd or lz4 compression. Stream transports (e.g. local sockets) prepend a
 // length to each Encode() result; see FrameInto.
 namespace radapter::wire {
 
@@ -19,10 +19,29 @@ RAD_DESCRIBE(Protocol) {
     MEMBER("msgpack", msgpack);
 }
 
-enum Compression { zlib, zstd };
+enum Compression { zlib, zstd, lz4 };
 RAD_DESCRIBE(Compression) {
     MEMBER("zlib", zlib);
     MEMBER("zstd", zstd);
+    MEMBER("lz4", lz4);
+}
+
+inline Bytes Compress(Compression comp, string_view data, int level) {
+    switch (comp) {
+    case zlib: return zcodec::Compress(data, level);
+    case zstd: return zcodec::ZstdCompress(data, level);
+    case lz4: return zcodec::Lz4Compress(data, level);
+    }
+    Raise("unknown compression {}", int(comp));
+}
+
+inline Bytes Uncompress(Compression comp, Bytes const& in) {
+    switch (comp) {
+    case zlib: return zcodec::Uncompress(in);
+    case zstd: return zcodec::ZstdUncompress(in);
+    case lz4: return zcodec::Lz4Uncompress(in);
+    }
+    Raise("unknown compression {}", int(comp));
 }
 
 inline vector<uint8_t> Encode(Protocol proto, std::optional<Compression> comp, Value const& v, int level = -1) {
@@ -40,7 +59,7 @@ inline vector<uint8_t> Encode(Protocol proto, std::optional<Compression> comp, V
     }
     if (comp) {
         auto sv = string_view(reinterpret_cast<char const*>(out.data()), out.size());
-        out = (*comp == zlib ? zcodec::Compress(sv, level) : zcodec::ZstdCompress(sv, level)).bytes;
+        out = Compress(*comp, sv, level).bytes;
     }
     return out;
 }
@@ -54,7 +73,7 @@ std::optional<Value> Decode(lua_State* L, Protocol proto, std::optional<Compress
         if (msg.empty()) Raise("empty payload");
         auto payload = msg;
         if (comp) {
-            payload = (*comp == zlib ? zcodec::Uncompress(Bytes(msg)) : zcodec::ZstdUncompress(Bytes(msg))).bytes;
+            payload = Uncompress(*comp, Bytes(msg)).bytes;
             if (payload.empty()) Raise("could not uncompress");
         }
         auto sv = string_view(reinterpret_cast<char const*>(payload.data()), payload.size());
@@ -76,13 +95,10 @@ std::optional<Value> Decode(lua_State* L, Protocol proto, std::optional<Compress
 // length-prefixed framing for byte streams: 4-byte big-endian length + payload
 inline vector<uint8_t> Frame(Protocol proto, std::optional<Compression> comp, Value const& v, int level = -1) {
     auto payload = Encode(proto, comp, v, level);
-    auto len = uint32_t(payload.size());
     vector<uint8_t> out;
     out.reserve(4 + payload.size());
-    out.push_back(uint8_t((len >> 24) & 0xFF));
-    out.push_back(uint8_t((len >> 16) & 0xFF));
-    out.push_back(uint8_t((len >> 8) & 0xFF));
-    out.push_back(uint8_t(len & 0xFF));
+    out.resize(4);
+    zcodec::WriteSize(out, uint32_t(payload.size()));
     out.insert(out.end(), payload.begin(), payload.end());
     return out;
 }
@@ -92,8 +108,7 @@ template<typename OnMsg, typename OnErr>
 void DrainFrames(vector<uint8_t>& buf, Protocol proto, std::optional<Compression> comp, lua_State* L,
                  OnMsg&& onMsg, OnErr&& onError) {
     while (buf.size() >= 4) {
-        uint32_t len = (uint32_t(buf[0]) << 24) | (uint32_t(buf[1]) << 16)
-                     | (uint32_t(buf[2]) << 8)  | uint32_t(buf[3]);
+        uint32_t len = zcodec::ReadSize(buf.data());
         if (buf.size() < 4 + size_t(len)) break;   // wait for the rest of the frame
         vector<uint8_t> payload(buf.begin() + 4, buf.begin() + 4 + long(len));
         buf.erase(buf.begin(), buf.begin() + 4 + long(len));

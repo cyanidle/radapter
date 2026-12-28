@@ -2,6 +2,7 @@
 
 #include <radapter/radapter.hpp>
 #include "builtin.hpp"
+#include "wire.hpp"
 
 namespace radapter 
 {
@@ -41,6 +42,8 @@ struct BinaryConfig : WorkerConfig {
 	BinaryFraming framing;
 	BinaryProtocol protocol;
     optional<BinaryCrc> crc;
+    optional<wire::Compression> compression;
+    WithDefault<int> compression_level = -1;
 };
 
 RAD_DESCRIBE(BinaryConfig) {
@@ -48,6 +51,8 @@ RAD_DESCRIBE(BinaryConfig) {
 	RAD_MEMBER(framing);
 	RAD_MEMBER(protocol);
     RAD_MEMBER(crc);
+    RAD_MEMBER(compression);
+    RAD_MEMBER(compression_level);
 }
 
 class BinaryWorker : public Worker

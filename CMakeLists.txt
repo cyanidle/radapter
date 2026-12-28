@@ -208,7 +208,17 @@ add_custom_command(
     VERBATIM
 )
 
-set(RADAPTER_ALL_SRC ${RADAPTER_SRC} ${RADAPTER_TOPLEVEL_SRC} ${RADAPTER_HEADERS} ${embed_stub})
+# The blob is built by its own target. As a generated source of radapter-sdk it
+# would inherit the SDK's link libraries as order-only prerequisites of the embed
+# step, which holds every SDK object behind the whole dependency build.
+if (WIN32)
+    set(RADAPTER_EMBED_SRC ${embed_stub})
+else()
+    add_library(radapter_embed_blob OBJECT ${embed_stub})
+    set(RADAPTER_EMBED_SRC $<TARGET_OBJECTS:radapter_embed_blob>)
+endif()
+
+set(RADAPTER_ALL_SRC ${RADAPTER_SRC} ${RADAPTER_TOPLEVEL_SRC} ${RADAPTER_HEADERS} ${RADAPTER_EMBED_SRC})
 
 if (RADAPTER_STATIC)
     add_library(radapter-sdk STATIC ${RADAPTER_ALL_SRC})
@@ -270,6 +280,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::lightmodbus
     radapter::url
     radapter::zstd
+    radapter::lz4
     radapter::pcre2
     Boost::uuid
     Boost::coroutine2)
@@ -315,7 +326,11 @@ if (NOT RADAPTER_SDK_ONLY)
     if (RADAPTER_MIMALLOC)
         list(APPEND RADAPTER_EXE_LIBS radapter::mimalloc)
     endif()
-    add_executable(radapter ./app/main.cpp)
+    # One object for both executables: the musl build links main.cpp twice
+    # (radapter-exports is the first link the export list comes from).
+    add_library(radapter_main OBJECT ./app/main.cpp)
+    target_link_libraries(radapter_main PRIVATE ${RADAPTER_EXE_LIBS})
+    add_executable(radapter $<TARGET_OBJECTS:radapter_main>)
     target_link_libraries(radapter PRIVATE ${RADAPTER_EXE_LIBS})
     if (RADAPTER_MUSL)
         # Two links. The first puts the SDK API libraries into their own
@@ -330,7 +345,7 @@ if (NOT RADAPTER_SDK_ONLY)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         set(sdk_sections "${CMAKE_CURRENT_SOURCE_DIR}/cmake/musl_sdk_sections.ld")
         set(sdk_exports "${CMAKE_BINARY_DIR}/_info/radapter_sdk_exports.map")
-        add_executable(radapter_exports EXCLUDE_FROM_ALL ./app/main.cpp)
+        add_executable(radapter_exports EXCLUDE_FROM_ALL $<TARGET_OBJECTS:radapter_main>)
         target_link_libraries(radapter_exports PRIVATE ${RADAPTER_EXE_LIBS})
         set_target_properties(radapter_exports PROPERTIES OUTPUT_NAME radapter-exports)
         add_custom_command(OUTPUT "${sdk_exports}"

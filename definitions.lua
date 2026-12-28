@@ -805,9 +805,9 @@ function RedisStream(params) end
 ---@field origin string? -- Origin header value (default "radapter")
 ---@field cert_file string? -- PEM certificate for wss://
 ---@field key_file string? -- PEM private key for wss://
----@field compression ("zlib"|"zstd")? -- optional payload compression
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression_level integer? -- zlib level (default -1) / zstd level (default 3)
+---@field compression_level integer? -- zlib -1 / zstd 3 / lz4: 1..12 HC, <0 acceleration
 
 ---@class WebsocketClientParams : WorkerConfig
 ---@field url string -- websocket server URL (ws:// or wss://)
@@ -815,9 +815,9 @@ function RedisStream(params) end
 ---@field origin string? -- Origin header value (default "radapter")
 ---@field cert_file string? -- PEM certificate for wss://
 ---@field key_file string? -- PEM private key for wss://
----@field compression ("zlib"|"zstd")? -- optional payload compression
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression_level integer? -- zlib level (default -1) / zstd level (default 3)
+---@field compression_level integer? -- zlib -1 / zstd 3 / lz4: 1..12 HC, <0 acceleration
 
 ---@return Worker
 ---@param params WebsocketServerParams
@@ -830,13 +830,13 @@ function WebsocketClient(params) end
 ---@class LocalServerConfig : WorkerConfig
 ---@field socket string -- local socket / named-pipe name to listen on
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression ("zlib"|"zstd")? -- optional payload compression
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
 ---@field per_client boolean? -- route per connection ({id=msg}); else broadcast (default false)
 
 ---@class LocalClientConfig : WorkerConfig
 ---@field socket string -- server socket name to connect to
 ---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
----@field compression ("zlib"|"zstd")? -- optional payload compression
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
 ---@field reconnect_timeout integer? -- ms between reconnect attempts (default 300)
 
 ---Per-client routed local-IPC server (QLocalServer). Inbound arrives as
@@ -1001,9 +1001,11 @@ function Http(params) end
 function app_info() end
 
 ---@class BinaryParams
----@field framing "slip"
----@field protocol "msgpack"
+---@field framing "slip"|"line"
+---@field protocol "msgpack"|"text"
 ---@field crc "modbus"?
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression (slip framing only)
+---@field compression_level integer? -- zlib -1 / zstd 3 / lz4: 1..12 HC, <0 acceleration
 
 ---@class SerialParams : BinaryParams
 ---@field port string

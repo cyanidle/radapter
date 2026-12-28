@@ -11,12 +11,14 @@ using namespace jv;
 using namespace radapter;
 
 using ProtoParser = Value(*)(lua_State*, Arena& alloc, string_view frame);
-using FramesParser = vector<Value>(*)(Worker* w, vector<uint8_t>& buffer, ProtoParser parser);
+using FramesParser = vector<Value>(*)(Worker* w, vector<uint8_t>& buffer, ProtoParser parser, BinaryConfig const& config);
 
 using ProtoDumper = Bytes(*)(Value const& msg);
 using FramesDumper = Bytes(*)(Value const& msg, ProtoDumper intoProto, BinaryConfig const& config);
 
-static vector<Value> parseSlipFrames(Worker* w, vector<uint8_t>& buffer, ProtoParser fromProto) {
+static uint16_t CRC16_Modbus(const uint8_t *nData, size_t wLength);
+
+static vector<Value> parseSlipFrames(Worker* w, vector<uint8_t>& buffer, ProtoParser fromProto, BinaryConfig const& config) {
 	vector<Value> result;
 	auto* L = w->LuaState();
 	std::vector<uint8_t> recv;
@@ -33,8 +35,26 @@ static vector<Value> parseSlipFrames(Worker* w, vector<uint8_t>& buffer, ProtoPa
 				Raise("Error unpacking SLIP frame: {}",
 					err == slipa::UnterminatedEscape ? "Unterminated ESC" : "Invalid ESC");
 			}
+			size_t bodyLen = recv.size();
+			if (config.crc) {
+				if (recv.size() < 2) {
+					Raise("frame is too short for its CRC");
+				}
+				bodyLen -= 2;
+				uint16_t want = uint16_t(recv[bodyLen]) | uint16_t(uint16_t(recv[bodyLen + 1]) << 8);
+				uint16_t got = CRC16_Modbus(recv.data(), bodyLen);
+				if (got != want) {
+					Raise("CRC mismatch: got {:04x}, expected {:04x}", got, want);
+				}
+			}
+			Bytes payload;
+			if (config.compression) {
+				payload = wire::Uncompress(*config.compression, Bytes(recv.data(), bodyLen));
+			}
 			DefaultArena alloc;
-			auto frame = string_view(reinterpret_cast<char const*>(recv.data()), recv.size());
+			auto frame = config.compression
+				? string_view(reinterpret_cast<char const*>(payload.data()), payload.size())
+				: string_view(reinterpret_cast<char const*>(recv.data()), bodyLen);
 			result.push_back(fromProto(L, alloc, frame));
 		}
 		catch (std::exception& e) {
@@ -60,7 +80,7 @@ static Value parseTextProto(lua_State* L, Arena&, string_view frame) {
 
 static constexpr size_t MAX_LINE_BYTES = 4096;
 
-static vector<Value> parseLineFrames(Worker* w, vector<uint8_t>& buffer, ProtoParser fromProto) {
+static vector<Value> parseLineFrames(Worker* w, vector<uint8_t>& buffer, ProtoParser fromProto, BinaryConfig const&) {
 	vector<Value> result;
 	auto* L = w->LuaState();
 	while (true) {
@@ -143,7 +163,7 @@ static uint16_t CRC16_Modbus (const uint8_t *nData, size_t wLength)
 
     while (wLength--)
     {
-        nTemp = unsigned(*nData++) ^ wCRCWord;
+        nTemp = (unsigned(*nData++) ^ wCRCWord) & 0xFF;
         wCRCWord >>= 8;
         wCRCWord ^= wCRCTable[nTemp];
     }
@@ -153,6 +173,10 @@ static uint16_t CRC16_Modbus (const uint8_t *nData, size_t wLength)
 
 static Bytes dumpSlipFrames(Value const& msg, ProtoDumper intoProto, BinaryConfig const& config) {
     auto wrapped = intoProto(msg).bytes;
+    if (config.compression) {
+        auto sv = string_view(reinterpret_cast<char const*>(wrapped.data()), wrapped.size());
+        wrapped = wire::Compress(*config.compression, sv, config.compression_level.value).bytes;
+    }
     if (auto crc = config.crc) {
         switch (*crc) {
         case BinaryCrc::modbus: {
@@ -197,6 +221,10 @@ radapter::BinaryWorker::BinaryWorker(BinaryConfig const& config, Instance* paren
 	d(new Impl)
 {
     d->config = config;
+    if (config.framing == BinaryFraming::line && (config.compression || config.crc)) {
+        // a compressed payload may contain '\n', and a CRC trailer would become part of the line
+        Raise("compression and crc require slip framing");
+    }
 	switch (config.framing)
 	{
     case BinaryFraming::slip: {
@@ -231,7 +259,7 @@ radapter::BinaryWorker::~BinaryWorker()
 
 void radapter::BinaryWorker::ReceiveBinary(vector<uint8_t>& buffer)
 {
-	auto msgs = d->framesParser(this, buffer, d->protoParser);
+	auto msgs = d->framesParser(this, buffer, d->protoParser, d->config);
 	for (auto& m : msgs) {
 		SendMsg(m);
 	}
