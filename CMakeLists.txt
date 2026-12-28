@@ -515,6 +515,12 @@ add_test(NAME exit_code
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/exit_code.cmake)
 set_tests_properties(exit_code PROPERTIES TIMEOUT 120)
 
+add_test(NAME gui_help
+    COMMAND ${CMAKE_COMMAND}
+        -DRADAPTER=$<TARGET_FILE:radapter>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/gui_help.cmake)
+set_tests_properties(gui_help PROPERTIES TIMEOUT 30)
+
 # A relative QML path resolves against the Lua script file, not the working
 # directory (ctest runs these from the build directory).
 add_test(NAME qml_relative

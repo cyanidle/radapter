@@ -31,9 +31,9 @@
 
 #ifdef RADAPTER_MUSL
 // crtbegin's frame_dummy registers the main image's .eh_frame with libgcc at
-// startup (a radix sort over every FDE, ~1 ms of the ~2.6 ms empty start). The
-// unwinder finds the same FDEs through dl_iterate_phdr, so the registration is
-// pure cost here; --wrap in the musl executable link points it at these.
+// startup, which walks and sorts every FDE. The unwinder finds the same FDEs
+// through dl_iterate_phdr, so the registration is pure cost here; --wrap in
+// the musl executable link points it at these.
 extern "C" {
 void __wrap___register_frame_info(void const*, void*) {}
 void* __wrap___deregister_frame_info(void const*) { return nullptr; }
@@ -346,9 +346,25 @@ int main (int argc, char **argv) try {
     bool guiRequested = false;
     bool helpRequested = false;
     for (int i = 1; i < argc; ++i) {
-        if (strncmp(argv[i], "--gui", 5) == 0) {
+        char const* arg = argv[i];
+        if (strcmp(arg, "--") == 0) {
+            break;
+        }
+        // An option's value is not a flag: "-h" there is data.
+        if (strcmp(arg, "-e") == 0 || strcmp(arg, "--eval") == 0
+            || strcmp(arg, "-w") == 0 || strcmp(arg, "--watch-dir") == 0
+            || strcmp(arg, "--pre-reload") == 0 || strcmp(arg, "--pre-script") == 0
+            || strcmp(arg, "--debug-host") == 0 || strcmp(arg, "--debug-port") == 0
+            || strcmp(arg, "--gui-record") == 0 || strcmp(arg, "--gui-replay") == 0) {
+            if (strncmp(arg, "--gui", 5) == 0) {
+                guiRequested = true;
+            }
+            ++i;
+            continue;
+        }
+        if (strncmp(arg, "--gui", 5) == 0) {
             guiRequested = true;
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+        } else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
             helpRequested = true;
         }
     }
