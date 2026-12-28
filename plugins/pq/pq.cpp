@@ -4,10 +4,10 @@
 #include <memory>
 
 RADAPTER_PLUGIN(radapter_pq, "radapter_pq") {
-    auto factory = [](radapter::Loop* loop, radapter::sql::SqlConfig const& config)
+    auto factory = [](radapter::Loop* loop, radapter::sql::SqlConfig const& config, radapter::Worker* worker)
         -> std::unique_ptr<radapter::sql::SqlBackend>
     {
-        return std::make_unique<radapter::sql::PgAsync>(loop, config);
+        return std::make_unique<radapter::sql::PgAsync>(loop, config, worker);
     };
     radapter::sql::RegisterSqlBackend(radapter, "qpsql", factory);
     radapter::sql::RegisterSqlBackend(radapter, "postgres", factory);

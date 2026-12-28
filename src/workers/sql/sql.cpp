@@ -14,6 +14,7 @@ RAD_DESCRIBE(SqlConfig) {
     RAD_MEMBER(user);
     RAD_MEMBER(pass);
     RAD_MEMBER(port);
+    RAD_MEMBER(reconnect_timeout);
 }
 
 using namespace fut;
@@ -37,14 +38,14 @@ vector<string> SqlBackendNames(Instance* inst)
     return inst->_GetPrivate()->sqlBackends.Names();
 }
 
-std::unique_ptr<SqlBackend> OpenSqlBackend(Instance* inst, SqlConfig const& config, Loop* loop)
+std::unique_ptr<SqlBackend> OpenSqlBackend(Instance* inst, SqlConfig const& config, Loop* loop, Worker* worker)
 {
     auto const* factory = inst->_GetPrivate()->sqlBackends.Find(lower(config.type));
     if (!factory) {
         Raise("Sql: unsupported database type '{}' (registered backends: [{}])",
               config.type, fmt::join(SqlBackendNames(inst), ", "));
     }
-    return (*factory)(loop, config);
+    return (*factory)(loop, config, worker);
 }
 
 static SqlValue paramFromLua(Value const& v)
@@ -141,7 +142,7 @@ public:
     {
         config = std::move(conf);
         L = _Inst->_L;
-        backend = OpenSqlBackend(_Inst, config, _Inst->GetLoop());
+        backend = OpenSqlBackend(_Inst, config, _Inst->GetLoop(), this);
     }
 
     ~SqlWorker() override {

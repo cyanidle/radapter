@@ -71,7 +71,7 @@ RADAPTER_PLUGIN(Test, "radapter_test_plugin") {
     for (auto& arg : args) list.Append(arg);
     radapter->RegisterGlobal("test_plugin_args", list);
     radapter->RegisterWorker<TestPlugin>("TestPlugin");
-    sql::RegisterSqlBackend(radapter, "test", [](Loop*, sql::SqlConfig const&) -> std::unique_ptr<sql::SqlBackend> {
+    sql::RegisterSqlBackend(radapter, "test", [](Loop*, sql::SqlConfig const&, Worker*) -> std::unique_ptr<sql::SqlBackend> {
         return std::make_unique<TestSqlBackend>();
     });
     can::RegisterCanBackend(radapter, "testcan", [](can::CanConfig const&, Loop*, Instance*) -> std::shared_ptr<can::CanBackend> {

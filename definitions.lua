@@ -514,16 +514,21 @@ function TestWorker (params) end
 
 ---@class SqlConfig : WorkerConfig
 ---@field type string -- database backend: "QSQLITE"/"sqlite"/"sqlite3" (sqlite plugin) or "QPSQL"/"postgres"/"postgresql"/"pq" (pq plugin); external plugins may register more
----@field db string -- SQLite file path or ":memory:"; PostgreSQL database name, conninfo or postgres:// URI (a conninfo/URI carries its own user/pass/port; the fields below are ignored then). PostgreSQL connects synchronously when the worker is created; add connect_timeout=... to the conninfo/URI to bound the wait
+---@field db string -- SQLite file path or ":memory:"; PostgreSQL database name, conninfo or postgres:// URI (a conninfo/URI carries its own user/pass/port; the fields below are ignored then). PostgreSQL connects synchronously when the worker is created (worker creation fails if the server is unreachable; add connect_timeout=... to the conninfo/URI to bound the wait). client_encoding is always UTF8
 ---@field user string? -- PostgreSQL user
 ---@field pass string? -- PostgreSQL password
 ---@field port integer? -- PostgreSQL port (default 5432)
+---@field reconnect_timeout integer? -- ms between PostgreSQL reconnect attempts after a lost connection (default 1000; 0 retries back-to-back and can spin the event loop while the server refuses connections)
 
 ---SQL database connection, one connection per worker. SQLite queries run on a
 ---dedicated thread, PostgreSQL runs non-blocking on the event loop. Placeholders
 ---are `?` on both backends (`$1..$n` is accepted by PostgreSQL too; a bare `?`
 ---has no type for PostgreSQL, write `?::text` or a similar cast). Rows come back
 ---as a list of lists; NULL is nil, BLOB is bytes.
+---
+---PostgreSQL reconnects in the background after the connection is lost. Queries
+---issued while reconnecting wait in a queue and run once the connection is back;
+---the query in flight when the connection drops fails (its outcome is unknown).
 ---@class SqlWorker: Worker
 SqlWorker = {}
 

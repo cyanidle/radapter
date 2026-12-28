@@ -17,6 +17,7 @@ struct SqlConfig : WorkerConfig {
     optional<string> user;
     optional<string> pass;
     optional<uint16_t> port;
+    WithDefault<unsigned> reconnect_timeout = 1000u;
 };
 
 struct SqlValue {
@@ -36,11 +37,11 @@ public:
     virtual void Close() = 0;
 };
 
-using SqlBackendFactory = fut::MoveFunc<std::unique_ptr<SqlBackend>(Loop*, SqlConfig const&)>;
+using SqlBackendFactory = fut::MoveFunc<std::unique_ptr<SqlBackend>(Loop*, SqlConfig const&, Worker*)>;
 
 /// Registers a SQL backend under a type alias (the config `type`, case-insensitive).
 void RADAPTER_API RegisterSqlBackend(Instance* inst, string_view name, SqlBackendFactory factory);
-std::unique_ptr<SqlBackend> RADAPTER_API OpenSqlBackend(Instance* inst, SqlConfig const& config, Loop* loop);
+std::unique_ptr<SqlBackend> RADAPTER_API OpenSqlBackend(Instance* inst, SqlConfig const& config, Loop* loop, Worker* worker);
 vector<string> RADAPTER_API SqlBackendNames(Instance* inst);
 
 }

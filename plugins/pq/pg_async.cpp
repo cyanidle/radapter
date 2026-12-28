@@ -27,13 +27,16 @@ constexpr int ResultFormatText = 0;
 constexpr int FlushDone = 0;
 constexpr int FlushPending = 1;
 
-// libpq returns 0 on success from PQsetClientEncoding / PQsetnonblocking
+// libpq returns 0 on success from PQsetnonblocking
 constexpr int PqOk = 0;
 // PQsetnonblocking's flag is an int, not a bool
 constexpr int PqNonBlocking = 1;
 
 // decimal digits a double keeps on a round trip
 constexpr size_t MaxDoubleDigits = size_t(std::numeric_limits<double>::digits10);
+
+// libpq defaults to the unix socket; QSqlDatabase's QPSQL connected to localhost
+constexpr char const* DefaultHost = "localhost";
 
 }
 
@@ -71,21 +74,48 @@ static string connQuote(string const& v)
 static string connInfo(SqlConfig const& cfg)
 {
     auto const& db = cfg.db;
+    string info;
     if (db.rfind("postgres://", 0) == 0 || db.rfind("postgresql://", 0) == 0
         || db.find('=') != string::npos) {
-        return db;
+        info = db;
+    } else {
+        info = "dbname=" + connQuote(db) + " host=" + DefaultHost;
+        if (cfg.user) {
+            info += " user=" + connQuote(*cfg.user);
+        }
+        if (cfg.pass) {
+            info += " password=" + connQuote(*cfg.pass);
+        }
+        if (cfg.port) {
+            info += " port=" + std::to_string(*cfg.port);
+        }
     }
-    string info = "dbname=" + connQuote(db) + " host=localhost";
-    if (cfg.user) {
-        info += " user=" + connQuote(*cfg.user);
+    // client_encoding travels in the startup packet, so a reconnect needs no
+    // blocking SET round trip
+    char* err = nullptr;
+    PQconninfoOption* options = PQconninfoParse(info.c_str(), &err);
+    if (!options) {
+        string msg = err ? trimRight(err) : string("invalid connection string");
+        if (err) {
+            PQfreemem(err);
+        }
+        Raise("Could not open db '{}:{}' => '{}'", cfg.type, cfg.db, msg);
     }
-    if (cfg.pass) {
-        info += " password=" + connQuote(*cfg.pass);
+    string out;
+    for (auto* option = options; option->keyword; ++option) {
+        if (!option->val || string_view(option->keyword) == "client_encoding") {
+            continue;
+        }
+        if (!out.empty()) {
+            out += ' ';
+        }
+        out += option->keyword;
+        out += '=';
+        out += connQuote(option->val);
     }
-    if (cfg.port) {
-        info += " port=" + std::to_string(*cfg.port);
-    }
-    return info;
+    PQconninfoFree(options);
+    out += " client_encoding=UTF8";
+    return out;
 }
 
 // libpq has no "?" placeholders; translate them outside literals and comments
@@ -327,9 +357,23 @@ static string connError(PGconn* pg)
     return trimRight(PQerrorMessage(pg));
 }
 
-PgAsync::PgAsync(Loop* loop, SqlConfig const& cfg) : loop(loop)
+static string whatOf(std::exception_ptr const& exc)
 {
-    auto info = connInfo(cfg);
+    try {
+        std::rethrow_exception(exc);
+    } catch (std::exception& e) {
+        return e.what();
+    } catch (...) {
+        return "unknown error";
+    }
+}
+
+PgAsync::PgAsync(Loop* loop, SqlConfig const& cfg, Worker* worker) :
+    loop(loop),
+    worker(worker),
+    info(connInfo(cfg)),
+    reconnectTimeout(cfg.reconnect_timeout.value)
+{
     // the worker must be open when Lua gets it; a conninfo/URI connect_timeout bounds the wait
     pg = PQconnectdb(info.c_str());
     if (!pg || PQstatus(pg) != CONNECTION_OK) {
@@ -339,13 +383,6 @@ PgAsync::PgAsync(Loop* loop, SqlConfig const& cfg) : loop(loop)
             pg = nullptr;
         }
         Raise("Could not open db '{}:{}' => '{}'", cfg.type, cfg.db, err);
-    }
-    if (PQsetClientEncoding(pg, "UTF8") != PqOk) {
-        string err = connError(pg);
-        PQfinish(pg);
-        pg = nullptr;
-        Raise("Could not open db '{}:{}' => could not set client_encoding to UTF8: '{}'",
-              cfg.type, cfg.db, err);
     }
     if (PQsetnonblocking(pg, PqNonBlocking) != PqOk) {
         string err = connError(pg);
@@ -374,7 +411,7 @@ fut::Future<Rows> PgAsync::Exec(string sql, vector<SqlValue> params)
 
 void PgAsync::startNext()
 {
-    if (current || closed || queue.empty()) {
+    if (current || closed || !pg || connecting || queue.empty()) {
         return;
     }
     current.emplace(std::move(queue.front()));
@@ -382,7 +419,7 @@ void PgAsync::startNext()
     try {
         start(*current);
     } catch (...) {
-        abort(std::current_exception());
+        loseCurrent(std::current_exception());
     }
 }
 
@@ -440,19 +477,36 @@ void PgAsync::start(Job& job)
         Raise("Could not execute '{}' => '{}'", job.sql, connError(pg));
     }
     int events = Loop::Read | (rc == FlushPending ? Loop::Write : 0);
-    poll = loop->StartPoll(fd, events, [this](int, int status, int revents) {
-        onEvents(status, revents);
-    });
+    setPoll(fd, events);
 }
 
 void PgAsync::onEvents(int status, int revents)
 {
-    if (!current || closed) {
+    if (closed) {
+        return;
+    }
+    if (connecting) {
+        onConnectEvents(status, revents);
+        return;
+    }
+    if (!current) {
+        // an idle connection: a peer close surfaces as readable EOF here
+        if (!PQconsumeInput(pg)) {
+            connectionLost(connError(pg));
+        } else if (status < 0) {
+            connectionLost(fmt::format("connection lost (poll status {})", status));
+        }
         return;
     }
     if (status < 0) {
-        abort(std::make_exception_ptr(
-            Err("Could not execute '{}' => poll failed ({})", current->sql, status)));
+        if (PQconsumeInput(pg)) {
+            loseCurrent(std::make_exception_ptr(Err(
+                "Could not execute '{}' => connection lost (poll status {})",
+                current->sql, status)));
+        } else {
+            loseCurrent(std::make_exception_ptr(
+                Err("Could not execute '{}' => '{}'", current->sql, connError(pg))));
+        }
         return;
     }
     try {
@@ -463,7 +517,7 @@ void PgAsync::onEvents(int status, int revents)
             onReadable();
         }
     } catch (...) {
-        abort(std::current_exception());
+        loseCurrent(std::current_exception());
     }
 }
 
@@ -474,7 +528,7 @@ void PgAsync::onWritable()
         Raise("Could not execute '{}' => '{}'", current->sql, connError(pg));
     }
     if (rc == FlushDone) {
-        loop->UpdatePoll(poll, Loop::Read);
+        setPoll(PQsocket(pg), Loop::Read);
     }
 }
 
@@ -537,6 +591,9 @@ void PgAsync::finish()
     current.reset();
     bool ok = PQstatus(pg) == CONNECTION_OK;
     string lost = ok ? string{} : connError(pg);
+    if (!ok) {
+        dropConnection();
+    }
     if (job.error.empty()) {
         job.promise(std::move(job.rows));
     } else {
@@ -546,27 +603,207 @@ void PgAsync::finish()
         return;
     }
     if (!ok) {
-        abort(std::make_exception_ptr(Err("Sql connection lost: {}", lost)));
+        connectionLost(lost);
         return;
     }
     startNext();
+    if (!current && !closed && pg && !connecting) {
+        armIdle();
+    }
 }
 
-void PgAsync::abort(std::exception_ptr exc)
+void PgAsync::rejectCurrent(std::exception_ptr exc)
+{
+    if (!current) {
+        return;
+    }
+    auto job = std::move(*current);
+    current.reset();
+    job.promise(exc);
+}
+
+void PgAsync::loseCurrent(std::exception_ptr exc)
+{
+    string reason = whatOf(exc);
+    dropConnection();
+    if (auto* w = worker.get()) {
+        w->Warn("connection lost: {}", reason);
+    }
+    rejectCurrent(exc);
+    scheduleReconnect();
+}
+
+void PgAsync::connectionLost(string const& reason)
+{
+    dropConnection();
+    if (auto* w = worker.get()) {
+        w->Warn("connection lost: {}", reason);
+    }
+    scheduleReconnect();
+}
+
+void PgAsync::reconnect()
+{
+    if (closed || pg || connecting) {
+        return;
+    }
+    pg = PQconnectStart(info.c_str());
+    if (!pg) {
+        failConnect("out of memory");
+        return;
+    }
+    if (PQstatus(pg) == CONNECTION_BAD) {
+        failConnect(connError(pg));
+        return;
+    }
+    connecting = true;
+    advanceConnect();
+}
+
+void PgAsync::advanceConnect()
+{
+    for (;;) {
+        auto state = PQconnectPoll(pg);
+        switch (state) {
+        case PGRES_POLLING_OK:
+            connecting = false;
+            stopPoll();
+            connected();
+            return;
+        case PGRES_POLLING_FAILED:
+            failConnect(connError(pg));
+            return;
+        case PGRES_POLLING_READING:
+            watchConnect(Loop::Read);
+            return;
+        case PGRES_POLLING_WRITING:
+            watchConnect(Loop::Write);
+            return;
+        case PGRES_POLLING_ACTIVE:
+            continue;
+        default:
+            failConnect(fmt::format("unexpected connect state {}", int(state)));
+            return;
+        }
+    }
+}
+
+void PgAsync::onConnectEvents(int status, int revents)
+{
+    (void)revents;
+    if (status < 0) {
+        // libuv dropped the handle on a socket error; PQconnectPoll reads the socket error itself
+        poll = 0;
+        pollFd = -1;
+    }
+    try {
+        advanceConnect();
+    } catch (std::exception& e) {
+        failConnect(e.what());
+    }
+}
+
+void PgAsync::watchConnect(int events)
+{
+    int fd = PQsocket(pg);
+    if (fd < 0) {
+        failConnect(connError(pg));
+        return;
+    }
+    setPoll(fd, events);
+}
+
+void PgAsync::connected()
+{
+    if (PQsetnonblocking(pg, PqNonBlocking) != PqOk) {
+        failConnect(connError(pg));
+        return;
+    }
+    reconnectFailing = false;
+    if (auto* w = worker.get()) {
+        w->Info("reconnected");
+    }
+    startNext();
+    if (!current && !closed && pg && !connecting) {
+        armIdle();
+    }
+}
+
+void PgAsync::failConnect(string const& reason)
+{
+    dropConnection();
+    if (auto* w = worker.get()) {
+        if (reconnectFailing) {
+            w->Debug("reconnect failed: {}", reason);
+        } else {
+            w->Warn("reconnect failed: {}", reason);
+        }
+    }
+    reconnectFailing = true;
+    scheduleReconnect();
+}
+
+void PgAsync::scheduleReconnect()
+{
+    if (closed || reconnectTimer || connecting || pg) {
+        return;
+    }
+    reconnectTimer = loop->StartTimer(reconnectTimeout, [this] {
+        reconnectTimer = 0;
+        try {
+            reconnect();
+        } catch (std::exception& e) {
+            failConnect(e.what());
+        }
+    });
+}
+
+void PgAsync::dropConnection()
 {
     stopPoll();
+    connecting = false;
     if (pg) {
         PQfinish(pg);
         pg = nullptr;
     }
+}
+
+void PgAsync::abort(std::exception_ptr exc)
+{
     closed = true;
-    if (current) {
-        current->promise(exc);
-        current.reset();
+    stopPoll();
+    stopReconnect();
+    connecting = false;
+    if (pg) {
+        PQfinish(pg);
+        pg = nullptr;
     }
+    rejectCurrent(exc);
     while (!queue.empty()) {
-        queue.front().promise(exc);
+        auto job = std::move(queue.front());
         queue.pop_front();
+        job.promise(exc);
+    }
+}
+
+void PgAsync::setPoll(int fd, int events)
+{
+    if (poll && pollFd == fd) {
+        loop->UpdatePoll(poll, events);
+        return;
+    }
+    stopPoll();
+    pollFd = fd;
+    poll = loop->StartPoll(fd, events, [this](int, int status, int revents) {
+        onEvents(status, revents);
+    });
+}
+
+void PgAsync::armIdle()
+{
+    int fd = PQsocket(pg);
+    if (fd >= 0) {
+        setPoll(fd, Loop::Read);
     }
 }
 
@@ -575,6 +812,15 @@ void PgAsync::stopPoll()
     if (poll) {
         loop->StopPoll(poll);
         poll = 0;
+    }
+    pollFd = -1;
+}
+
+void PgAsync::stopReconnect()
+{
+    if (reconnectTimer) {
+        loop->StopTimer(reconnectTimer);
+        reconnectTimer = 0;
     }
 }
 
