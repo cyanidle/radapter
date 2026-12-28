@@ -340,10 +340,16 @@ function(radapter_setup_static_runtime)
     # the same target libc and standard library as radapter itself. The base
     # values are kept so a reconfigure replaces the appended part instead of
     # growing it.
-    set(c_flags_extra "${target_flags}")
-    set(cxx_flags_extra "${target_flags} -stdlib=libstdc++")
+    #
+    # Function sections + gc-sections/ICF drop the unreachable libc/boost/lua
+    # code the static link would otherwise keep (~1.5 MB of text); the exported
+    # SDK API is rooted by the links' --export-dynamic. RELR packs the
+    # static-pie relative relocations (musl >= 1.2.4 reads DT_RELR): .rela.dyn
+    # 860 KB -> 8 KB.
+    set(c_flags_extra "${target_flags} -ffunction-sections -fdata-sections")
+    set(cxx_flags_extra "${target_flags} -stdlib=libstdc++ -ffunction-sections -fdata-sections")
     set(asm_flags_extra "${target_flags}")
-    set(exe_link_extra "${link_flags} -stdlib=libstdc++")
+    set(exe_link_extra "${link_flags} -stdlib=libstdc++ -Wl,--gc-sections -Wl,--icf=all -Wl,--pack-dyn-relocs=relr")
     set(shared_link_extra "${target_flags} -stdlib=libstdc++ -fuse-ld=lld")
     set(module_link_extra "${target_flags} -stdlib=libstdc++ -fuse-ld=lld")
 

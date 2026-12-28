@@ -247,3 +247,10 @@ Size-only link flags (on the LTO+mimalloc build; plugins and `--gui` verified):
 
 `--pack-dyn-relocs=relr` needs DT_RELR in the static-pie crt (musl ≥ 1.2.4;
 this build is 1.2.6): `.rela.dyn` 862 KB → `.relr.dyn` 8.5 KB.
+
+The musl build applies `-ffunction-sections -fdata-sections` +
+`--gc-sections --icf=all --pack-dyn-relocs=relr` (no LTO): the non-LTO binary
+drops from text 13.82 → 11.05 MB (stripped 14.37 → 11.58 MB, file 17.07 →
+13.76 MB) and starts a little faster — empty 2.53 → 2.23 ms, `load_plugin(pq)`
+6.38 → 5.84 ms, `--gui -e shutdown()` 32.88 → 32.37 ms; ctest 33/33, the GUI/pq
+plugins load, SDK export list unchanged (608).
