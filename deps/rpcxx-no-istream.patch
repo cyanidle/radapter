@@ -1,0 +1,58 @@
+--- a/src/json_view/parse_json.cpp
++++ b/src/json_view/parse_json.cpp
+@@ -26,9 +26,9 @@
+ #include "json_view/parse.hpp"
+ #include <algorithm>
+ #include <charconv>
++#include <cstdio>
+ #include <deque>
+ #include <string>
+-#include <fstream>
+ #include "rapidjson/reader.h"
+ #include "rapidjson/error/en.h"
+ #include "alloc_adapter.hpp"
+@@ -251,12 +251,23 @@
+ }
+ 
+ jv::JsonView jv::ParseJsonFile(std::filesystem::path const& file, Arena& alloc, ParseSettings params) {
+-    std::ifstream source(file);
+-    if (!source.is_open()) {
++    std::FILE* source = std::fopen(file.string().c_str(), "rb");
++    if (!source) {
+         throw ParsingError("Could not open: " + file.string());
+     }
++    std::string content;
++    char buf[4096];
++    size_t n = 0;
++    while ((n = std::fread(buf, 1, sizeof(buf), source)) > 0) {
++        content.append(buf, n);
++    }
++    bool failed = std::ferror(source) != 0;
++    std::fclose(source);
++    if (failed) {
++        throw ParsingError("Could not read: " + file.string());
++    }
+     try {
+-        return ParseJson(source, alloc, params);
++        return ParseJson(string_view(content), alloc, params);
+     } catch (ParsingError& e) {
+         ParsingError wrap(file.string() + ": " + e.what());
+         wrap.position = e.position;
+@@ -273,7 +284,3 @@
+     return parseOwnedBuff(buff, len, alloc, params);
+ }
+ 
+-jv::JsonView jv::ParseJson(std::istream& data, Arena& alloc, ParseSettings params) {
+-    membuff::IStreamIn in(data);
+-    return ParseJson(in, alloc, params);
+-}
+--- a/include/json_view/parse.hpp
++++ b/include/json_view/parse.hpp
+@@ -53,7 +53,6 @@
+ };
+ 
+ 
+-JsonView ParseJson(std::istream& data, Arena& alloc, ParseSettings params = {});
+ JsonView ParseJson(membuff::In& data, Arena& alloc, ParseSettings params = {});
+ JsonView ParseJsonInPlace(char* buff, size_t len, Arena& alloc, ParseSettings params = {});
+ JsonView ParseJsonFile(std::filesystem::path const& file, Arena& alloc, ParseSettings params = {});
