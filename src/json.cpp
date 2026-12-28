@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/json.hpp"
 #include "radapter/logs.hpp"
+#include "lua.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>

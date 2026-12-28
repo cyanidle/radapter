@@ -1,6 +1,7 @@
 #include "builtin.hpp"
 #include "radapter/radapter.hpp"
 #include "glua/glua.hpp"
+#include "lua.hpp"
 #include <cstring>
 
 using namespace radapter;

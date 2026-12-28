@@ -2,6 +2,7 @@
 #include "builtin.hpp"
 #include "instance_impl.hpp"
 #include "radapter/async_helpers.hpp"
+#include "lua.hpp"
 #include <cctype>
 
 namespace radapter::sql {

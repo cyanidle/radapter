@@ -8,6 +8,7 @@
 #include <fmt/args.h>
 #include "builtin.hpp"
 #include "glua/glua.hpp"
+#include "lua.hpp"
 #include <exception>
 #include <fstream>
 #ifdef _WIN32

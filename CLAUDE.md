@@ -97,7 +97,8 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   load from the host, SDK symbols resolve from the static exe through solo, and solo's
   glibc bridge serves libc (upstream solo, no fork). All arm64 builds are true
   cross-compiles on the build platform (no emulation); the plugin images carry the
-  arm64 LuaJIT/OpenSSL dev packages in their sysroots because the SDK links them.
+  arm64 LuaJIT/OpenSSL dev packages in their sysroots because the shared SDK they build
+  links them (the plugins themselves do not).
 
 ### Key CMake options
 
@@ -141,7 +142,8 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   symbols as the provider behind `libradapter-sdk.so`. The executable is a
   **static-pie** — fully static, no interpreter; only a PIE carries a dynamic section,
   and `.dynsym` is what `strip` leaves in place. `cmake/musl_sdk_sections.ld` links the
-  SDK API libraries (`radapter-sdk`, `fmt`, `rpcxx-future`, `rpcxx-json`, libuv, LuaJIT)
+  SDK API libraries (`radapter-sdk`, `fmt`, `rpcxx-future`, `rpcxx-json`; LuaJIT and libuv
+  stay private — no plugin references them)
   into their own `.radapter_sdk.*` output sections; a first link of the exe keeps them
   next to a full symtab, `cmake/sdk_exports.py` writes the version script of exactly
   those symbols, and the final link exports them with `--export-dynamic` under it (the
@@ -406,7 +408,11 @@ QML { url = "...", properties = { persistUi = false, ... } }
   This is the engine: Lua VM wrapper, config/schema system, and all built-in workers.
 - `include/radapter/` → the public SDK headers installed for SDK consumers and plugin
   authors (`radapter.hpp`, `worker.hpp`, `config.hpp`, `function.hpp`, `value.hpp`,
-  `async_helpers.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `logs.hpp`).
+  `async_helpers.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `logs.hpp`). They never include
+  `lua.h` or `uv.h`: `lua_State` is an opaque pointer (the stack primitives `PushValue`
+  needs are exported `detail::` functions) and `Loop` hides its uv loop behind the pimpl —
+  so a plugin links neither LuaJIT nor libuv. Engine code reaches them through
+  `src/lua.hpp` (the C API plus the `compat` shims) and `src/uv.hpp` (`UvLoop`).
 - `plugins/` → independently-linked `.so`s depending only on `radapter-sdk`, built with the
   `create_radapter_plugin()` CMake helper. `plugins/test.cpp` is the reference;
   `plugins/ros/` is a full external-style plugin (own CMakeLists, finds rclcpp).
@@ -680,8 +686,10 @@ nested described structs all compose recursively.
   `RunOnLoop`; internal call chains run inline inside a queued op (not on a
   fiber), so nesting is harmless.
 - **Loop** (`include/radapter/loop.hpp`, `src/loop.cpp`): the instance's libuv loop.
-  Timers, polls, signal handlers and posted callbacks are addressed by id. **`uv_run` is
-  not reentrant — never pump it from inside a loop callback.** Callbacks of
+  Timers, polls, signal handlers and posted callbacks are addressed by id; libuv stays
+  behind the pimpl (`LoopAccess`/`UvLoop` in `src/uv.hpp` for engine code, and
+  `BackendFd()`/`BackendTimeout()` for a host event loop such as the GUI plugin's).
+  **`uv_run` is not reentrant — never pump it from inside a loop callback.** Callbacks of
   timers/polls/signals run inside `uv_run`, so `Loop::Run`/`RunOnce` raise when called
   from one; posted callbacks are drained *after* `uv_run` returns, so a posted callback
   (e.g. the shutdown sequence) may call `Loop::Run` and wait for events. From a callback,

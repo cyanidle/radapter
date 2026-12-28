@@ -1,6 +1,7 @@
 #include "utils.hpp"
 #include "radapter/radapter.hpp"
 #include "radapter/utils.hpp"
+#include "lua.hpp"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <cstdlib>

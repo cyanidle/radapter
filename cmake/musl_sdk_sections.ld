@@ -11,6 +11,8 @@
  *
  * lld matches an input file pattern against "archive(member)"; GNU ld matches
  * the member name only, so this script requires lld (the musl links force it).
+ * LuaJIT and libuv are not part of the surface: the public headers keep
+ * lua_State opaque and Loop behind a pimpl, so no plugin references them.
  */
 SECTIONS {
   .radapter_sdk.text : {
@@ -18,8 +20,6 @@ SECTIONS {
     *libfmt.a*(.text .text.*)
     *librpcxx-future.a*(.text .text.*)
     *librpcxx-json.a*(.text .text.*)
-    *libuv.a*(.text .text.*)
-    *libluajit.a*(.text .text.*)
   }
 }
 INSERT BEFORE .text;
@@ -30,8 +30,6 @@ SECTIONS {
     *libfmt.a*(.rodata .rodata.* .gcc_except_table .gcc_except_table.*)
     *librpcxx-future.a*(.rodata .rodata.* .gcc_except_table .gcc_except_table.*)
     *librpcxx-json.a*(.rodata .rodata.* .gcc_except_table .gcc_except_table.*)
-    *libuv.a*(.rodata .rodata.* .gcc_except_table .gcc_except_table.*)
-    *libluajit.a*(.rodata .rodata.* .gcc_except_table .gcc_except_table.*)
   }
 }
 INSERT BEFORE .rodata;
@@ -45,8 +43,6 @@ SECTIONS {
     *libfmt.a*(.data .data.* .data.rel.ro .data.rel.ro.*)
     *librpcxx-future.a*(.data .data.* .data.rel.ro .data.rel.ro.*)
     *librpcxx-json.a*(.data .data.* .data.rel.ro .data.rel.ro.*)
-    *libuv.a*(.data .data.* .data.rel.ro .data.rel.ro.*)
-    *libluajit.a*(.data .data.* .data.rel.ro .data.rel.ro.*)
   }
 }
 INSERT BEFORE .data;
@@ -57,8 +53,6 @@ SECTIONS {
     *libfmt.a*(.bss .bss.* COMMON)
     *librpcxx-future.a*(.bss .bss.* COMMON)
     *librpcxx-json.a*(.bss .bss.* COMMON)
-    *libuv.a*(.bss .bss.* COMMON)
-    *libluajit.a*(.bss .bss.* COMMON)
   }
 }
 INSERT BEFORE .bss;

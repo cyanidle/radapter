@@ -7,8 +7,6 @@
 #include <memory>
 #include "future/move_func.hpp"
 
-struct uv_loop_s;
-
 namespace radapter {
 
 /// The instance's event loop (libuv). Timers, polls, signal handlers and posted
@@ -35,7 +33,6 @@ public:
     Loop(Loop const&) = delete;
     Loop& operator=(Loop const&) = delete;
 
-    uv_loop_s* Handle() { return _loop; }
     bool IsLoopThread() const;
     /// true when the calling thread owns a live Loop's event loop
     static bool OnLoopThread();
@@ -45,6 +42,13 @@ public:
     /// process pending events without blocking
     void RunOnce();
     void Stop();
+
+    /// fd that becomes readable when the loop has events (the poll backend's),
+    /// -1 when there is none: what a host event loop driving RunOnce watches
+    int BackendFd() const;
+    /// milliseconds until the loop's next timer fires: 0 when events are due
+    /// now, -1 when no timer is pending
+    int BackendTimeout() const;
 
     /// one-shot (or repeating) timer; StopTimer is a no-op for an unknown id
     Id StartTimer(uint64_t timeout_ms, Fn cb, bool repeat = false);
@@ -71,8 +75,8 @@ public:
     static uint64_t NowMs();
 
 private:
+    friend struct LoopAccess;
     Impl* d;
-    uv_loop_s* _loop;
 };
 
 }

@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
+#include "../../uv.hpp"
 #include "../binary_worker.hpp"
 #include "../../utils.hpp"
 #include <uv.h>
@@ -396,7 +397,7 @@ struct StdioWorker::State : std::enable_shared_from_this<State> {
 StdioWorker::StdioWorker(BinaryConfig conf, Instance* inst) :
     BinaryWorker(EnsureName(conf, string_view("radapter.stdio")), inst, "stdio")
 {
-    state = std::make_shared<State>(this, _Inst->GetLoop()->Handle());
+    state = std::make_shared<State>(this, UvLoop(_Inst->GetLoop()));
     state->Start();
 }
 

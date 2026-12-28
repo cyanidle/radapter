@@ -61,16 +61,14 @@ void ResolveLuaCallback(Worker* worker, Future<T>& fut, LuaFunction& func, std::
 
 namespace detail {
 
+/// The `promise` table of async.lua (metatable `radapter_promise_mt`) whose
+/// `_subscribe` is `subscribe`
+Value RADAPTER_API NewPromiseTable(lua_State* L, ExtraFunction subscribe);
+
 template<typename T>
 Value MakeLuaPromiseOn(lua_State* L, WorkerHandle worker, std::string cbCtx, Future<T>& future) {
     MultiFuture<T> multi{std::move(future)};
-    lua_getfield(L, LUA_REGISTRYINDEX, "radapter_promise_mt");
-    if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        Raise("promise metatable is not registered (async.lua missing?)");
-    }
-    lua_createtable(L, 0, 1);
-    PushFunction(L, ExtraFunction(
+    return NewPromiseTable(L, ExtraFunction(
         [multi = std::move(multi), worker = std::move(worker), cbCtx = std::move(cbCtx)](
             Instance*, vector<Value> const& args) mutable -> Value {
             if (args.empty() || !args[0].IsFunction()) {
@@ -81,11 +79,6 @@ Value MakeLuaPromiseOn(lua_State* L, WorkerHandle worker, std::string cbCtx, Fut
             ResolveLuaCallback(worker.get(), fut, cb, cbCtx);
             return {};
         }));
-    lua_setfield(L, -2, "_subscribe");
-    lua_pushvalue(L, -2);
-    lua_setmetatable(L, -2);
-    lua_remove(L, -2);
-    return Value(L, ConsumeTop);
 }
 
 }

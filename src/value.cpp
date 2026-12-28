@@ -2,6 +2,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/logs.hpp"
 #include "builtin.hpp"
+#include "lua.hpp"
 #include <fmt/format.h>
 #include <algorithm>
 #include <cmath>
@@ -503,6 +504,46 @@ void PushValueChecked(lua_State* L, Value const& v)
         Raise("Value belongs to another Lua state");
     }
     v.Push(L);
+}
+
+void PushNil(lua_State* L)
+{
+    lua_pushnil(L);
+}
+
+void PushBool(lua_State* L, bool v)
+{
+    lua_pushboolean(L, v);
+}
+
+void PushInteger(lua_State* L, int64_t v)
+{
+    lua_pushinteger(L, lua_Integer(v));
+}
+
+void PushNumber(lua_State* L, double v)
+{
+    lua_pushnumber(L, lua_Number(v));
+}
+
+void PushString(lua_State* L, string_view v)
+{
+    lua_pushlstring(L, v.data(), v.size());
+}
+
+void CreateTable(lua_State* L, int items, int fields)
+{
+    lua_createtable(L, items, fields);
+}
+
+void RawSetI(lua_State* L, int idx, int64_t n)
+{
+    compat::rawseti(L, idx, lua_Integer(n));
+}
+
+void SetTable(lua_State* L, int idx)
+{
+    lua_settable(L, idx);
 }
 
 }

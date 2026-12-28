@@ -90,9 +90,9 @@ if (RADAPTER_JIT_STATIC)
     set(RADAPTER_JIT ON)
 endif()
 if (RADAPTER_MUSL AND NOT RADAPTER_JIT)
-    message(FATAL_ERROR "RADAPTER_MUSL requires RADAPTER_JIT: the SDK surface it exports "
-        "(cmake/musl_sdk_sections.ld) is the LuaJIT runtime the glibc plugin images are "
-        "built against (scripts/Dockerfile.* pass -DRADAPTER_JIT=ON)")
+    message(FATAL_ERROR "RADAPTER_MUSL requires RADAPTER_JIT: the musl build compiles LuaJIT "
+        "from source into its graph (deps/CMakeLists.txt); the PUC Lua runtime is not wired "
+        "for it (scripts/Dockerfile.* pass -DRADAPTER_JIT=ON)")
 endif()
 
 set(RADAPTER_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
@@ -235,12 +235,12 @@ else()
     target_compile_options(radapter-sdk PRIVATE -Wno-old-style-cast -Wno-stringop-overflow)
 endif()
 
+# LuaJIT, glua and libuv stay behind the SDK: the public headers see lua_State as
+# an opaque pointer and Loop as a pimpl, so a plugin needs neither their headers
+# nor their libraries
 target_link_libraries(radapter-sdk PUBLIC
     llhttp
-    radapter::uv
     rpcxx-future
-    glua
-    radapter-lua
     describe
     fmt
     libcxxcanard)
@@ -257,6 +257,9 @@ if (RADAPTER_MUSL)
 endif()
 
 target_link_libraries(radapter-sdk PRIVATE
+    radapter::uv
+    glua
+    radapter-lua
     rpcxx-json
     radapter-luafs
     radapter-luasock
@@ -421,7 +424,7 @@ add_test(NAME qmlcore COMMAND qmlcore_test)
 set_tests_properties(qmlcore PROPERTIES TIMEOUT 30)
 
 add_executable(value_test tests/value.cpp)
-target_link_libraries(value_test PRIVATE radapter-sdk)
+target_link_libraries(value_test PRIVATE radapter-sdk radapter-lua)
 add_test(NAME value COMMAND value_test)
 set_tests_properties(value PROPERTIES TIMEOUT 30)
 

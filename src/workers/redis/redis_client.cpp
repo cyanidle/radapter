@@ -1,5 +1,7 @@
 #include "redis_client.hpp"
 #include "redis_inc.h"
+#include "lua.hpp"
+#include "../../uv.hpp"
 #include "fmt/compile.h"
 
 using namespace radapter;
@@ -317,7 +319,7 @@ void Client::doConnect()
         return;
     }
     fresh->data = this;
-    if (redisLibuvAttach(fresh, loop->Handle()) != REDIS_OK) {
+    if (redisLibuvAttach(fresh, UvLoop(loop)) != REDIS_OK) {
         fresh->ev.cleanup = nullptr;
         redisAsyncFree(fresh);
         reportError("Could not attach redis context to the event loop");

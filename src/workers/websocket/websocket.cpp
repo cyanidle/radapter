@@ -2,6 +2,8 @@
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
+#include "lua.hpp"
+#include "../../uv.hpp"
 #include "radapter/utils.hpp"
 #include "../wire.hpp"
 #include <libwebsockets.h>
@@ -253,7 +255,7 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     info.external_baggage_free_on_destroy = owner;
     info.pcontext = &state->ctx;
     info.options = LWS_SERVER_OPTION_LIBUV | LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-    void* loops[1] = { inst->GetLoop()->Handle() };
+    void* loops[1] = { UvLoop(inst->GetLoop()) };
     info.foreign_loops = loops;
     info.count_threads = 1;
     if (server) {

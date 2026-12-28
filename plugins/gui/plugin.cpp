@@ -11,7 +11,6 @@
 #include <QSocketNotifier>
 #include <QJsonDocument>
 #include <QFile>
-#include <uv.h>
 #include <iostream>
 #include <memory>
 #include <unordered_map>
@@ -22,8 +21,8 @@ namespace {
 
 QApplication* g_app = nullptr;
 
-// Drives the instance's libuv loop from the Qt event loop. The backend fd wakes
-// on uv events; a Qt timer reproduces uv_backend_timeout for uv timers.
+// Drives the instance's event loop from the Qt event loop. The backend fd wakes
+// on loop events; a Qt timer reproduces the loop's poll timeout for its timers.
 class UvPump : public QObject {
 public:
     void attach(Loop* l) {
@@ -31,7 +30,7 @@ public:
         timer = new QTimer(this);
         timer->setSingleShot(true);
         QObject::connect(timer, &QTimer::timeout, this, [this]{ run(); });
-        int fd = uv_backend_fd(loop->Handle());
+        int fd = loop->BackendFd();
         if (fd >= 0) {
             notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
             QObject::connect(notifier, &QSocketNotifier::activated, this, [this]{ run(); });
@@ -69,7 +68,7 @@ private:
             timer->start(10);
             return;
         }
-        int timeout = uv_backend_timeout(loop->Handle());
+        int timeout = loop->BackendTimeout();
         if (timeout < 0) {
             timer->stop();
         } else {

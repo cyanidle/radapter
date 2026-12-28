@@ -1,6 +1,7 @@
 #pragma once
 #include "radapter/radapter.hpp"
 #include "json_view/json_view.hpp"
+#include "lua.hpp"
 
 static constexpr int intCut(size_t src) {
     return (std::max)(0, int(src));

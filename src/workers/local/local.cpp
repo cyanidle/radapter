@@ -216,7 +216,7 @@ public:
         Worker(inst, EnsureName(conf, conf.socket), "local_server")
     {
         config = std::move(conf);
-        auto* loop = _Inst->GetLoop()->Handle();
+        auto* loop = UvLoop(_Inst->GetLoop());
         srv = std::shared_ptr<ServerState>(new ServerState);
         srv->self = this;
         srv->path = socketPath(config.socket);
@@ -436,7 +436,7 @@ class Client : public Worker {
         if (st->h) {
             return;
         }
-        auto* loop = st->loop->Handle();
+        auto* loop = UvLoop(st->loop);
         st->h = new uv::Handle<uv_pipe_t, ConnState>(st);
         uv_pipe_init(loop, st->h->get(), 0);
         st->req.data = new std::shared_ptr<ConnState>(st);

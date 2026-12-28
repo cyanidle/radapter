@@ -1,5 +1,6 @@
 #pragma once
 #include "radapter/radapter.hpp"
+#include "lua.hpp"
 #include <mutex>
 #include <set>
 #include <vector>

@@ -650,7 +650,7 @@ public:
             }
         }
         initSettings();
-        auto* loop = _Inst->GetLoop()->Handle();
+        auto* loop = UvLoop(_Inst->GetLoop());
         srv = std::shared_ptr<ServerState>(new ServerState);
         srv->self = this;
         listener = new ListenHandle(srv);

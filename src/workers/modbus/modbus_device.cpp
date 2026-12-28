@@ -2,6 +2,7 @@
 #include "builtin.hpp"
 #include "radapter/loop.hpp"
 #include "serial_port.hpp"
+#include "lua.hpp"
 #include "../../uv.hpp"
 #include <uv.h>
 #include <algorithm>
@@ -178,7 +179,7 @@ struct MasterDevice::Impl : std::enable_shared_from_this<MasterDevice::Impl> {
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
         auto portStr = std::to_string(port);
-        int rc = uv_getaddrinfo(loop->Handle(), &ctx->req, &onResolve, host.c_str(), portStr.c_str(), &hints);
+        int rc = uv_getaddrinfo(UvLoop(loop), &ctx->req, &onResolve, host.c_str(), portStr.c_str(), &hints);
         if (rc < 0) {
             dnsReq = nullptr;
             delete ctx;
@@ -231,7 +232,7 @@ struct MasterDevice::Impl : std::enable_shared_from_this<MasterDevice::Impl> {
                 continue;
             }
             tcp = new uv::Handle<uv_tcp_t, Impl>(shared_from_this());
-            if (uv_tcp_init(loop->Handle(), tcp->get()) < 0) {
+            if (uv_tcp_init(UvLoop(loop), tcp->get()) < 0) {
                 delete tcp;
                 tcp = nullptr;
                 continue;
@@ -803,7 +804,7 @@ struct SlaveDevice::Impl : std::enable_shared_from_this<SlaveDevice::Impl> {
             uv_freeaddrinfo(res);
         }
         auto* lh = new uv::Handle<uv_tcp_t, Impl>(shared_from_this());
-        int rc = uv_tcp_init(loop->Handle(), lh->get());
+        int rc = uv_tcp_init(UvLoop(loop), lh->get());
         if (rc < 0) {
             delete lh;
             inst->Warn("modbus", "{}: could not start: {}", label, uv_strerror(rc));
@@ -843,7 +844,7 @@ struct SlaveDevice::Impl : std::enable_shared_from_this<SlaveDevice::Impl> {
         auto conn = std::make_shared<Conn>();
         conn->dev = impl.get();
         conn->h = new uv::Handle<uv_tcp_t, Conn>(conn);
-        int rc = uv_tcp_init(impl->loop->Handle(), conn->h->get());
+        int rc = uv_tcp_init(UvLoop(impl->loop), conn->h->get());
         if (rc < 0) {
             delete conn->h;
             conn->h = nullptr;

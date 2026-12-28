@@ -1,5 +1,6 @@
 #include "radapter/radapter.hpp"
 #include "radapter/async_helpers.hpp"
+#include "lua.hpp"
 #include <clocale>
 #include <chrono>
 #include <cstdio>

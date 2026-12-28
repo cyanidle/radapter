@@ -2,6 +2,7 @@
 #include "radapter/async_helpers.hpp"
 #include "radapter/loop.hpp"
 #include "radapter/json.hpp"
+#include "lua.hpp"
 #include "builtin.hpp"
 #include "radapter/utils.hpp"
 #include <curl/curl.h>

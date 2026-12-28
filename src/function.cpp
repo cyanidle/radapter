@@ -2,6 +2,7 @@
 #include "radapter/async_helpers.hpp"
 #include "builtin.hpp"
 #include "instance_impl.hpp"
+#include "lua.hpp"
 
 using namespace radapter;
 
@@ -167,4 +168,20 @@ Value radapter::CallLuaSync(Instance* inst, LuaFunction const& fn, vector<Value>
         Raise("Lua callable did not complete synchronously");
     }
     return result;
+}
+
+Value radapter::detail::NewPromiseTable(lua_State* L, ExtraFunction subscribe)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, "radapter_promise_mt");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        Raise("promise metatable is not registered (async.lua missing?)");
+    }
+    lua_createtable(L, 0, 1);
+    PushFunction(L, std::move(subscribe));
+    lua_setfield(L, -2, "_subscribe");
+    lua_pushvalue(L, -2);
+    lua_setmetatable(L, -2);
+    lua_remove(L, -2);
+    return Value(L, ConsumeTop);
 }

@@ -8,10 +8,6 @@
 
 Q_DECLARE_METATYPE(radapter::Worker*)
 
-namespace glua {
-void Push(lua_State* L, QVariant const& val);
-}
-
 template<> struct fmt::formatter<QString> : fmt::formatter<const char*> {
     template<typename Ctx>
     auto format(QString const& s, Ctx& ctx) const {

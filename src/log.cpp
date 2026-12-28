@@ -1,4 +1,5 @@
 #include "instance_impl.hpp"
+#include "lua.hpp"
 
 #ifdef RADAPTER_JIT
 #define luaL_tolstring radapter::compat::luaL_tolstring

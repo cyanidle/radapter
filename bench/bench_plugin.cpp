@@ -4,7 +4,6 @@
 
 #include "radapter/radapter.hpp"
 #include "radapter/worker.hpp"
-#include <lua.hpp>
 
 using namespace radapter;
 

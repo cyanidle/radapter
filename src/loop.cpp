@@ -1,5 +1,6 @@
 #include "radapter/loop.hpp"
 #include "radapter/logs.hpp"
+#include "uv.hpp"
 #include <uv.h>
 #include <algorithm>
 #include <chrono>
@@ -156,7 +157,6 @@ Loop::Loop()
         delete d;
         Raise("uv_loop_init failed: {}", uv_strerror(rc));
     }
-    _loop = &d->loop;
     ++loopThreadDepth;
     auto* async = new uv_async_t;
     async->data = d;
@@ -221,7 +221,7 @@ int Loop::Run()
         if (d->stopRequested) break;
         {
             UvRunScope run(d);
-            rc = uv_run(_loop, UV_RUN_ONCE);
+            rc = uv_run(&d->loop, UV_RUN_ONCE);
         }
         d->drainPosted();
         if (d->stopRequested || rc == 0) break;
@@ -236,7 +236,7 @@ void Loop::RunOnce()
     }
     {
         UvRunScope run(d);
-        uv_run(_loop, UV_RUN_NOWAIT);
+        uv_run(&d->loop, UV_RUN_NOWAIT);
     }
     d->drainPosted();
 }
@@ -245,8 +245,23 @@ void Loop::Stop()
 {
     d->stopRequested = true;
     if (d->inUvRun) {
-        uv_stop(_loop);
+        uv_stop(&d->loop);
     }
+}
+
+int Loop::BackendFd() const
+{
+    return uv_backend_fd(&d->loop);
+}
+
+int Loop::BackendTimeout() const
+{
+    return uv_backend_timeout(&d->loop);
+}
+
+uv_loop_t* LoopAccess::Uv(Loop* loop)
+{
+    return &loop->d->loop;
 }
 
 Loop::Id Loop::StartTimer(uint64_t timeout_ms, Fn cb, bool repeat)
@@ -255,7 +270,7 @@ Loop::Id Loop::StartTimer(uint64_t timeout_ms, Fn cb, bool repeat)
     handle->owner = d;
     handle->cb = std::move(cb);
     handle->repeat = repeat;
-    int rc = uv_timer_init(_loop, &handle->h);
+    int rc = uv_timer_init(&d->loop, &handle->h);
     if (rc < 0) {
         delete handle;
         Raise("uv_timer_init failed: {}", uv_strerror(rc));
@@ -311,7 +326,7 @@ Loop::Id Loop::StartPoll(int fd, int events, PollFn cb)
     handle->owner = d;
     handle->cb = std::move(cb);
     handle->fd = fd;
-    int rc = uv_poll_init(_loop, &handle->h, fd);
+    int rc = uv_poll_init(&d->loop, &handle->h, fd);
     if (rc < 0) {
         delete handle;
         Raise("uv_poll_init({}) failed: {}", fd, uv_strerror(rc));
@@ -358,7 +373,7 @@ Loop::Id Loop::StartSignal(int signum, Fn cb)
     auto* handle = new SignalHandle;
     handle->owner = d;
     handle->cb = std::move(cb);
-    int rc = uv_signal_init(_loop, &handle->h);
+    int rc = uv_signal_init(&d->loop, &handle->h);
     if (rc < 0) {
         delete handle;
         Raise("uv_signal_init failed: {}", uv_strerror(rc));

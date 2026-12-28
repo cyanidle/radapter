@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "builtin.hpp"
 #include "instance_impl.hpp"
+#include "lua.hpp"
 
 void radapter::Instance::DebuggerConnect(DebuggerOpts opts)
 {

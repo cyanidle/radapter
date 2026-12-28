@@ -1,6 +1,7 @@
 #include "radapter/http_handler.hpp"
 #include "radapter/logs.hpp"
 #include "radapter/value.hpp"
+#include "lua.hpp"
 
 namespace radapter::http {
 

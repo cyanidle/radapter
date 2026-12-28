@@ -248,7 +248,7 @@ class ProcessWorker : public BinaryWorker {
         st->termSignal = 0;
         st->binBuf.clear();
 
-        auto* loop = _Inst->GetLoop()->Handle();
+        auto* loop = UvLoop(_Inst->GetLoop());
         st->in = new PipeHandle(st);
         uv_pipe_init(loop, st->in->get(), 0);
         st->out = new PipeHandle(st);

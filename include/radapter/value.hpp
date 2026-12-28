@@ -9,10 +9,7 @@
 #include <type_traits>
 #include <utility>
 
-extern "C" {
-#include <lua.h>
-#include <lauxlib.h>
-}
+struct lua_State;
 
 namespace radapter {
 
@@ -40,6 +37,15 @@ void RADAPTER_API RequireList(Value const& v);
 void RADAPTER_API RequireMap(Value const& v);
 void RADAPTER_API RaiseRange(int64_t v, int bits, bool isSigned);
 void RADAPTER_API PushValueChecked(lua_State* L, Value const& v);
+// the Lua stack primitives PushValue needs; lua_State is opaque in the headers
+void RADAPTER_API PushNil(lua_State* L);
+void RADAPTER_API PushBool(lua_State* L, bool v);
+void RADAPTER_API PushInteger(lua_State* L, int64_t v);
+void RADAPTER_API PushNumber(lua_State* L, double v);
+void RADAPTER_API PushString(lua_State* L, string_view v);
+void RADAPTER_API CreateTable(lua_State* L, int items, int fields);
+void RADAPTER_API RawSetI(lua_State* L, int idx, int64_t n);
+void RADAPTER_API SetTable(lua_State* L, int idx);
 }
 
 /// Immutable byte vector. Lives in Lua as the `bytes` userdata.
@@ -214,22 +220,21 @@ template<typename T>
 void PushValue(lua_State* L, T const& v) {
     using U = std::decay_t<T>;
     if constexpr (std::is_same_v<U, bool>) {
-        lua_pushboolean(L, v);
+        detail::PushBool(L, v);
     } else if constexpr (std::is_integral_v<U>) {
-        lua_pushinteger(L, lua_Integer(v));
+        detail::PushInteger(L, int64_t(v));
     } else if constexpr (std::is_floating_point_v<U>) {
-        lua_pushnumber(L, lua_Number(v));
+        detail::PushNumber(L, double(v));
     } else if constexpr (std::is_same_v<U, std::nullptr_t>) {
-        lua_pushnil(L);
+        detail::PushNil(L);
     } else if constexpr (std::is_constructible_v<string_view, U>) {
         if constexpr (std::is_pointer_v<U> && !std::is_array_v<T>) {
             if (v)
-                lua_pushstring(L, v);
+                detail::PushString(L, v);
             else
-                lua_pushnil(L);
+                detail::PushNil(L);
         } else {
-            auto str = string_view(v);
-            lua_pushlstring(L, str.data(), str.size());
+            detail::PushString(L, string_view(v));
         }
     } else if constexpr (std::is_same_v<U, Bytes>) {
         PushBytes(L, v);
@@ -239,21 +244,21 @@ void PushValue(lua_State* L, T const& v) {
         if (v) {
             PushValue(L, *v);
         } else {
-            lua_pushnil(L);
+            detail::PushNil(L);
         }
     } else if constexpr (detail::is_vector<U>::value) {
-        lua_createtable(L, int(v.size()), 0);
+        detail::CreateTable(L, int(v.size()), 0);
         int i = 1;
         for (auto const& item: v) {
             PushValue(L, item);
-            lua_rawseti(L, -2, i++);
+            detail::RawSetI(L, -2, i++);
         }
     } else if constexpr (detail::is_map<U>::value) {
-        lua_createtable(L, 0, int(v.size()));
+        detail::CreateTable(L, 0, int(v.size()));
         for (auto const& kv: v) {
             PushValue(L, kv.first);
             PushValue(L, kv.second);
-            lua_settable(L, -3);
+            detail::SetTable(L, -3);
         }
     } else {
         static_assert(!sizeof(U), "PushValue: unsupported type");
@@ -279,6 +284,8 @@ using LuaValue = Value;
 
 struct RADAPTER_API LuaUserData : Value {
     using Value::Value;
+    /// the same registry reference typed as userdata, unchecked
+    explicit LuaUserData(Value const& v) : Value(v) {}
 
     using Dtor = void(*)(void*);
 

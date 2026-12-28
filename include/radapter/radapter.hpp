@@ -4,12 +4,10 @@
 #include "logs.hpp"
 #include "radapter/signal.hpp"
 #include "radapter/worker.hpp"
-#include "glua/glua.hpp"
 #include "fibers.hpp"
 #include "radapter/config.hpp"
 
 struct lua_State;
-typedef int(*lua_CFunction)(lua_State*);
 
 namespace radapter
 {
@@ -20,29 +18,6 @@ template<typename Fn> struct defer {
     ~defer() noexcept(false) {f();}
 };
 template<typename T> defer(T) -> defer<T>;
-
-namespace compat {
-int RADAPTER_API lua_absindex(lua_State *L, int i);
-int RADAPTER_API luaL_getsubtable(lua_State *L, int i, const char *name);
-void RADAPTER_API luaL_requiref(lua_State *L, const char *modname, lua_CFunction openf, int glb);
-void RADAPTER_API prequiref(lua_State *L, const char *modname, lua_CFunction openf, int glb);
-RADAPTER_API const char* luaL_tolstring(lua_State *L, int idx, size_t *len);
-
-inline void rawgeti(lua_State* L, int idx, lua_Integer n) {
-#ifdef RADAPTER_JIT
-    lua_rawgeti(L, idx, static_cast<int>(n));
-#else
-    lua_rawgeti(L, idx, n);
-#endif
-}
-inline void rawseti(lua_State* L, int idx, lua_Integer n) {
-#ifdef RADAPTER_JIT
-    lua_rawseti(L, idx, static_cast<int>(n));
-#else
-    lua_rawseti(L, idx, n);
-#endif
-}
-}
 
 struct WorkerArguments;
 

@@ -1,5 +1,6 @@
 #include "./binary_worker.hpp"
 #include "radapter/json.hpp"
+#include "lua.hpp"
 #include <json_view/parse.hpp>
 #include <json_view/dump.hpp>
 #include "slipa.hpp"
