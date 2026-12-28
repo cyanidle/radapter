@@ -3,7 +3,7 @@
 #include "radapter/utils.hpp"
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
-#include "argparse/argparse.hpp"
+#include "argparse.h"
 
 #include <atomic>
 #include <chrono>
@@ -114,10 +114,49 @@ private:
     bool first = true;
 };
 
+struct Cli {
+    // option storage: argparse writes into the pointers below
+    char const* evalValue = nullptr;
+    char const* watchValue = nullptr;
+    char const* guiRecord = nullptr;
+    char const* guiReplay = nullptr;
+    char const* preReload = nullptr;
+    char const* preScript = nullptr;
+    char const* debugHost = "127.0.0.1";
+    int debugPort = 8172;
+    int version = 0;
+    int gui = 0;
+    int guiNoAutoQuit = 0;
+    int reloadExec = 0;
+    int pluginDirs = 0;
+    int schema = 0;
+    int tags = 0;
+    int debug = 0;
+    int debugVscode = 0;
+
+    Strings eval;
+    Strings watchDirs;
+    Strings schemaNames;
+    Strings luaArgs;
+    std::string file;
+};
+
+static int OnEval(argparse*, argparse_option const* opt)
+{
+    auto* cli = reinterpret_cast<Cli*>(opt->data);
+    cli->eval.emplace_back(cli->evalValue);
+    return 0;
+}
+
+static int OnWatchDir(argparse*, argparse_option const* opt)
+{
+    auto* cli = reinterpret_cast<Cli*>(opt->data);
+    cli->watchDirs.emplace_back(cli->watchValue);
+    return 0;
+}
+
 struct AppConfig {
-    argparse::ArgumentParser& cli;
-    Strings& lua_args;
-    Strings& exprs;
+    Cli const& cli;
     Listener* listener;
     bool shutdownOnLastClosed;
     radapter::GuiDriver const* gui = nullptr;
@@ -178,59 +217,56 @@ public:
         // --gui-record: start recording before user code runs (so windows created
         // during eval are captured) and save on any exit path.
         if (gui && gui->hasApplication()) {
-            if (auto recPath = config->cli.present<std::string>("gui-record")) {
-                gui->startRecording(inst.get(), *recPath);
-                fmt::print(stderr, "# --gui-record: recording to {}\n", *recPath);
+            if (config->cli.guiRecord) {
+                gui->startRecording(inst.get(), config->cli.guiRecord);
+                fmt::print(stderr, "# --gui-record: recording to {}\n", config->cli.guiRecord);
             }
         }
 
-        if (config->cli["tags"] == true) {
+        if (config->cli.tags) {
             inst->EnableTags();
         }
 
-        if (config->cli.is_used("schema")) {
-            auto only = config->cli.get<std::vector<std::string>>("schema");
-            fmt::print(stderr, "{}\n", JsonOf(inst->GetSchemas(only), true));
+        if (config->cli.schema) {
+            fmt::print(stderr, "{}\n", JsonOf(inst->GetSchemas(config->cli.schemaNames), true));
             std::exit(0);
         }
 
-        bool debug = config->cli["debug"] == true;
-        bool debugVscode = config->cli["debug-vscode"] == true;
-
-        if (debug || debugVscode) {
+        if (config->cli.debug || config->cli.debugVscode) {
             radapter::Instance::DebuggerOpts opts;
-            opts.host = config->cli.get("debug-host");
-            opts.port = config->cli.get<uint16_t>("debug-port");
-            opts.vscode = debugVscode;
+            opts.host = config->cli.debugHost;
+            opts.port = static_cast<uint16_t>(config->cli.debugPort);
+            opts.vscode = config->cli.debugVscode;
             inst->DebuggerConnect(opts);
         }
 
-        inst->RegisterGlobal("args", radapter::BuildCliArgs(inst->LuaState(), config->lua_args));
+        inst->RegisterGlobal("args", radapter::BuildCliArgs(inst->LuaState(), config->cli.luaArgs));
 
         // --pre-script runs before any user script (and re-runs on every reload); local
         // filesystem only, takes no args of its own.
-        if (auto ps = config->cli.present("pre-script")) {
-            inst->EvalFile(radapter::fs::u8path(*ps));
+        if (config->cli.preScript) {
+            inst->EvalFile(radapter::fs::u8path(config->cli.preScript));
         }
 
-        for (auto& e: config->exprs) {
+        for (auto& e: config->cli.eval) {
             inst->Eval(e);
         }
 
-        if (auto f = config->cli.present("file")) {
-            bool http = f->rfind("http://", 0) == 0 || f->rfind("https://", 0) == 0;
+        if (!config->cli.file.empty()) {
+            auto const& f = config->cli.file;
+            bool http = f.rfind("http://", 0) == 0 || f.rfind("https://", 0) == 0;
             if (http) {
-                inst->EvalHttp(*f);
+                inst->EvalHttp(f);
             } else {
-                inst->EvalFile(radapter::fs::u8path(*f));
+                inst->EvalFile(radapter::fs::u8path(f));
             }
         }
 
         // --gui-replay: once the event loop is running and windows exist, replay the
         // recorded events then exit. The single-shot fires after eval, inside the loop.
         if (gui && gui->hasApplication()) {
-            if (auto replayPath = config->cli.present<std::string>("gui-replay")) {
-                auto path = *replayPath;
+            if (config->cli.guiReplay) {
+                auto path = std::string(config->cli.guiReplay);
                 loop->StartTimer(1000, [this, gui, path]{
                     auto err = gui->replayFile(inst.get(), path, 1.0);
                     if (!err.empty()) {
@@ -275,14 +311,14 @@ public:
     }
 
     bool reload() {
-        if (auto cmd = config->cli.present("pre-reload")) {
-            fmt::print(stderr, "# Pre-reload: {}\n", *cmd);
-            if (int rc = std::system(cmd->c_str())) {
+        if (config->cli.preReload) {
+            fmt::print(stderr, "# Pre-reload: {}\n", config->cli.preReload);
+            if (int rc = std::system(config->cli.preReload)) {
                 fmt::print(stderr, "# Pre-reload command failed (exit {}), keeping current instance\n", rc);
                 return false;
             }
         }
-        execOnReload = config->cli["reload-exec"] == true;
+        execOnReload = config->cli.reloadExec != 0;
         fmt::print(stderr, "{}\n", execOnReload ? "# Restart..." : "# Hot reload...");
         wantReload = true;
         inst->Shutdown();
@@ -326,9 +362,10 @@ int main (int argc, char **argv) try {
         }
     }
 
-    std::vector<std::string> exprs;
-    std::vector<std::string> watch_dirs;
-    Strings lua_args;
+    std::string program = args.empty() ? std::string(argv[0]) : args[0];
+    if (args.empty()) {
+        args.push_back(program);
+    }
     auto ver = fmt::format(
         "{}.{}{} ({}+{})",
         radapter::VerMajor,
@@ -336,83 +373,107 @@ int main (int argc, char **argv) try {
         radapter::JIT ? "-jit" : "",
         radapter::BuildId,
         radapter::BuildDate);
-    argparse::ArgumentParser cli(argv[0], ver);
-    cli.add_argument("file")
-        .nargs(argparse::nargs_pattern::optional)
-        .help("Execute file");
-    cli.add_argument("args")
-        .nargs(argparse::nargs_pattern::any)
-        .action([&](std::string_view str){
-            lua_args.emplace_back(str);
-        })
-        .help("Args array to be passed to script");
-    cli.add_argument("-e", "--eval")
-        .append()
-        .store_into(exprs)
-        .help("Execute expressions from cli");
-    cli.add_argument("--gui")
-        .flag()
-        .help("Enable native gui mode (quits when the last GUI window is closed)");
-    cli.add_argument("--gui-no-auto-quit")
-        .flag()
-        .help("Like --gui, but keep running after the last GUI window is closed");
-    cli.add_argument("--gui-record")
-        .help("Implies --gui. Record all GUI interactions to a JSON file for later replay");
-    cli.add_argument("--gui-replay")
-        .help("Implies --gui. Replay a recorded JSON file of GUI interactions, then exit");
-    cli.add_argument("--watch-dir", "-w")
-        .append()
-        .store_into(watch_dirs)
-        .help("Reload on modified files in <dir>");
-    cli.add_argument("--pre-reload")
-        .help("Shell command to run before each hot reload (e.g. a rebuild); "
-              "the reload is skipped if it exits non-zero");
-    cli.add_argument("--pre-script")
-        .help("Lua file (local filesystem) to run before the main script, on every "
-              "reload; takes no args of its own");
-    cli.add_argument("--reload-exec", "-r")
-        .flag()
-        .help("On hot reload, re-exec the (rebuilt) binary instead of rebuilding "
-              "the instance in-process (POSIX only); picks up changes baked into "
-              "the executable such as embedded QML/scripts");
-    cli.add_argument("--plugin-dirs")
-        .flag()
-        .help("Print the plugin search directories in lookup order, then exit");
-    cli.add_argument("--schema")
-        .nargs(argparse::nargs_pattern::any)
-        .default_value(std::vector<std::string>{})
-        .help("Print config schema (optionally only for the given worker names)");
-    cli.add_argument("--tags")
-        .flag()
-        .help("Enable the tag registry (tags.subscribe/get/source/changed)");
-    cli.add_argument("--debug")
-        .flag()
-        .help("Enable debugger Mobdebug");
-    cli.add_argument("--debug-vscode")
-        .flag()
-        .help("Debugger vscode implementation (json-based Mobdebug extension)");
-    cli.add_argument("--debug-host")
-        .default_value("127.0.0.1")
-        .help("Debugger listen host");
-    cli.add_argument("--debug-port")
-        .scan<'u', uint16_t>()
-        .default_value(uint16_t{8172})
-        .help("Debugger listen port");
+    Cli cli;
+    argparse_option options[] = {
+        OPT_HELP(),
+        OPT_BOOLEAN('v', "version", &cli.version,
+                    "print version information and exit", nullptr, 0, OPT_NONEG),
+        OPT_STRING('e', "eval", &cli.evalValue,
+                   "Execute expressions from cli", OnEval,
+                   reinterpret_cast<intptr_t>(&cli), OPT_NONEG),
+        OPT_BOOLEAN(0, "gui", &cli.gui,
+                    "Enable native gui mode (quits when the last GUI window is closed)",
+                    nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN(0, "gui-no-auto-quit", &cli.guiNoAutoQuit,
+                    "Like --gui, but keep running after the last GUI window is closed",
+                    nullptr, 0, OPT_NONEG),
+        OPT_STRING(0, "gui-record", &cli.guiRecord,
+                   "Implies --gui. Record all GUI interactions to a JSON file for later replay",
+                   nullptr, 0, OPT_NONEG),
+        OPT_STRING(0, "gui-replay", &cli.guiReplay,
+                   "Implies --gui. Replay a recorded JSON file of GUI interactions, then exit",
+                   nullptr, 0, OPT_NONEG),
+        OPT_STRING('w', "watch-dir", &cli.watchValue,
+                   "Reload on modified files in <dir> (may be repeated)", OnWatchDir,
+                   reinterpret_cast<intptr_t>(&cli), OPT_NONEG),
+        OPT_STRING(0, "pre-reload", &cli.preReload,
+                   "Shell command to run before each hot reload (e.g. a rebuild); "
+                   "the reload is skipped if it exits non-zero",
+                   nullptr, 0, OPT_NONEG),
+        OPT_STRING(0, "pre-script", &cli.preScript,
+                   "Lua file (local filesystem) to run before the main script, on every "
+                   "reload; takes no args of its own",
+                   nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN('r', "reload-exec", &cli.reloadExec,
+                    "On hot reload, re-exec the (rebuilt) binary instead of rebuilding "
+                    "the instance in-process (POSIX only); picks up changes baked into "
+                    "the executable such as embedded QML/scripts",
+                    nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN(0, "plugin-dirs", &cli.pluginDirs,
+                    "Print the plugin search directories in lookup order, then exit",
+                    nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN(0, "schema", &cli.schema,
+                    "Print config schema, optionally only for the given worker names "
+                    "(passed as positional arguments), then exit",
+                    nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN(0, "tags", &cli.tags,
+                    "Enable the tag registry (tags.subscribe/get/source/changed)",
+                    nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN(0, "debug", &cli.debug,
+                    "Enable debugger Mobdebug", nullptr, 0, OPT_NONEG),
+        OPT_BOOLEAN(0, "debug-vscode", &cli.debugVscode,
+                    "Debugger vscode implementation (json-based Mobdebug extension)",
+                    nullptr, 0, OPT_NONEG),
+        OPT_STRING(0, "debug-host", &cli.debugHost,
+                   "Debugger listen host (default 127.0.0.1)", nullptr, 0, OPT_NONEG),
+        OPT_INTEGER(0, "debug-port", &cli.debugPort,
+                    "Debugger listen port (default 8172)", nullptr, 0, OPT_NONEG),
+        OPT_END(),
+    };
+    auto usage = fmt::format("{} [options] [file [args...]]", program);
+    char const* usages[] = { usage.c_str(), nullptr };
+    auto description = fmt::format(
+        "Positional arguments:\n"
+        "  file                Execute file\n"
+        "  args                Args array to be passed to script\n"
+        "\nVersion: {}\n", ver);
     std::string epilog =
         "Environment:\n"
         "  NO_COLOR=<any>         Disable ANSI colors in log output\n"
         "  CLICOLOR_FORCE=<any>   Force ANSI colors in log output even when stderr is\n"
-        "                         not a terminal; takes precedence over NO_COLOR\n";
-    epilog += "\nThe --gui, --gui-no-auto-quit, --gui-record and --gui-replay flags load the\n"
-              "radapter_gui plugin; without it they fail at startup.\n";
-    cli.add_epilog(epilog);
-    try {
-        cli.parse_args(args);
-    } catch (std::exception& e) {
-        fmt::print(stderr, "Error: {}\n{}\n", e.what(), cli.usage());
+        "                         not a terminal; takes precedence over NO_COLOR\n"
+        "\nThe --gui, --gui-no-auto-quit, --gui-record and --gui-replay flags load the\n"
+        "radapter_gui plugin; without it they fail at startup.\n";
+    argparse parser;
+    argparse_init(&parser, options, usages, 0);
+    argparse_describe(&parser, description.c_str(), epilog.c_str());
+    std::vector<char const*> args_ptr;
+    args_ptr.reserve(args.size() + 1);
+    for (auto const& a: args) {
+        args_ptr.push_back(a.c_str());
+    }
+    args_ptr.push_back(nullptr);
+    int positionalCount = argparse_parse(&parser, static_cast<int>(args.size()), args_ptr.data());
+    std::vector<std::string> positional;
+    positional.reserve(static_cast<size_t>(positionalCount));
+    for (int i = 0; i < positionalCount; ++i) {
+        positional.emplace_back(parser.out[i]);
+    }
+    if (cli.version) {
+        fmt::print("{}\n", ver);
+        return 0;
+    }
+    if (cli.schema) {
+        cli.schemaNames = std::move(positional);
+    } else if (!positional.empty()) {
+        cli.file = positional.front();
+        cli.luaArgs.assign(positional.begin() + 1, positional.end());
+    }
+    if (cli.debugPort < 0 || cli.debugPort > 65535) {
+        fmt::print(stderr, "Error: --debug-port expects a value in 0..65535\n");
         return 1;
     }
-    if (cli.is_used("plugin-dirs")) {
+    if (cli.pluginDirs) {
         for (auto const& dir: radapter::PluginSearchDirs()) {
             fmt::print("{}\n", dir);
         }
@@ -420,17 +481,17 @@ int main (int argc, char **argv) try {
     }
     // auto-quit on last window close is the default for any --gui* mode;
     // --gui-no-auto-quit opts out
-    if (gui && gui->hasApplication() && cli["gui-no-auto-quit"] != true) {
+    if (gui && gui->hasApplication() && !cli.guiNoAutoQuit) {
         shutdownOnLastClosed = true;
     }
 
     std::optional<Listener> listener;
     std::optional<FileWatcher> watcher;
 
-    if (watch_dirs.size()) {
+    if (!cli.watchDirs.empty()) {
         watcher.emplace();
         listener.emplace();
-        for (auto& dir: watch_dirs) {
+        for (auto& dir: cli.watchDirs) {
             auto id = watcher->addWatch(dir, &*listener, true);
             if (id < 0) {
                 fmt::print(stderr, "# WARN: could not watch: {}: {}\n", dir, Errors::Log::getLastErrorLog());
@@ -440,7 +501,7 @@ int main (int argc, char **argv) try {
         }
     }
 
-    AppConfig cfg{cli, lua_args, exprs, listener ? &*listener : nullptr, shutdownOnLastClosed, gui};
+    AppConfig cfg{cli, listener ? &*listener : nullptr, shutdownOnLastClosed, gui};
 
     if (gui && gui->hasApplication()) {
         std::unique_ptr<AppState> state;

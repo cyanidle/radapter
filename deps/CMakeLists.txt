@@ -4,7 +4,13 @@ CPMAddPackage("gh:fmtlib/fmt#11.0.2")
 
 # argparse and efsw are only used by the executable (CLI parsing and file watching).
 if (NOT RADAPTER_SDK_ONLY)
-CPMAddPackage("gh:p-ranav/argparse@3.1")
+CPMAddPackage(NAME argparse
+  URL https://github.com/cofyc/argparse/archive/refs/tags/v1.1.0.tar.gz
+  URL_HASH SHA256=aa9eb4def92b2a162255d3c1feaeb599c1101991da4da4035f528154b2415293
+  DOWNLOAD_ONLY YES
+)
+add_library(argparse STATIC ${argparse_SOURCE_DIR}/argparse.c)
+target_include_directories(argparse PUBLIC ${argparse_SOURCE_DIR})
 CPMAddPackage(NAME efsw
   GITHUB_REPOSITORY SpartanJ/efsw
   GIT_TAG 0c70ed2
@@ -588,9 +594,9 @@ if (RADAPTER_MIMALLOC)
         GITHUB_REPOSITORY microsoft/mimalloc
         GIT_TAG v3.1.5
         GIT_SHALLOW YES)
-    add_library(radapter_mimalloc INTERFACE)
-    target_link_libraries(radapter_mimalloc INTERFACE mimalloc-obj)
-    add_library(radapter::mimalloc ALIAS radapter_mimalloc)
+    # An object library wrapped in an INTERFACE library does not propagate its
+    # objects to the consumer's link line; alias it so the objects are linked.
+    add_library(radapter::mimalloc ALIAS mimalloc-obj)
     message(STATUS "radapter: mimalloc <- fetched")
 endif()
 

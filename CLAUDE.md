@@ -169,7 +169,9 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   as a submodule — `create_radapter_plugin` links against the `radapter-sdk` target).
 - `RADAPTER_TEST_PLUGIN` — a `libradapter_test_plugin.so` built against a glibc SDK;
   when set, the musl build's `plugin_solo` ctest loads it through solo.
-- `RADAPTER_MIMALLOC` — use mimalloc as the allocator.
+- `RADAPTER_MIMALLOC` — use mimalloc as the allocator. Its object (`mimalloc-obj`) is
+  linked into the executable (wrapped in an INTERFACE library it would silently not be);
+  a static SDK never carries it.
 - `RADAPTER_SQL_PLUGINS` (default `sqlite`) / `RADAPTER_CAN_PLUGINS` (default
   `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
   `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3)
@@ -178,10 +180,16 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
 
 ### Adding CLI flags
 
+`app/main.cpp` parses the CLI with the C `cofyc/argparse` library (single header
+`argparse.h`, the `options[]` table in `main()`): repeatable string options use a callback
+(`OnEval`, `OnWatchDir`), booleans are `OPT_BOOLEAN` and the remaining positional tokens
+come back from `argparse_parse` as `file` followed by the script `args`. `--schema` is a
+flag; its worker names are the positional arguments.
+
 `app/main.cpp` does a **pre-scan** of raw `argv` before argparse runs. This is necessary
 **only for the GUI-enabling flags** (`--gui`, and `--gui-no-auto-quit` which also implies it),
 because `QGuiApplication` must be constructed before argparse touches `argc/argv`. All
-other flags must be added to the argparse parser and read after `cli.parse_args(args)` —
+other flags must be added to the `options[]` table and read after `argparse_parse` —
 do not add new flags to the pre-scan loop.
 
 `get_arg(name_or_index, ...)` (in `src/scripts/builtins.lua`) is how scripts read the
@@ -193,7 +201,7 @@ is given (pass `nil` for an optional default); `check_args(spec)` rejects unknow
 keys.
 
 The `--gui*` flags exist in every build (so scripts can pass them unconditionally); a
-headless build rejects them right after `parse_args` with an error instead of starting.
+headless build rejects them right after parsing with an error instead of starting.
 
 ### Benchmarks
 
@@ -394,7 +402,7 @@ QML { url = "...", properties = { persistUi = false, ... } }
 
 ### Layers
 
-- `app/main.cpp` → the `radapter` executable. Owns CLI parsing (argparse) and the
+- `app/main.cpp` → the `radapter` executable. Owns CLI parsing (cofyc/argparse) and the
   `--watch-dir` hot-reload loop (which destroys the `Instance` and builds a fresh one on
   file change). The headless build links no Qt: it drives the instance's own libuv loop
   (`Loop::Run()`), SIGINT/SIGTERM go through `Loop::StartSignal`, and efsw posts file

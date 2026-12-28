@@ -287,7 +287,7 @@ target_link_libraries(radapter-sdk PRIVATE
 if (RADAPTER_MUSL)
     target_link_libraries(radapter-sdk PRIVATE ${RADAPTER_SOLO_TARGET})
 endif()
-if (RADAPTER_MIMALLOC)
+if (RADAPTER_MIMALLOC AND NOT RADAPTER_STATIC)
     target_link_libraries(radapter-sdk PRIVATE radapter::mimalloc)
 endif()
 
