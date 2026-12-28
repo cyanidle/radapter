@@ -305,8 +305,9 @@ JIT mode targets Lua 5.1. Embedded scripts ship as source rather than bytecode.
 
 ## Fully static musl build
 
-Clang only, Linux. musl 1.2.6 (built from source with the glibc-TCB/compat
-layout solo needs) and LuaJIT; C++ comes from the Alpine Linux musl build of
+Clang only, Linux. musl 1.2.6 (built from source, patched to the glibc ABI
+solo needs: the TCB/compat layout and, on aarch64, a 48-byte
+`pthread_mutex_t`) and LuaJIT; C++ comes from the Alpine Linux musl build of
 libstdc++/libgcc. No libc++; the result is a fully static executable (`ldd`
 reports "not a dynamic executable").
 

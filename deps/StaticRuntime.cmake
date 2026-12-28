@@ -135,20 +135,33 @@ function(radapter_build_musl out_sysroot out_source out_obj triple arch cross)
         set(musl_rebuild TRUE)
     endif()
     # glibc-compiled objects (loaded through solo) read tcb/pthread_self/the
-    # stack canary from the glibc TCB offsets; lay musl's TCB out to match.
+    # stack canary from the glibc TCB offsets, and aarch64 glibc's
+    # pthread_mutex_t is 48 bytes where musl's is 40 (x86_64: 40 on both);
+    # lay musl's TCB and aarch64 mutex out to match.
     # The tree is always re-extracted for the patch: a build dir from an older
     # layout must not keep its half-patched sources.
-    file(SHA256 "${RADAPTER_DEPS_DIR}/musl-glibc-tcb.patch" tcb_patch_sha)
-    set(tcb_stamp_text "")
-    if (EXISTS "${source}/.radapter-glibc-tcb")
-        file(READ "${source}/.radapter-glibc-tcb" tcb_stamp_text)
+    set(musl_patches
+        "${RADAPTER_DEPS_DIR}/musl-glibc-tcb.patch"
+        "${RADAPTER_DEPS_DIR}/musl-aarch64-mutex.patch")
+    set(musl_patch_sha "")
+    foreach (p IN LISTS musl_patches)
+        file(SHA256 "${p}" p_sha)
+        string(APPEND musl_patch_sha "${p_sha}\n")
+    endforeach()
+    string(STRIP "${musl_patch_sha}" musl_patch_sha)
+    set(patch_stamp_text "")
+    if (EXISTS "${source}/.radapter-patches")
+        file(READ "${source}/.radapter-patches" patch_stamp_text)
+        string(STRIP "${patch_stamp_text}" patch_stamp_text)
     endif()
-    if (NOT tcb_stamp_text STREQUAL tcb_patch_sha)
+    if (NOT patch_stamp_text STREQUAL musl_patch_sha)
         file(REMOVE_RECURSE "${source}")
         file(MAKE_DIRECTORY "${extract}")
         radapter_exec("${extract}" ${CMAKE_COMMAND} -E tar xzf "${tarball}")
-        radapter_exec("${source}" patch -p1 -s -i "${RADAPTER_DEPS_DIR}/musl-glibc-tcb.patch")
-        file(WRITE "${source}/.radapter-glibc-tcb" "${tcb_patch_sha}\n")
+        foreach (p IN LISTS musl_patches)
+            radapter_exec("${source}" patch -p1 -s -i "${p}")
+        endforeach()
+        file(WRITE "${source}/.radapter-patches" "${musl_patch_sha}\n")
         set(musl_rebuild TRUE)
     endif()
     if (NOT EXISTS "${source}/config.mak")
@@ -372,6 +385,15 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
     # Source files are staged (not compiled) here: musl_tls.c reaches musl's
     # private headers by the relative path ../ext/musl
     file(COPY "${solo_src}/lib/" DESTINATION "${solo_build}/lib")
+    # aarch64: musl's pthread_mutex_t is padded to glibc's 48 bytes (see
+    # musl-aarch64-mutex.patch), so the shim's size assertion must allow it.
+    set(solo_shim "${solo_build}/lib/glibc_shim.cpp")
+    file(READ "${solo_shim}" solo_shim_text)
+    string(FIND "${solo_shim_text}" "static_assert(sizeof(pthread_mutex_t) == 48" solo_shim_padded)
+    if (solo_shim_padded EQUAL -1)
+        radapter_exec("${solo_build}" patch -p1 -s -i
+            "${RADAPTER_DEPS_DIR}/solo-aarch64-mutex-size.patch")
+    endif()
     configure_file("${solo_src}/lib/dlfcn.h" "${solo_build}/include/dlfcn.h" COPYONLY)
     if (NOT EXISTS "${solo_build}/ext/musl")
         file(CREATE_LINK "${RADAPTER_MUSL_SOURCE_DIR}" "${solo_build}/ext/musl" SYMBOLIC)

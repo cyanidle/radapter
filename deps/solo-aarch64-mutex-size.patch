@@ -1,0 +1,15 @@
+diff -ruN solo-pristine/lib/glibc_shim.cpp solo-patched/lib/glibc_shim.cpp
+--- a/lib/glibc_shim.cpp
++++ b/lib/glibc_shim.cpp
+@@ -4722,7 +4722,11 @@
+     // never destroyed cannot leak a shadow, and a freed address cannot hand its
+     // state to whatever is allocated there next.
+     static_assert(sizeof(pthread_t) == 8);
++#if defined(__aarch64__)
++    static_assert(sizeof(pthread_mutex_t) == 48 && alignof(pthread_mutex_t) == 8);
++#else
+     static_assert(sizeof(pthread_mutex_t) == 40 && alignof(pthread_mutex_t) == 8);
++#endif
+     static_assert(sizeof(pthread_cond_t) == 48 && alignof(pthread_cond_t) == 8);
+     static_assert(sizeof(pthread_rwlock_t) == 56 && alignof(pthread_rwlock_t) == 8);
+     static_assert(sizeof(pthread_barrier_t) == 32 && alignof(pthread_barrier_t) == 8);

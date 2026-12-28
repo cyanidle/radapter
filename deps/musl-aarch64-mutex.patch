@@ -1,0 +1,12 @@
+diff -ruN a/arch/aarch64/bits/alltypes.h.in b/arch/aarch64/bits/alltypes.h.in
+--- a/arch/aarch64/bits/alltypes.h.in	2026-03-20 17:40:00.000000000 +0200
++++ b/arch/aarch64/bits/alltypes.h.in	2026-12-28 12:52:44.786429517 +0200
+@@ -22,3 +22,8 @@
+ TYPEDEF double double_t;
+ 
+ TYPEDEF struct { long long __ll; long double __ld; } max_align_t;
++
++/* glibc's aarch64 pthread_mutex_t is 48 bytes (x86_64 is 40 on both libcs).
++ * std::mutex and shared future state cross to glibc plugins, so the layout
++ * derived from this typedef has to agree with glibc's. */
++TYPEDEF struct { union { int __i[12]; volatile int __vi[12]; volatile void *volatile __p[6]; } __u; } pthread_mutex_t;

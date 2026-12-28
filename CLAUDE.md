@@ -128,7 +128,12 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   (`scripts/alpine-sysroot.sh` creates one), no libc++. LuaJIT is built from source in
   the build graph. Runtime plugins always go through solo (see below). The musl tarball
   is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>` uses a
-  local copy. The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
+  local copy. Two patches make its ABI match the glibc plugins it loads through solo:
+  `deps/musl-glibc-tcb.patch` (x86_64 TCB at the glibc offsets) and
+  `deps/musl-aarch64-mutex.patch` (aarch64 `pthread_mutex_t` padded to glibc's 48 bytes,
+  so a `std::mutex`/`fut::Future` shared with a plugin keeps the same layout; x86_64 is
+  40 on both). `deps/solo-aarch64-mutex-size.patch` lets the shim's size assertion
+  accept that 48. The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
   the initial compiler check and `StaticRuntime` restores `EXECUTABLE` once the sysroot
   exists. Cross-compiling is supported: the target triple follows
   `CMAKE_SYSTEM_PROCESSOR` (see `cmake/toolchain/musl_aarch64.cmake`); a cross build
