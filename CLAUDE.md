@@ -186,6 +186,12 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
 - `RADAPTER_MIMALLOC` — use mimalloc as the allocator. Its object (`mimalloc-obj`) is
   linked into the executable (wrapped in an INTERFACE library it would silently not be);
   a static SDK never carries it, a shared SDK links it so embeddings get the allocator.
+- `RADAPTER_LTO` — build with link-time optimization (clang ThinLTO through
+  `CMAKE_INTERPROCEDURAL_OPTIMIZATION`; targets whose own CMake predates the IPO policy
+  stay non-LTO). In the musl build both links carry `--export-dynamic`: LTO internalizes
+  every default-visibility definition that is not exported, and the version script is
+  derived from the first link's symbols, so the export list shrinks to the SDK API
+  (unreferenced std/fmt template copies disappear).
 - `RADAPTER_SQL_PLUGINS` (default `sqlite`) / `RADAPTER_CAN_PLUGINS` (default
   `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
   `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3)

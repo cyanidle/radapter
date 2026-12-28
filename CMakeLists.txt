@@ -33,6 +33,7 @@ option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
 option(RADAPTER_MUSL "Fully static musl + Alpine libstdc++ binary; plugins through solo (Clang only)" OFF)
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
+option(RADAPTER_LTO "Build with link-time optimization (LTO)" OFF)
 
 # In a static build there is no dynamic loading: plugins are compiled into the
 # executable and register themselves at startup (load_plugin resolves them by
@@ -158,6 +159,17 @@ endif()
 
 include(deps/StaticRuntime.cmake)
 radapter_setup_static_runtime()
+# After the runtime flags: the IPO probe must compile for the same target libc
+# and standard library as everything else.
+if (RADAPTER_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT radapter_ipo_ok OUTPUT radapter_ipo_error LANGUAGES C CXX)
+    if (NOT radapter_ipo_ok)
+        message(FATAL_ERROR "radapter: RADAPTER_LTO: the toolchain cannot do IPO: ${radapter_ipo_error}")
+    endif()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    message(STATUS "radapter: LTO enabled")
+endif()
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
 include(deps/Ssl.cmake)
 
@@ -421,11 +433,15 @@ if (NOT RADAPTER_SDK_ONLY)
         add_custom_target(radapter_sdk_exports DEPENDS "${sdk_exports}")
         add_dependencies(radapter radapter_sdk_exports)
         foreach(exe radapter radapter_exports)
-            target_link_options(${exe} PRIVATE "LINKER:-T,${sdk_sections}")
+            # The first link exports too: under LTO, only exported
+            # default-visibility definitions survive internalization, and the
+            # export list is read from that link's symbols.
+            target_link_options(${exe} PRIVATE
+                "LINKER:-T,${sdk_sections}" "LINKER:--export-dynamic")
             set_property(TARGET ${exe} APPEND PROPERTY LINK_DEPENDS "${sdk_sections}")
         endforeach()
         target_link_options(radapter PRIVATE
-            "LINKER:--export-dynamic" "LINKER:--version-script=${sdk_exports}"
+            "LINKER:--version-script=${sdk_exports}"
             # crtbegin's frame_dummy would register the main image's FDEs with
             # libgcc (a sort over every FDE); the unwinder finds them through
             # dl_iterate_phdr, so app/main.cpp's wrap is a no-op.
