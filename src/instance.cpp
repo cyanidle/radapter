@@ -699,7 +699,15 @@ Loop* Instance::GetLoop()
 
 void Instance::_scheduleWorkerDelete(Worker* w)
 {
-    if (!w || std::exchange(w->_deleteScheduled, true)) {
+    if (!w) {
+        return;
+    }
+    if (w->_constructing) {
+        // the factory flushes this once the constructor has returned
+        w->_deleteDeferred = true;
+        return;
+    }
+    if (std::exchange(w->_deleteScheduled, true)) {
         return;
     }
     // a posted delete runs after the current callback returns, like deleteLater did;
@@ -732,6 +740,7 @@ void Instance::_workerDestroyed(Worker* w)
 
 Instance::~Instance()
 {
+    sigDestroying();
     {
         std::lock_guard lk(d->httpAlive->mx);
         d->httpAlive->alive = false;

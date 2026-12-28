@@ -183,12 +183,16 @@ public:
     Signal<void(Worker*)> sigWorkerCreated;
     Signal<void()> sigShutdownDone;
     Signal<void()> sigReloadRequest;
+    // first thing in ~Instance: the loop and the workers still exist, but this
+    // instance must not accept work from other threads anymore
+    Signal<void()> sigDestroying;
     Signal<void()> sigDestroyed;
 
     void ShutdownRequest() { sigShutdownRequest(); }
     void WorkerCreated(Worker* w) { sigWorkerCreated(w); }
     void ShutdownDone() { sigShutdownDone(); }
     void ReloadRequest() { sigReloadRequest(); }
+    void Destroying() { sigDestroying(); }
 private:
     std::unique_ptr<Impl> d;
 };

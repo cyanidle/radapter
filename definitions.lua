@@ -622,6 +622,9 @@ function QMLWorker:dir() end
 ---(remote same-directory components need a `qmldir`). A relative url resolves against the
 ---Lua script that asked for it: the script file's directory, or the script's URL when it
 ---was loaded over HTTP — not the working directory.
+---@field properties table<string, any>? global context properties of the view; a Lua
+---function becomes a JS function returning a promise that resolves with the Lua result
+---(and rejects when the call raises)
 
 ---@return QMLWorker
 ---@param params QMLParams
@@ -783,6 +786,9 @@ function QML_Tester:replay(path, speed) end
 ---@param json string
 ---@param speed? number
 function QML_Tester:replay_data(json, speed) end
+
+---Run the QML JavaScript garbage collector (drops unreachable JS objects now).
+function QML_Tester:gc() end
 
 ---@return QML_Tester
 function QML_Tester() end

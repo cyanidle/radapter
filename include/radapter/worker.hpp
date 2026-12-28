@@ -127,9 +127,16 @@ public:
 
     WorkerHandle Handle() const;
     std::shared_ptr<WorkerToken> _token;
+    // a worker is not deletable while its constructor is on the stack: an awaiting
+    // constructor (a Qt call, an async device) can be reached by a shutdown that
+    // arrives during the park
+    bool _constructing = true;
+    bool _deleteDeferred = false;
     bool _deleteScheduled = false;
     std::vector<fut::SharedPromise<void>> _deleteWaiters;
     Signal<void()>::Connection _shutdownConn;
+
+    void _FinishConstruction();
 
     virtual ~Worker();
 protected:

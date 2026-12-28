@@ -1,4 +1,5 @@
 #include <QGuiApplication>
+#include <QQmlEngine>
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QMouseEvent>
@@ -8,19 +9,26 @@
 #include <QThread>
 #include <QJsonDocument>
 #include <QJsonArray>
-#include <QImage>
 #include <QFile>
 #include <QPointer>
-#include <QTimer>
+#include <algorithm>
 #include <optional>
 
 #include "radapter/async_helpers.hpp"
 #include "radapter/radapter.hpp"
+#include "bridge.hpp"
 #include "qt_bridge.hpp"
 #include "gui_state.hpp"
 
 namespace radapter {
 namespace qml_test {
+
+using gui::GetSession;
+using gui::PlainVariant;
+using gui::SessionPtr;
+using gui::TesterState;
+using gui::UiFor;
+using gui::UiSession;
 
 // ---------------------------------------------------------------------------
 // Key / modifier / button name tables (all lowercase — lookup lowercases input)
@@ -107,157 +115,8 @@ static Qt::MouseButton btnFromStr(QString const& s) {
     return Qt::LeftButton;
 }
 
-static QString btnToStr(Qt::MouseButton b) {
-    switch (b) {
-    case Qt::RightButton:  return QStringLiteral("right");
-    case Qt::MiddleButton: return QStringLiteral("middle");
-    default:               return QStringLiteral("left");
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Recording event filter
-// ---------------------------------------------------------------------------
-
-class RecordFilter : public QObject {
-    Q_OBJECT
-public:
-    QVariantList events;
-    QElapsedTimer timer;
-    Instance* inst;
-    bool active = false;
-    std::optional<QVariantMap> pendingMove;   // last move, flushed before the next non-move
-
-    explicit RecordFilter(Instance* inst = nullptr) : QObject(nullptr), inst(inst) {
-        auto* flusher = new QTimer(this);
-        flusher->callOnTimeout(this, &RecordFilter::flushPendingMove);
-        flusher->start(150);
-        if (inst) {
-            gui::GuiState(inst).recordFilter = this;
-        }
-    }
-
-    ~RecordFilter() override {
-        if (active) {
-            qApp->removeEventFilter(this);
-        }
-        if (inst && gui::GuiState(inst).recordFilter == this) {
-            gui::GuiState(inst).recordFilter = nullptr;
-        }
-    }
-
-    void start() {
-        qApp->installEventFilter(this);
-        gui::GuiState(inst).recordFilter = this;
-        events = {};
-        pendingMove.reset();
-        timer.start();
-        active = true;
-    }
-
-    QVariantList stop() {
-        qApp->removeEventFilter(this);
-        gui::GuiState(inst).recordFilter = nullptr;
-        active = false;
-        flushPendingMove();
-        return events;
-    }
-
-    // interleave a debug marker into the recording (radapter.note from QML)
-    void addNote(QVariant const& data) {
-        flushPendingMove();
-        QVariantMap rec;
-        rec["type"] = QStringLiteral("note");
-        rec["t"] = qint64(timer.elapsed());
-        rec["data"] = data;
-        events.append(rec);
-    }
-
-private:
-    void flushPendingMove() {
-        if (pendingMove) { events.append(*pendingMove); pendingMove.reset(); }
-    }
-
-protected:
-    bool eventFilter(QObject* obj, QEvent* event) override {
-        if (!active) return false;
-
-        // Only record input events on QQuickWindow objects
-        auto t = event->type();
-        if (t != QEvent::MouseButtonPress && t != QEvent::MouseButtonRelease &&
-            t != QEvent::MouseMove && t != QEvent::KeyPress && t != QEvent::KeyRelease &&
-            t != QEvent::Wheel) {
-            return false;
-        }
-        auto* qw = qobject_cast<QQuickWindow*>(obj);
-        if (!qw) return false;
-
-        auto elapsed = timer.elapsed();
-
-        // Mouse moves are compressed: consecutive moves collapse to the last position
-        // before any non-move event (or recording stop), so replays only step to the
-        // final destination instead of replaying every intermediate pixel.
-        if (event->type() == QEvent::MouseMove) {
-            auto* me = static_cast<QMouseEvent*>(event);
-            QVariantMap rec;
-            rec["t"] = qint64(elapsed);
-            rec["type"] = QStringLiteral("mouseMove");
-            rec["x"] = me->position().x();
-            rec["y"] = me->position().y();
-            pendingMove = rec;
-            return false;
-        }
-        flushPendingMove();
-
-        switch (event->type()) {
-        case QEvent::MouseButtonPress:
-        case QEvent::MouseButtonRelease: {
-            auto* me = static_cast<QMouseEvent*>(event);
-            QVariantMap rec;
-            rec["t"] = qint64(elapsed);
-            rec["type"] = event->type() == QEvent::MouseButtonPress
-                ? QStringLiteral("mousePress")
-                : QStringLiteral("mouseRelease");
-            rec["x"] = me->position().x();
-            rec["y"] = me->position().y();
-            rec["btn"] = btnToStr(me->button());
-            events.append(rec);
-            break;
-        }
-        case QEvent::KeyPress:
-        case QEvent::KeyRelease: {
-            auto* ke = static_cast<QKeyEvent*>(event);
-            QVariantMap rec;
-            rec["t"] = qint64(elapsed);
-            rec["type"] = event->type() == QEvent::KeyPress
-                ? QStringLiteral("keyPress") : QStringLiteral("keyRelease");
-            rec["key"] = ke->key();
-            rec["mods"] = int(ke->modifiers());
-            if (!ke->text().isEmpty())
-                rec["text"] = ke->text();
-            events.append(rec);
-            break;
-        }
-        case QEvent::Wheel: {
-            auto* we = static_cast<QWheelEvent*>(event);
-            QVariantMap rec;
-            rec["t"] = qint64(elapsed);
-            rec["type"] = QStringLiteral("wheel");
-            rec["x"] = we->position().x();
-            rec["y"] = we->position().y();
-            rec["delta"] = we->angleDelta().y();
-            events.append(rec);
-            break;
-        }
-        default: break;
-        }
-        return false;
-    }
-};
-
-// ---------------------------------------------------------------------------
-// Shared helpers — used by both the QML_Tester worker and the CLI record/replay
-// entry points (StartGuiRecording/StopGuiRecording/ReplayGuiFile) below.
+// Shared helpers (Qt thread only)
 // ---------------------------------------------------------------------------
 
 static std::vector<QQuickWindow*> guiWindows() {
@@ -268,7 +127,10 @@ static std::vector<QQuickWindow*> guiWindows() {
     return out;
 }
 
-// Pump the event loop for `ms` milliseconds (replay and wait run on the GUI thread).
+static void processEvents() {
+    QCoreApplication::processEvents(QEventLoop::AllEvents);
+}
+
 static void busyWaitMs(int ms) {
     QElapsedTimer t; t.start();
     while (t.elapsed() < ms) {
@@ -302,7 +164,7 @@ static void replayEventsOn(QQuickWindow* win, QVariantList const& events, double
         return win->mapToGlobal(QPoint(qRound(x), qRound(y)));
     };
     qint64 prevT = 0;
-    Qt::MouseButtons heldButtons = Qt::NoButton;   // <-- track drag state
+    Qt::MouseButtons heldButtons = Qt::NoButton;
     for (auto const& val : events) {
         auto obj = val.toMap();
         qint64 t = obj["t"].toLongLong();
@@ -347,339 +209,365 @@ static void replayEventsOn(QQuickWindow* win, QVariantList const& events, double
     }
 }
 
+static QQuickWindow* checkWindow(gui::UiSession& ui, gui::TesterState& ts, const char* op = "this operation") {
+    if (!ts.curWindow) {
+        auto wins = guiWindows();
+        if (!wins.empty())
+            ts.curWindow = wins.front();
+    }
+    if (!ts.curWindow) {
+        bool hasItems = false;
+        for (auto& p : ui.items)
+            if (p) { hasItems = true; break; }
+        if (hasItems)
+            Raise("QML_Tester: {} requires a QQuickWindow root, but the loaded QML has an Item root — wrap it in Window{{}} or ApplicationWindow{{}} to enable this", op);
+        Raise("QML_Tester: no QML window — open one with QML{{...}} first");
+    }
+    return ts.curWindow.data();
+}
+
+static QPoint toGlobal(QQuickWindow* win, qreal x, qreal y) {
+    return win->mapToGlobal(QPoint(int(x), int(y)));
+}
+
+static QQuickItem* findRecursive(QQuickItem* parent, QString const& name) {
+    if (!parent) return nullptr;
+    if (parent->objectName() == name) return parent;
+    for (auto* child : parent->childItems()) {
+        if (auto* found = findRecursive(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+static void findAllRecursive(QQuickItem* parent, QString const& name, std::vector<QQuickItem*>& out) {
+    if (!parent) return;
+    if (parent->objectName() == name) out.push_back(parent);
+    for (auto* child : parent->childItems())
+        findAllRecursive(child, name, out);
+}
+
+static QQuickItem* findItem(gui::UiSession& ui, gui::TesterState& ts, QString const& name) {
+    // search all QQuickWindow content trees first, updating curWindow on match
+    for (auto* win : guiWindows()) {
+        if (auto* found = findRecursive(win->contentItem(), name)) {
+            ts.curWindow = win;
+            ts.curItem = found;
+            return found;
+        }
+    }
+    // fall back to non-window Item roots (Item-rooted QML files)
+    for (auto& p : ui.items) {
+        if (!p) continue;
+        if (auto* found = findRecursive(p.data(), name)) {
+            ts.curItem = found;
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+static std::vector<QQuickItem*> findItems(gui::UiSession& ui, QString const& name) {
+    std::vector<QQuickItem*> out;
+    for (auto* win : guiWindows())
+        findAllRecursive(win->contentItem(), name, out);
+    for (auto& p : ui.items)
+        if (p) findAllRecursive(p.data(), name, out);
+    return out;
+}
+
+static QVariant itemProperty(gui::TesterState& ts, QString const& name) {
+    if (!ts.curItem)
+        Raise("QML_Tester: no current item — call :find() first");
+    return ts.curItem->property(name.toUtf8().constData());
+}
+
+static QVariant itemProperty(gui::UiSession& ui, gui::TesterState& ts, QString const& itemName, QString const& propName) {
+    if (!findItem(ui, ts, itemName))
+        Raise("QML_Tester.prop: item '{}' not found", itemName);
+    return itemProperty(ts, propName);
+}
+
+static void setItemProperty(gui::TesterState& ts, QString const& name, QVariant const& value) {
+    if (!ts.curItem)
+        Raise("QML_Tester: no current item — call :find() first");
+    ts.curItem->setProperty(name.toUtf8().constData(), value);
+}
+
+static void setItemProperty(gui::UiSession& ui, gui::TesterState& ts, QString const& itemName, QString const& propName, QVariant const& value) {
+    if (!findItem(ui, ts, itemName))
+        Raise("QML_Tester.set_prop: item '{}' not found", itemName);
+    setItemProperty(ts, propName, value);
+}
+
+static QPointF itemCenter(gui::TesterState& ts) {
+    if (!ts.curItem)
+        Raise("QML_Tester: no current item — call :find() first");
+    return ts.curItem->mapToScene(QPointF(ts.curItem->width() / 2, ts.curItem->height() / 2));
+}
+
+static QPointF itemCenter(gui::UiSession& ui, gui::TesterState& ts, QString const& itemName) {
+    if (!findItem(ui, ts, itemName))
+        Raise("QML_Tester.center: item '{}' not found", itemName);
+    return itemCenter(ts);
+}
+
+static void mouseClick(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, QString const& btn) {
+    QPointer<QQuickWindow> win = checkWindow(ui, ts);
+    auto button = btnFromStr(btn);
+    auto gp = toGlobal(win, x, y);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(x, y), gp, button, button, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &press);
+    processEvents();
+    if (!win) return;
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(x, y), gp, button, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &release);
+    processEvents();
+}
+
+static void mouseDblClick(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, QString const& btn) {
+    QPointer<QQuickWindow> win = checkWindow(ui, ts);
+    auto button = btnFromStr(btn);
+    auto gp = toGlobal(win, x, y);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(x, y), gp, button, button, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &press);
+    processEvents();
+    if (!win) return;
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(x, y), gp, button, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &release);
+    processEvents();
+    if (!win) return;
+    QMouseEvent dbl(QEvent::MouseButtonDblClick, QPointF(x, y), gp, button, button, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &dbl);
+    processEvents();
+    if (!win) return;
+    QMouseEvent release2(QEvent::MouseButtonRelease, QPointF(x, y), gp, button, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &release2);
+    processEvents();
+}
+
+static void mousePress(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, QString const& btn) {
+    auto* win = checkWindow(ui, ts);
+    auto button = btnFromStr(btn);
+    QMouseEvent e(QEvent::MouseButtonPress, QPointF(x, y), toGlobal(win, x, y), button, button, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &e);
+    processEvents();
+}
+
+static void mouseRelease(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, QString const& btn) {
+    auto* win = checkWindow(ui, ts);
+    auto button = btnFromStr(btn);
+    QMouseEvent e(QEvent::MouseButtonRelease, QPointF(x, y), toGlobal(win, x, y), button, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &e);
+    processEvents();
+}
+
+static void mouseMove(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y) {
+    auto* win = checkWindow(ui, ts);
+    QMouseEvent e(QEvent::MouseMove, QPointF(x, y), toGlobal(win, x, y),
+                  Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &e);
+}
+
+static void mouseWheel(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, int delta) {
+    auto* win = checkWindow(ui, ts);
+    auto gp = toGlobal(win, x, y);
+    QPoint angleDelta(0, delta);
+    QWheelEvent e(QPointF(x, y), gp, QPoint(), angleDelta,
+                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(win, &e);
+    processEvents();
+}
+
+static void pressKey(gui::UiSession& ui, gui::TesterState& ts, int key, Qt::KeyboardModifiers mods, QString const& text) {
+    auto* win = checkWindow(ui, ts);
+    QKeyEvent e(QEvent::KeyPress, key, mods, text);
+    QCoreApplication::sendEvent(win, &e);
+}
+
+static void releaseKey(gui::UiSession& ui, gui::TesterState& ts, int key, Qt::KeyboardModifiers mods, QString const& text) {
+    auto* win = checkWindow(ui, ts);
+    QKeyEvent e(QEvent::KeyRelease, key, mods, text);
+    QCoreApplication::sendEvent(win, &e);
+}
+
+static void clickKey(gui::UiSession& ui, gui::TesterState& ts, int key, Qt::KeyboardModifiers mods, QString const& text) {
+    pressKey(ui, ts, key, mods, text);
+    releaseKey(ui, ts, key, mods, text);
+    processEvents();
+}
+
 // ---------------------------------------------------------------------------
-// QML_Tester — a Worker so the Lua side creates it with QML_Tester() and calls
-// methods via ExtraMethods.  The config struct exists only so WorkerConfig::name
-// auto-generates (like TestWorker).
+// QML_Tester — a Worker exposing the test actions to Lua. Every action runs as
+// a task on the Qt thread; the awaiting Lua fiber resumes with the result.
 // ---------------------------------------------------------------------------
 
 class QML_Tester : public Worker {
 public:
-    QPointer<QQuickWindow> curWindow;
-    QPointer<QQuickItem> curItem;
-    RecordFilter* recordFilter = nullptr;
+    SessionPtr _session;
+    uint64_t _testerId = 0;
 
-    // No config needed — the framework auto-generates a name (like TestWorker).
     QML_Tester(WorkerArguments, Instance* inst) : Worker(inst, "qml_test") {
-        auto wins = allWindows();
-        if (!wins.empty())
-            curWindow = wins.front();
+        _session = GetSession(inst);
+        _testerId = _session->NextId();
     }
 
-    void OnMsg(Value const&) override {} // no-op
+    void OnMsg(Value const&) override {}
 
-private:
-    QQuickWindow* checkWindow(const char* op = "this operation") {
-        if (!curWindow) {
-            auto wins = allWindows();
-            if (!wins.empty())
-                curWindow = wins.front();
-        }
-        if (!curWindow) {
-            // give a specific hint when there are Item-rooted (non-window) QML workers
-            bool hasItems = false;
-            for (auto& p : gui::GuiState(_Inst).items)
-                if (p) { hasItems = true; break; }
-            if (hasItems)
-                Raise("QML_Tester: {} requires a QQuickWindow root, but the loaded QML has an Item root — wrap it in Window{{}} or ApplicationWindow{{}} to enable this", op);
-            Raise("QML_Tester: no QML window — open one with QML{{...}} first");
-        }
-        return curWindow.data();
+    template<typename Fn>
+    auto RunQt(Fn&& fn) const {
+        auto session = _session;
+        auto id = _testerId;
+        return CallQtSync(session, [session, id, fn = std::forward<Fn>(fn)]() mutable {
+            auto& ui = UiFor(session);
+            auto& ts = ui.Tester(id);
+            return fn(ui, ts);
+        });
     }
 
-    static QPoint toGlobal(QQuickWindow* win, qreal x, qreal y) {
-        return win->mapToGlobal(QPoint(int(x), int(y)));
-    }
-
-    static std::vector<QQuickWindow*> allWindows() { return guiWindows(); }
-
-    static QQuickItem* findRecursive(QQuickItem* parent, QString const& name) {
-        if (!parent) return nullptr;
-        if (parent->objectName() == name) return parent;
-        for (auto* child : parent->childItems()) {
-            if (auto* found = findRecursive(child, name))
-                return found;
-        }
-        return nullptr;
-    }
-
-    static void findAllRecursive(QQuickItem* parent, QString const& name, std::vector<QQuickItem*>& out) {
-        if (!parent) return;
-        if (parent->objectName() == name) out.push_back(parent);
-        for (auto* child : parent->childItems())
-            findAllRecursive(child, name, out);
-    }
-
-    QQuickItem* findItem(QString const& name) {
-        // search all QQuickWindow content trees first, updating curWindow on match
-        for (auto* win : allWindows()) {
-            if (auto* found = findRecursive(win->contentItem(), name)) {
-                curWindow = win;
-                curItem = found;
-                return found;
-            }
-        }
-        // fall back to non-window Item roots (Item-rooted QML files)
-        for (auto& p : gui::GuiState(_Inst).items) {
-            if (!p) continue;
-            if (auto* found = findRecursive(p.data(), name)) {
-                curItem = found;
-                return found;
-            }
-        }
-        return nullptr;
-    }
-
-    std::vector<QQuickItem*> findItems(QString const& name) {
-        std::vector<QQuickItem*> out;
-        for (auto* win : allWindows())
-            findAllRecursive(win->contentItem(), name, out);
-        for (auto& p : gui::GuiState(_Inst).items)
-            if (p) findAllRecursive(p.data(), name, out);
-        return out;
-    }
-
-    QVariant itemProperty(QString const& name) {
-        if (!curItem)
-            Raise("QML_Tester: no current item — call :find() first");
-        return curItem->property(name.toUtf8().constData());
-    }
-
-    QVariant itemProperty(QString const& itemName, QString const& propName) {
-        if (!findItem(itemName))
-            Raise("QML_Tester.prop: item '{}' not found", itemName);
-        return itemProperty(propName);
-    }
-
-    void setItemProperty(QString const& name, QVariant const& value) {
-        if (!curItem)
-            Raise("QML_Tester: no current item — call :find() first");
-        curItem->setProperty(name.toUtf8().constData(), value);
-    }
-
-    void setItemProperty(QString const& itemName, QString const& propName, QVariant const& value) {
-        if (!findItem(itemName))
-            Raise("QML_Tester.set_prop: item '{}' not found", itemName);
-        setItemProperty(propName, value);
-    }
-
-    QPointF itemCenter() {
-        if (!curItem)
-            Raise("QML_Tester: no current item — call :find() first");
-        return curItem->mapToScene(QPointF(curItem->width() / 2, curItem->height() / 2));
-    }
-
-    QPointF itemCenter(QString const& itemName) {
-        if (!findItem(itemName))
-            Raise("QML_Tester.center: item '{}' not found", itemName);
-        return itemCenter();
-    }
-
-    // Action methods below are bound straight to Lua by name where the C++
-    // signature already matches (see RegisterQmlTester); wrappers exist only where a
-    // call needs default/optional/variadic handling.
-public:
     void runWait(int ms) {
-        RunOnLoop(_Inst, [&]{
+        RunQt([ms](UiSession&, TesterState&) {
             busyWaitMs(ms);
         });
     }
 
-    void mouseClick(qreal x, qreal y, QString const& btn = QStringLiteral("left")) {
-        RunOnLoop(_Inst, [&] {
-            QPointer<QQuickWindow> win = checkWindow();
-            auto button = btnFromStr(btn);
-            auto gp = toGlobal(win, x, y);
-            QMouseEvent press(QEvent::MouseButtonPress, QPointF(x, y), gp, button, button, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &press);
-            processEvents();
-            if (!win) return; // destroyed by the press (e.g. a close button)
-            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(x, y), gp, button, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &release);
-            processEvents();
+    void processEvents() {
+        RunQt([](UiSession&, TesterState&) {
+            qml_test::processEvents();
         });
+    }
+
+    void mouseClick(qreal x, qreal y, QString const& btn = QStringLiteral("left")) {
+        RunQt([x, y, btn](UiSession& ui, TesterState& ts) { qml_test::mouseClick(ui, ts, x, y, btn); });
     }
 
     void mouseDblClick(qreal x, qreal y, QString const& btn = QStringLiteral("left")) {
-        RunOnLoop(_Inst, [&] {
-            QPointer<QQuickWindow> win = checkWindow();
-            auto button = btnFromStr(btn);
-            auto gp = toGlobal(win, x, y);
-            QMouseEvent press(QEvent::MouseButtonPress, QPointF(x, y), gp, button, button, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &press);
-            processEvents();
-            if (!win) return;
-            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(x, y), gp, button, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &release);
-            processEvents();
-            if (!win) return;
-            QMouseEvent dbl(QEvent::MouseButtonDblClick, QPointF(x, y), gp, button, button, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &dbl);
-            processEvents();
-            if (!win) return;
-            QMouseEvent release2(QEvent::MouseButtonRelease, QPointF(x, y), gp, button, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &release2);
-            processEvents();
-        });
+        RunQt([x, y, btn](UiSession& ui, TesterState& ts) { qml_test::mouseDblClick(ui, ts, x, y, btn); });
     }
 
     void mousePress(qreal x, qreal y, QString const& btn) {
-        RunOnLoop(_Inst, [&] {
-            auto* win = checkWindow();
-            auto button = btnFromStr(btn);
-            QMouseEvent e(QEvent::MouseButtonPress, QPointF(x, y), toGlobal(win, x, y), button, button, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &e);
-            processEvents();
-        });
+        RunQt([x, y, btn](UiSession& ui, TesterState& ts) { qml_test::mousePress(ui, ts, x, y, btn); });
     }
 
     void mouseRelease(qreal x, qreal y, QString const& btn) {
-        RunOnLoop(_Inst, [&] {
-            auto* win = checkWindow();
-            auto button = btnFromStr(btn);
-            QMouseEvent e(QEvent::MouseButtonRelease, QPointF(x, y), toGlobal(win, x, y), button, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &e);
-            processEvents();
-        });
+        RunQt([x, y, btn](UiSession& ui, TesterState& ts) { qml_test::mouseRelease(ui, ts, x, y, btn); });
     }
 
     void mouseMove(qreal x, qreal y) {
-        RunOnLoop(_Inst, [&] {
-            auto* win = checkWindow();
-            QMouseEvent e(QEvent::MouseMove, QPointF(x, y), toGlobal(win, x, y),
-                        Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-            QCoreApplication::sendEvent(win, &e);
-        });
+        RunQt([x, y](UiSession& ui, TesterState& ts) { qml_test::mouseMove(ui, ts, x, y); });
     }
 
     void mouseWheel(qreal x, qreal y, int delta) {
-        RunOnLoop(_Inst, [&] {
-            auto* win = checkWindow();
-            auto gp = toGlobal(win, x, y);
-            auto angleDelta = QPoint(0, delta);
-            QWheelEvent e(QPointF(x, y), gp, QPoint(), angleDelta,
-                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-            QCoreApplication::sendEvent(win, &e);
-            processEvents();
-        });
+        RunQt([x, y, delta](UiSession& ui, TesterState& ts) { qml_test::mouseWheel(ui, ts, x, y, delta); });
     }
 
     void clickItem(QString const& itemName) {
-        if (!findItem(itemName))
-            Raise("QML_Tester.click_item: item '{}' not found", itemName);
-        auto c = itemCenter();
-        mouseClick(c.x(), c.y());
-    }
-
-    void clickItem() {
-        auto c = itemCenter();
-        mouseClick(c.x(), c.y());
+        RunQt([itemName](UiSession& ui, TesterState& ts) {
+            if (!findItem(ui, ts, itemName))
+                Raise("QML_Tester.click_item: item '{}' not found", itemName);
+            auto c = itemCenter(ts);
+            qml_test::mouseClick(ui, ts, c.x(), c.y(), QStringLiteral("left"));
+        });
     }
 
     void pressKey(int key, Qt::KeyboardModifiers mods, QString const& text) {
-        RunOnLoop(_Inst, [&] {
-        auto* win = checkWindow();
-        QKeyEvent e(QEvent::KeyPress, key, mods, text);
-        QCoreApplication::sendEvent(win, &e);
+        RunQt([key, mods, text](UiSession& ui, TesterState& ts) {
+            qml_test::pressKey(ui, ts, key, mods, text);
         });
     }
 
     void releaseKey(int key, Qt::KeyboardModifiers mods, QString const& text) {
-        RunOnLoop(_Inst, [&] {
-        auto* win = checkWindow();
-        QKeyEvent e(QEvent::KeyRelease, key, mods, text);
-        QCoreApplication::sendEvent(win, &e);
+        RunQt([key, mods, text](UiSession& ui, TesterState& ts) {
+            qml_test::releaseKey(ui, ts, key, mods, text);
         });
     }
 
     void clickKey(int key, Qt::KeyboardModifiers mods, QString const& text = QString{}) {
-        RunOnLoop(_Inst, [&] {
-        pressKey(key, mods, text);
-        releaseKey(key, mods, text);
-        processEvents();
+        RunQt([key, mods, text](UiSession& ui, TesterState& ts) {
+            qml_test::clickKey(ui, ts, key, mods, text);
         });
     }
 
     void typeText(QString const& text) {
-        RunOnLoop(_Inst, [&] {
-        for (auto const& ch : text) {
-            int key = 0;
-            QString txt(ch);
-            if (ch == '\n' || ch == '\r')      { key = Qt::Key_Return;    txt.clear(); }
-            else if (ch == '\t')                { key = Qt::Key_Tab;       txt.clear(); }
-            else if (ch == '\b')                { key = Qt::Key_Backspace; txt.clear(); }
-            else                                  key = ch.unicode();
-            clickKey(key, Qt::NoModifier, txt);
-            runWait(5);
-        }
+        RunQt([text](UiSession& ui, TesterState& ts) {
+            for (auto const& ch : text) {
+                int key = 0;
+                QString txt(ch);
+                if (ch == '\n' || ch == '\r')      { key = Qt::Key_Return;    txt.clear(); }
+                else if (ch == '\t')                { key = Qt::Key_Tab;       txt.clear(); }
+                else if (ch == '\b')                { key = Qt::Key_Backspace; txt.clear(); }
+                else                                  key = ch.unicode();
+                qml_test::clickKey(ui, ts, key, Qt::NoModifier, txt);
+                busyWaitMs(5);
+            }
         });
     }
 
     bool doScreenshot(QString const& path) {
-        bool res;
-        RunOnLoop(_Inst, [&] {
-            res = grabWindowTo(checkWindow(), path);
+        return RunQt([path](UiSession& ui, TesterState& ts) {
+            return grabWindowTo(checkWindow(ui, ts), path);
         });
-        return res;
+    }
+
+    void collectGarbage() {
+        RunQt([](UiSession& ui, TesterState&) {
+            if (auto* eng = ui.Engine()) {
+                eng->collectGarbage();
+            }
+        });
     }
 
     void startRecording() {
-        if (!recordFilter)
-            recordFilter = new RecordFilter(_Inst);
-        recordFilter->start();
+        RunQt([](UiSession& ui, TesterState&) {
+            ui.StartRecordFilter();
+        });
     }
 
     QVariantList stopRecording() {
-        if (!recordFilter || !recordFilter->active)
-            Raise("QML_Tester.record_stop: not recording");
-        return recordFilter->stop();
+        return RunQt([](UiSession& ui, TesterState&) {
+            return ui.StopRecordFilter();
+        });
     }
 
     void replayFile(QString const& path, double speed) {
-        RunOnLoop(_Inst, [&] {
+        RunQt([path, speed](UiSession& ui, TesterState& ts) {
             QFile f(path);
             if (!f.open(QIODevice::ReadOnly))
                 Raise("QML_Tester.replay: cannot open '{}'", path);
-            replayEventsOn(checkWindow(), parseEventsArray(f.readAll(), "QML_Tester.replay"), speed);
+            replayEventsOn(checkWindow(ui, ts), parseEventsArray(f.readAll(), "QML_Tester.replay"), speed);
         });
     }
 
     void replayJson(QString const& jsonData, double speed) {
-        RunOnLoop(_Inst, [&] {
-            replayEventsOn(checkWindow(), parseEventsArray(jsonData.toUtf8(), "QML_Tester.replay_data"), speed);
-        });
-    }
-
-    void processEvents() {
-        RunOnLoop(_Inst, [&] {
-            QCoreApplication::processEvents(QEventLoop::AllEvents);
+        RunQt([jsonData, speed](UiSession& ui, TesterState& ts) {
+            replayEventsOn(checkWindow(ui, ts), parseEventsArray(jsonData.toUtf8(), "QML_Tester.replay_data"), speed);
         });
     }
 
     void setWindowIndex(int idx) {
-        auto wins = allWindows();
-        if (idx < 0 || static_cast<size_t>(idx) >= wins.size())
-            Raise("QML_Tester.set_window: index {} out of range ({} windows)", idx, wins.size());
-        curWindow = wins[static_cast<size_t>(idx)];
-        curItem = nullptr;
+        RunQt([idx](UiSession&, TesterState& ts) {
+            auto wins = guiWindows();
+            if (idx < 0 || static_cast<size_t>(idx) >= wins.size())
+                Raise("QML_Tester.set_window: index {} out of range ({} windows)", idx, wins.size());
+            ts.curWindow = wins[static_cast<size_t>(idx)];
+            ts.curItem = nullptr;
+        });
     }
 
     void setWindowTitle(QString const& part) {
-        for (auto* w : allWindows()) {
-            if (w->title().contains(part, Qt::CaseInsensitive)) {
-                curWindow = w;
-                curItem = nullptr;
-                return;
+        RunQt([part](UiSession&, TesterState& ts) {
+            for (auto* w : guiWindows()) {
+                if (w->title().contains(part, Qt::CaseInsensitive)) {
+                    ts.curWindow = w;
+                    ts.curItem = nullptr;
+                    return;
+                }
             }
-        }
-        Raise("QML_Tester.set_window: no window matching '{}'", part);
+            Raise("QML_Tester.set_window: no window matching '{}'", part);
+        });
     }
 
     // ---- ExtraMethods (Lua-facing) ----
-    // Arguments are bound positionally by AsExtraMethod: each parameter is parsed
-    // from the matching Lua call argument, trailing std::optional<…> params are
-    // absent-tolerant, and the return value is converted back for Lua. Genuinely
-    // variadic calls (key + modifiers) take the raw QVariantList.
 
 public:
     void set_window(QVariant arg) {
@@ -689,53 +577,66 @@ public:
     }
 
     QVariantList windows() {
-        QVariantList vl;
-        for (auto* w : allWindows()) { auto t = w->title(); vl.append(t.isEmpty() ? QStringLiteral("<untitled>") : t); }
-        return vl;
+        return RunQt([](UiSession&, TesterState&) {
+            QVariantList vl;
+            for (auto* w : guiWindows()) {
+                auto t = w->title();
+                vl.append(t.isEmpty() ? QStringLiteral("<untitled>") : t);
+            }
+            return vl;
+        });
     }
 
     /// The titles of the windows that are actually shown: a QML `Window` exists
     /// (and is findable) while hidden, so a detach/attach check looks here.
     QVariantList visibleWindows() {
-        QVariantList vl;
-        for (auto* w : allWindows()) {
-            if (!w->isVisible()) continue;
-            auto t = w->title();
-            vl.append(t.isEmpty() ? QStringLiteral("<untitled>") : t);
-        }
-        return vl;
+        return RunQt([](UiSession&, TesterState&) {
+            QVariantList vl;
+            for (auto* w : guiWindows()) {
+                if (!w->isVisible()) continue;
+                auto t = w->title();
+                vl.append(t.isEmpty() ? QStringLiteral("<untitled>") : t);
+            }
+            return vl;
+        });
     }
 
     bool find(QString name) {
-        return findItem(name) != nullptr;
+        return RunQt([name](UiSession& ui, TesterState& ts) {
+            return findItem(ui, ts, name) != nullptr;
+        });
     }
 
     QVariantList find_all(QString name) {
-        auto items = findItems(name);
-        QVariantList vl; vl.reserve(static_cast<int>(items.size()));
-        for (auto* it : items)
-            vl.append(it->objectName());
-        return vl;
+        return RunQt([name](UiSession& ui, TesterState&) {
+            auto items = findItems(ui, name);
+            QVariantList vl;
+            vl.reserve(static_cast<int>(items.size()));
+            for (auto* it : items)
+                vl.append(it->objectName());
+            return vl;
+        });
     }
 
     QVariant prop(QString name, std::optional<QString> sub) {
-        QVariant res;
-        RunOnLoop(_Inst, [&] {
-            res = sub ? itemProperty(name, *sub) : itemProperty(name);
+        return RunQt([name, sub](UiSession& ui, TesterState& ts) {
+            QVariant res = sub ? itemProperty(ui, ts, name, *sub) : itemProperty(ts, name);
+            return PlainVariant(res);
         });
-        return res;
     }
 
     void set_prop(QString name, QVariant a, std::optional<QVariant> b) {
-        RunOnLoop(_Inst, [&] {
-            if (b) setItemProperty(name, a.toString(), *b);
-            else setItemProperty(name, a);
+        RunQt([name, a, b](UiSession& ui, TesterState& ts) {
+            if (b) setItemProperty(ui, ts, name, a.toString(), *b);
+            else setItemProperty(ts, name, a);
         });
     }
 
     QVariantList center(std::optional<QString> name) {
-        QPointF c = name ? itemCenter(*name) : itemCenter();
-        return { c.x(), c.y() };
+        return RunQt([name](UiSession& ui, TesterState& ts) {
+            QPointF c = name ? itemCenter(ui, ts, *name) : itemCenter(ts);
+            return QVariantList{ c.x(), c.y() };
+        });
     }
 
     void click(qreal x, qreal y, std::optional<QString> btn)    { mouseClick(x, y, btn.value_or(QStringLiteral("left"))); }
@@ -746,8 +647,15 @@ public:
     void replay_data(QString json, std::optional<double> speed) { replayJson(json, speed.value_or(1.0)); }
 
     void click_item(std::optional<QString> name) {
-        RunOnLoop(_Inst, [&] {
-            if (name) clickItem(*name); else clickItem();
+        RunQt([name](UiSession& ui, TesterState& ts) {
+            if (name) {
+                if (!findItem(ui, ts, *name))
+                    Raise("QML_Tester.click_item: item '{}' not found", *name);
+            } else if (!ts.curItem) {
+                Raise("QML_Tester: no current item — call :find() first");
+            }
+            auto c = itemCenter(ts);
+            qml_test::mouseClick(ui, ts, c.x(), c.y(), QStringLiteral("left"));
         });
     }
 
@@ -763,32 +671,8 @@ public:
 
 
 // ---------------------------------------------------------------------------
-// CLI entry points for --gui-record / --gui-replay (called directly from
-// app/main.cpp; no Lua round-trip). The recorder is parented to the Instance so
-// its lifetime tracks the instance (e.g. it is recreated fresh across hot-reload)
-// rather than living for the whole process; it is installed on qApp so windows
-// created later during eval are captured.
+// CLI entry point for --gui-replay (posted to the Qt thread by the driver)
 // ---------------------------------------------------------------------------
-
-void gui::StartRecording(Instance* inst) {
-    auto* rec = static_cast<qml_test::RecordFilter*>(gui::GuiState(inst).recordFilter.data());
-    if (!rec) rec = new qml_test::RecordFilter(inst);
-    rec->start();
-}
-
-// radapter.note(data) from QML: append a marker to the active --gui-record stream;
-// noop when no recording is running.
-void gui::RecordNote(Instance* inst, QVariant const& data) {
-    auto* rec = static_cast<qml_test::RecordFilter*>(gui::GuiState(inst).recordFilter.data());
-    if (rec && rec->active)
-        rec->addNote(data);
-}
-
-QVariantList gui::StopRecording(Instance* inst) {
-    auto* rec = static_cast<qml_test::RecordFilter*>(gui::GuiState(inst).recordFilter.data());
-    if (!rec || !rec->active) return {};
-    return rec->stop();
-}
 
 void gui::ReplayFile(QString const& path, double speed) {
     QFile f(path);
@@ -825,6 +709,7 @@ void gui::RegisterQmlTester(Instance* inst) {
         {"key_release",    AsExtraMethod<&QML_Tester::key_release>},
         {"type",           AsExtraMethod<&QML_Tester::typeText>},
         {"screenshot",     AsExtraMethod<&QML_Tester::doScreenshot>},
+        {"gc",             AsExtraMethod<&QML_Tester::collectGarbage>},
         {"record_start",   AsExtraMethod<&QML_Tester::startRecording>},
         {"record_stop",    AsExtraMethod<&QML_Tester::record_stop>},
         {"replay",         AsExtraMethod<&QML_Tester::replay>},
@@ -833,5 +718,3 @@ void gui::RegisterQmlTester(Instance* inst) {
 }
 
 } // namespace radapter
-
-#include "gui_tester.moc"

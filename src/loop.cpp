@@ -16,8 +16,31 @@ namespace {
 thread_local int loopThreadDepth = 0;
 }
 
+// Outlives the loop: a future resolved after the loop is gone cancels its
+// continuation instead of posting into a destroyed Loop.
+struct LoopAlive {
+    std::mutex mx;
+    Loop* loop = nullptr;
+};
+
+struct LoopExecutor final : fut::Executor {
+    explicit LoopExecutor(std::shared_ptr<LoopAlive> a) : alive(std::move(a)) {}
+    std::shared_ptr<LoopAlive> alive;
+
+    Status Execute(Job job) noexcept override {
+        std::lock_guard lk(alive->mx);
+        if (!alive->loop) {
+            return Cancel;
+        }
+        alive->loop->Post(std::move(job));
+        return Defer;
+    }
+};
+
 struct Loop::Impl {
     uv_loop_t loop{};
+    std::shared_ptr<LoopAlive> alive;
+    rc::Strong<fut::Executor> executor;
     std::thread::id thread;
     Id nextId = 1;
     std::unordered_map<Id, uv_timer_t*> timers;
@@ -167,10 +190,17 @@ Loop::Loop()
         Raise("uv_async_init failed: {}", uv_strerror(rc));
     }
     d->async = async;
+    d->alive = std::make_shared<LoopAlive>();
+    d->alive->loop = this;
+    d->executor = new LoopExecutor{d->alive};
 }
 
 Loop::~Loop()
 {
+    {
+        std::lock_guard lk(d->alive->mx);
+        d->alive->loop = nullptr;
+    }
     ClearPosted();
     for (auto& [id, t]: d->timers) {
         if (!uv_is_closing(reinterpret_cast<uv_handle_t*>(t))) {
@@ -318,6 +348,11 @@ void Loop::ClearPosted()
         std::lock_guard lk(d->postMutex);
         dropped.swap(d->posted);
     }
+}
+
+rc::Strong<fut::Executor> Loop::Executor() const
+{
+    return d->executor;
 }
 
 Loop::Id Loop::StartPoll(int fd, int events, PollFn cb)

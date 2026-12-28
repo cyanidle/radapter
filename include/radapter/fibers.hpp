@@ -71,16 +71,18 @@ private:
     std::unique_ptr<Impl> d;
 };
 
-void Await(fut::Future<void> signal);
+void RADAPTER_API Await(fut::Future<void> signal);
 
 template<typename T>
 T Await(fut::Future<T> fut) {
-    std::optional<T> value;
-    auto sig = fut.ThenSync([&](T res) {
-        value.emplace(std::move(res));
+    // shared: the promise may be resolved on another thread after the waiting
+    // fiber has been unwound
+    auto value = std::make_shared<std::optional<T>>();
+    auto sig = fut.ThenSync([value](T res) {
+        value->emplace(std::move(res));
     });
     Await(std::move(sig));
-    return std::move(*value);
+    return std::move(**value);
 }
 
 } //radapter

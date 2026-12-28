@@ -1,4 +1,5 @@
 #include "radapter/radapter.hpp"
+#include "bridge.hpp"
 #include "qt_bridge.hpp"
 #include <QStringDecoder>
 
@@ -48,7 +49,9 @@ static QVariant toQVar(Value const& v) {
         }
         return v.get<double>();
     case Value::Type::Function:
-        return QVariant::fromValue(LuaFunction(v));
+        // the callable stays on the instance thread: QML gets a token it turns into
+        // a JS function returning a promise (see gui::MaterializeForQml)
+        return QVariant::fromValue(radapter::gui::RegisterLuaCall(v));
     case Value::Type::Bytes: {
         auto b = v.get<Bytes>();
         return QByteArray(reinterpret_cast<char const*>(b.data()), qsizetype(b.size()));
@@ -57,7 +60,7 @@ static QVariant toQVar(Value const& v) {
         if (auto* w = WorkerFromLua(v)) {
             return QVariant::fromValue(w);
         }
-        return QVariant::fromValue(LuaUserData(v));
+        Raise("Cannot pass Lua userdata to QML: values crossing to the Qt thread must be plain data");
     default:
         return {};
     }

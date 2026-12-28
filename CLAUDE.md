@@ -311,6 +311,7 @@ qt:click(200, 150)                     -- click at window coordinates
 qt:key_click("Return")                 -- press a key
 qt:type("hello")                       -- type text into focused control
 qt:screenshot("/tmp/out.png")          -- capture window to PNG
+qt:gc()                                 -- run the QML JS collector (drops unused JS objects)
 
 -- Record a sequence of interactions, then replay it at 2x speed
 qt:record_start()
@@ -434,10 +435,16 @@ QML { url = "...", properties = { persistUi = false, ... } }
   `--watch-dir` hot-reload loop (which destroys the `Instance` and builds a fresh one on
   file change). The headless build links no Qt: it drives the instance's own libuv loop
   (`Loop::Run()`), SIGINT/SIGTERM go through `Loop::StartSignal`, and efsw posts file
-  events into that loop. The GUI build (`RADAPTER_GUI`) creates a `QCoreApplication` /
-  `QApplication` (`QApplication` under `--gui` — a widget-capable app is required because
-  QtCharts' QML module renders through QtWidgets' `QGraphicsScene`) and pumps the uv loop
-  from the Qt event loop (`UvPump`).
+  events into that loop. The executable links no Qt in either build — `--gui` loads the
+  `radapter_gui` plugin and uses its `GuiDriver` (`include/radapter/gui_driver.hpp`):
+  `initApplication` starts a process-wide Qt thread (the plugin constructs `QApplication`
+  there — widget-capable, QtCharts renders through QtWidgets' `QGraphicsScene` — and runs
+  `exec()`), `initInstance` binds a fresh instance to it, and the executable
+  runs the *same* reload loop on the main thread — the uv loop is never pumped from the
+  Qt event loop. The driver also carries `onLastWindowClosed`/`onAboutToQuit`,
+  `startRecording` and `replayFile`; the Qt application is torn down by `destroyApplication`
+  (also registered with `atexit`, so an `exit()` from anywhere still stops the Qt thread
+  before static destruction).
   `--pre-reload "<cmd>"` runs a shell command (e.g. `cmake --build build`) before each
   reload and skips the reload — keeping the current instance live — if the command fails.
   `--reload-exec` makes reload `execv` the (rebuilt) binary instead of rebuilding the
@@ -506,6 +513,13 @@ in the tree** (the root node's path is empty → flat messages):
   a nested component is addressed correctly without a manual prefix. `radapter.model.send` /
   `radapter.model.received` (root node) are the flat/global form. (It's `send`, not `emit` —
   `emit` is a reserved Qt macro and can't be a method name.)
+- **Functions** — a Lua function in a message value or in a `QML{}` global property arrives
+  in QML as a plain JS function returning a `Promise`: it posts the call to the instance
+  loop, runs the Lua closure on a fiber (`LuaFunction::Call`) and resolves with the JSON
+  round-trip of the result, or rejects with the Lua error. The closure stays on the
+  instance side (`RegisterLuaCall`/`InvokeLuaCall` in `plugins/gui/bridge.cpp`); the token
+  is released when the JS function is collected (`LuaCallGuard`, a JavaScript-owned
+  QObject) or when the instance dies.
 
 A two-way control (CheckBox/TextField/Slider) bound to external state must use a `Binding`
 element (or imperative set on change) for its display, because a user interaction
@@ -733,15 +747,23 @@ nested described structs all compose recursively.
   transient fibers whose stacks are freed when their entry completes, so concurrent
   awaits are unbounded. At teardown `FiberPool::stop(timeout)` pumps the event loop until
   every entry parked and unwinds the ones that outlast the budget. `radapter::RunOnLoop`
-  (`include/radapter/async_helpers.hpp`) runs `op` on
-  the instance's loop thread through the event loop; from a fiber the caller parks until the op
-  completes. **All QML access from Lua must go through it** (QML worker ctor body, `OnMsg`,
-  QML_Tester action methods): Qt's V4 engine checks each JS frame against the native
-  stack window below `__libc_stack_end` and throws `Maximum call stack size exceeded`
-  from fiber stacks — delegating to the event loop keeps every QML/JS evaluation on the
-  main stack. When adding a Lua-facing method that touches QML, wrap it in
-  `RunOnLoop`; internal call chains run inline inside a queued op (not on a
-  fiber), so nesting is harmless.
+  (`include/radapter/async_helpers.hpp`) runs `op` on the instance's loop thread through the
+  event loop; from a fiber the caller parks until the op completes. Nothing in the tree uses
+  it any more: QML lives on the GUI plugin's own Qt thread, so a Lua-facing method that
+  touches Qt goes through `CallQtSync`, which runs the op on that thread (V4's stack check is
+  satisfied there) and parks the fiber until the answer is posted back.
+- **The GUI plugin does not live in the engine's process thread**: `QApplication` and every
+  QQuickWindow run on a process-wide Qt thread, the `Instance`'s uv loop stays on the main
+  thread, and the two talk only through messages (`plugins/gui/bridge.{hpp,cpp}`). From Lua
+  a Qt call looks synchronous: `CallQtSync` posts the task to the Qt thread with
+  `QMetaObject::invokeMethod` and parks the fiber on a `fut::Promise`; the Qt thread
+  fulfils it and the continuation comes back through `Loop::Executor()` (a `fut::Executor`
+  backed by `Loop::Post`), so the fiber always resumes on the loop thread. Nothing
+  Lua-backed may cross the boundary: values are converted to plain `QVariant` data on the
+  instance thread (`ToQVariant`) and back (`FromQVariant`), and a Lua *function* crosses as
+  a `LuaFnToken` that the Qt side materializes into a JS function returning a promise
+  (the callable itself stays in a session registry and is released when the JS function is
+  garbage-collected or the instance dies).
 - **Loop** (`include/radapter/loop.hpp`, `src/loop.cpp`): the instance's libuv loop.
   Timers, polls, signal handlers and posted callbacks are addressed by id; libuv stays
   behind the pimpl (`LoopAccess`/`UvLoop` in `src/uv.hpp` for engine code, and

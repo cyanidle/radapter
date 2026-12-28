@@ -1,28 +1,109 @@
 #pragma once
-#include "radapter/radapter.hpp"
+#include "bridge.hpp"
+#include <QJSValue>
+#include <QMetaObject>
 #include <QPointer>
 #include <QString>
 #include <QVariant>
 #include <QVariantList>
+#include <QVariantMap>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 class QObject;
+class QQmlEngine;
 class QQuickItem;
+class QQuickWindow;
+class QQmlComponent;
+class QQmlContext;
+class QQmlPropertyMap;
 
 namespace radapter::gui {
 
-struct InstanceGuiState {
-    QPointer<QObject> recordFilter;
+class GuiModel;
+class GuiInstanceProxy;
+class TagsProxy;
+class RecordFilter;
+class LuaCallProxy;
+
+// One QML{} worker's Qt-side objects; created and destroyed on the Qt thread.
+struct QmlView {
+    uint64_t id = 0;
+    QQmlComponent* creator = nullptr;
+    QObject* root = nullptr;
+    GuiModel* model = nullptr;
+    GuiInstanceProxy* proxy = nullptr;
+    QQmlContext* ctx = nullptr;
+    TagsProxy* tags = nullptr;
+    QQmlPropertyMap* quality = nullptr;
+
+    QmlView() = default;
+    QmlView(QmlView const&) = delete;
+    ~QmlView();
+};
+
+// QML_Tester worker state; lives on the Qt thread.
+struct TesterState {
+    QPointer<QQuickWindow> curWindow;
+    QPointer<QQuickItem> curItem;
+};
+
+struct TagSnapshot {
+    QVariantMap values;
+    QVariantMap quality;
+};
+
+// The Qt-side state of one Instance (created lazily on the Qt thread, keyed by
+// the instance session's id). Everything in here is touched only on the Qt thread.
+struct UiSession {
+    uint64_t id = 0;
+    SessionPtr session;
+    std::shared_ptr<QQmlEngine> engine;
+    LuaCallProxy* luaCalls = nullptr;
+    std::unordered_map<uint64_t, std::unique_ptr<QmlView>> views;
+    std::unordered_map<uint64_t, std::unique_ptr<TesterState>> testers;
     // non-window QQuickItem roots from QML{} workers with an Item-rooted QML
     // file; QML_Tester searches these when there is no QQuickWindow
     std::vector<QPointer<QQuickItem>> items;
+    RecordFilter* recordFilter = nullptr;
+    QString recordingPath;
+    bool recordingSaved = false;
+    QJSValue _fnFactory;
+    std::vector<QMetaObject::Connection> connections;
+
+    explicit UiSession(SessionPtr s);
+    ~UiSession();
+
+    QQmlEngine* Engine();
+    QmlView* View(uint64_t id);
+    TesterState& Tester(uint64_t id);
+    // Qt thread: the JS function that calls the Lua callable behind `token`
+    QJSValue MakeFunction(uint64_t token);
+
+    void StartRecording(QString const& path);
+    void StartRecordFilter();
+    QVariantList StopRecordFilter();
+    void SaveRecording();
+    void RecordNote(QVariant const& data);
 };
 
-InstanceGuiState& GuiState(Instance* inst);
+QVariant PlainVariant(QVariant const& v);
 
-void StartRecording(Instance* inst);
-QVariantList StopRecording(Instance* inst);
-void RecordNote(Instance* inst, QVariant const& data);
+// Qt thread: replace Lua callable tokens with JS functions of this session's engine
+QVariant MaterializeForQml(QVariant const& v, UiSession& ui);
+
+// Qt thread only:
+UiSession* FindUi(uint64_t id);
+// nullptr when the session was already killed and has no state yet
+UiSession* FindOrCreateUi(SessionPtr const& session);
+UiSession& UiFor(SessionPtr const& session);
+void DestroyUi(uint64_t id);
+void SaveRecordingFor(SessionPtr const& session);
+void DestroyView(SessionPtr const& session, uint64_t viewId);
+void ApplyViewTag(SessionPtr const& session, uint64_t viewId, QString const& name,
+                  QVariant const& value, QString const& quality);
+
 void ReplayFile(QString const& path, double speed);
 
 void RegisterQmlWorker(Instance* inst);

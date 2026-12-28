@@ -166,6 +166,14 @@ fut::Future<void> Worker::shutdown() {
     return future;
 }
 
+void Worker::_FinishConstruction()
+{
+    _constructing = false;
+    if (std::exchange(_deleteDeferred, false)) {
+        _Inst->_scheduleWorkerDelete(this);
+    }
+}
+
 Worker::~Worker()
 {
     if (_Inst) {
@@ -423,6 +431,9 @@ static int workerFactory(lua_State* L) {
         d->currentCaller = was;
     });
     auto* w = ctx->factory(ctorArgs, inst);
+    // a constructor may await: a shutdown that arrives during that park must not
+    // delete the worker before push_worker has wrapped it
+    defer finish([w]{ w->_FinishConstruction(); });
     push_worker(L, inst, ctx->name.c_str(), w, ctx->methods);
     return 1;
 }

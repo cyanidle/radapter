@@ -233,17 +233,14 @@ void Fiber::Impl::await(fut::Future<void>& sig)
         throw ForcedShutdown{};
     }
     Instance* inst = pool->d->inst;
-    sig.AtLastSync([f = rc::Strong<Fiber>(self), inst](fut::Result<void> res) mutable {
+    // the promise may be resolved on another thread, so resume through the loop's
+    // executor: the continuation (and the fiber) always runs on the loop thread
+    sig.AtLast(inst->GetLoop()->Executor(), [f = rc::Strong<Fiber>(self), inst](fut::Result<void> res) mutable {
         // Instance teardown destroys the loop before lua_close; a promise rejected
-        // by Lua GC at that point must not post, and the fiber goes with it
-        auto* loop = inst->GetLoop();
-        if (!loop)
+        // by Lua GC at that point must not touch the fiber, and the fiber goes with it
+        if (!inst->GetLoop() || !f->d->pool)
             return;
-        loop->Post([MV(f), exc = res.get_exception()]() mutable {
-            if (!f->d->pool)
-                return;
-            f->d->resume(std::move(exc));
-        });
+        f->d->resume(res.get_exception());
     });
     try {
         (*yield)();

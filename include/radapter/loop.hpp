@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include "future/executor.hpp"
 #include "future/move_func.hpp"
 
 namespace radapter {
@@ -58,6 +59,10 @@ public:
     void Post(Fn cb);
     /// drop every queued callback without running it
     void ClearPosted();
+
+    /// future executor running continuations on the loop thread (via Post); jobs
+    /// submitted after the loop is destroyed are cancelled
+    rc::Strong<fut::Executor> Executor() const;
 
     /// watch fd for readable/writable; cb receives fd, status and PollEvents bits
     Id StartPoll(int fd, int events, PollFn cb);

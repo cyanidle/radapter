@@ -55,7 +55,6 @@ static std::vector<std::string> g_argv;
 // a reload that is already in flight.
 static bool g_reloading = false;
 
-static bool g_exited = false;
 static int g_exit_code = 0;
 
 static std::string executablePath() {
@@ -176,14 +175,19 @@ struct AppConfig {
     radapter::GuiDriver const* gui = nullptr;
 };
 
-static std::function<void()> g_deferred;
-
-static void runDeferred(void*)
+static void printAboutToQuit(void*)
 {
-    if (auto fn = std::move(g_deferred)) {
-        fn();
-    }
+    fmt::print(stderr, "# About to quit\n");
 }
+
+struct QtGuard {
+    radapter::GuiDriver const* gui = nullptr;
+    ~QtGuard() {
+        if (gui) {
+            gui->destroyApplication();
+        }
+    }
+};
 
 class AppState {
 public:
@@ -194,11 +198,20 @@ public:
     bool sigterm = false;
     bool wantReload = false;
     bool execOnReload = false;
-    fut::MoveFunc<void()> onStopped;
+    bool immediateExit = false;
+    int immediateCode = 0;
     unsigned lastWindowClosedId = 0;
 
     static void onLastWindowClosed(void* ctx) {
         auto* self = static_cast<AppState*>(ctx);
+        self->inst->Shutdown();
+    }
+
+    static void onReplayDone(void* ctx, string const& err) {
+        auto* self = static_cast<AppState*>(ctx);
+        if (!err.empty()) {
+            fmt::print(stderr, "# --gui-replay error: {}\n", err);
+        }
         self->inst->Shutdown();
     }
 
@@ -207,9 +220,6 @@ public:
         auto* loop = inst->GetLoop();
         inst->sigShutdownDone.connect([this]{
             inst->GetLoop()->Stop();
-            if (auto fn = std::move(onStopped)) {
-                fn();
-            }
         });
         loop->StartSignal(SIGINT, [this, loop]{
             sigint = true;
@@ -224,7 +234,8 @@ public:
         if (gui && gui->hasApplication()) {
             gui->initInstance(inst.get());
             if (config->shutdownOnLastClosed) {
-                lastWindowClosedId = gui->onLastWindowClosed(&AppState::onLastWindowClosed, this);
+                lastWindowClosedId = gui->onLastWindowClosed(
+                    inst.get(), &AppState::onLastWindowClosed, this);
             }
         }
 
@@ -243,7 +254,8 @@ public:
 
         if (config->cli.schema) {
             fmt::print(stderr, "{}\n", JsonOf(inst->GetSchemas(config->cli.schemaNames), true));
-            std::exit(0);
+            immediateExit = true;
+            return;
         }
 
         if (config->cli.debug || config->cli.debugVscode) {
@@ -282,11 +294,7 @@ public:
             if (config->cli.guiReplay) {
                 auto path = std::string(config->cli.guiReplay);
                 loop->StartTimer(1000, [this, gui, path]{
-                    auto err = gui->replayFile(inst.get(), path, 1.0);
-                    if (!err.empty()) {
-                        fmt::print(stderr, "# --gui-replay error: {}\n", err);
-                    }
-                    inst->Shutdown();
+                    gui->replayFile(inst.get(), path, 1.0, &AppState::onReplayDone, this);
                 });
             }
         }
@@ -342,6 +350,7 @@ public:
 
 int main (int argc, char **argv) try {
     g_argv.assign(argv, argv + argc);
+    QtGuard qtGuard;
     bool shutdownOnLastClosed = false;
     bool guiRequested = false;
     bool helpRequested = false;
@@ -386,6 +395,7 @@ int main (int argc, char **argv) try {
             return 1;
         }
         gui->initApplication(argc, argv);
+        qtGuard.gui = gui;
     }
     std::vector<std::string> args;
     if (gui) {
@@ -547,71 +557,10 @@ int main (int argc, char **argv) try {
     }
 
     AppConfig cfg{cli, listener ? &*listener : nullptr, shutdownOnLastClosed, gui};
-
-    if (gui && gui->hasApplication()) {
-        std::unique_ptr<AppState> state;
-        fut::MoveFunc<bool()> startState;
-        startState = [&]() -> bool {
-            try {
-                state = std::make_unique<AppState>(&cfg);
-            } catch (std::exception& e) {
-                fmt::print(stderr, "{}{}\n", g_reloading ? "# Hot reload error: " : "Critical: ", e.what());
-                g_reloading = false;
-                state.reset();
-                return false;
-            }
-            gui->attach(state->inst->GetLoop());
-            // teardown must not run inside the uv callback that emitted ShutdownDone:
-            // defer it to the Qt event loop
-            state->onStopped = [&]{
-                g_deferred = [&]{
-                    bool exec = state->execOnReload;
-                    bool reload = state->wantReload;
-                    int code = state->inst->ExitCode();
-                    gui->detach();
-                    state.reset();
-                    g_reloading = false;
-                    if (exec) {
-                        reexec();
-                    }
-                    if (!reload) {
-                        g_exited = true;
-                        g_exit_code = code;
-                        gui->exit(code);
-                        return;
-                    }
-                    if (!startState()) {
-                        g_exited = true;
-                        g_exit_code = 1;
-                        gui->exit(1);
-                        return;
-                    }
-                    fmt::print(stderr, "# Hot reload done.\n");
-                };
-                gui->schedule(&runDeferred, nullptr);
-            };
-            return true;
-        };
-        if (!startState()) {
-            return 1;
-        }
-        if (watcher) {
-            watcher->watch();
-        }
-        auto aboutId = gui->onAboutToQuit([](void*){
-            fmt::print(stderr, "# About to quit\n");
-        }, nullptr);
-        int rc = g_exited ? g_exit_code : gui->exec();
-        // exit() returns from exec() before the final deferred deletes are
-        // dispatched; flush them while the QCoreApplication is still alive
-        gui->flushDeferred();
-        gui->disconnect(aboutId);
-        if (state) {
-            gui->detach();
-            state.reset();
-        }
-        gui->destroyApplication();
-        return rc;
+    bool guiMode = gui && gui->hasApplication();
+    bool aboutToQuitHooked = false;
+    if (guiMode) {
+        gui->startLoop();
     }
 
     if (watcher) {
@@ -623,7 +572,17 @@ int main (int argc, char **argv) try {
             state = std::make_unique<AppState>(&cfg);
         } catch (std::exception& e) {
             fmt::print(stderr, "{}{}\n", g_reloading ? "# Hot reload error: " : "Critical: ", e.what());
-            return 1;
+            g_reloading = false;
+            g_exit_code = 1;
+            break;
+        }
+        if (state->immediateExit) {
+            state.reset();
+            break;
+        }
+        if (guiMode && !aboutToQuitHooked) {
+            gui->onAboutToQuit(&printAboutToQuit, nullptr);
+            aboutToQuitHooked = true;
         }
         state->inst->GetLoop()->Run();
         bool exec = state->execOnReload;
@@ -632,14 +591,23 @@ int main (int argc, char **argv) try {
         state.reset();
         g_reloading = false;
         if (exec) {
+            if (guiMode) {
+                gui->exit(0);
+                gui->waitLoop();
+            }
             reexec();
+            g_exit_code = 1;
+            break;
         }
         if (!reload) {
-            g_exited = true;
             g_exit_code = code;
             break;
         }
         fmt::print(stderr, "# Hot reload done.\n");
+    }
+    if (guiMode) {
+        gui->exit(g_exit_code);
+        gui->waitLoop();
     }
     return g_exit_code;
 } catch (std::exception& exc) {

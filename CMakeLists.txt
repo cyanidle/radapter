@@ -549,6 +549,10 @@ if (UNIX AND RADAPTER_GUI_BOOL
         COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_relative/worker.lua)
     set_tests_properties(qml_relative_gui PROPERTIES TIMEOUT 30
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME qml_functions_gui
+        COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_functions/worker.lua)
+    set_tests_properties(qml_functions_gui PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 add_executable(qmlcore_test tests/qmlcore.cpp)

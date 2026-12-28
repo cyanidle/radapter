@@ -4,6 +4,7 @@
 #include <radapter/tags.hpp>
 #include <radapter/utils.hpp>
 #include "radapter/async_helpers.hpp"
+#include "bridge.hpp"
 #include "qt_bridge.hpp"
 #include "gui_state.hpp"
 #include <QQmlEngine>
@@ -13,12 +14,10 @@
 #include <QQuickItem>
 #include <QDir>
 #include <QUrl>
-#include <filesystem>
 #include <QEventLoop>
-#include <QMetaObject>
 #include <QTimer>
+#include <QJSValue>
 #include <memory>
-#include <unordered_map>
 
 namespace radapter::gui
 {
@@ -45,37 +44,10 @@ static QMLConfig baseConfig(vector<Value> const& args) {
 }
 
 static QVariant unwrapQmlVar(QVariant const& var) {
-    if (var.metaType().id() >= QMetaType::User) {
+    if (var.metaType() == QMetaType::fromType<QJSValue>()) {
         return var.value<QJSValue>().toVariant();
-    } else {
-        return var;
     }
-}
-
-class QMLWorker;
-
-// One QQmlEngine per Instance, shared by all that Instance's QML workers. Each
-// worker holds a shared_ptr; the map keeps only a weak_ptr, so the engine is
-// destroyed once the last QML worker of the instance goes away.
-static std::shared_ptr<QQmlEngine> qmlEngineFor(Instance* inst) {
-    static std::unordered_map<Instance*, std::weak_ptr<QQmlEngine>> engines;
-    for (auto it = engines.begin(); it != engines.end();) {
-        if (it->second.expired()) it = engines.erase(it);
-        else ++it;
-    }
-    auto& slot = engines[inst];
-    if (auto engine = slot.lock()) {
-        return engine;
-    }
-    auto engine = std::make_shared<QQmlEngine>();
-    slot = engine;
-    // QML `Qt.quit()` (e.g. the File→Exit menu) emits these — route them to a
-    // cooperative radapter shutdown instead of killing the app out from under us
-    QObject::connect(engine.get(), &QQmlEngine::quit, engine.get(),
-                     [inst] { inst->Shutdown(); });
-    QObject::connect(engine.get(), &QQmlEngine::exit, engine.get(),
-                     [inst](int) { inst->Shutdown(); });
-    return engine;
+    return var;
 }
 
 // A reactive node in the GUI data model, mirroring the radapter message tree:
@@ -83,13 +55,14 @@ static std::shared_ptr<QQmlEngine> qmlEngineFor(Instance* inst) {
 // go through updateValue() and auto-emit the change; writes from C++ (insert via
 // applyIncoming) don't, so inbound data delivered by a pipe doesn't echo back.
 // The node also carries the event channel: send() emits a message and received()
-// fires on inbound — both scoped to the node's path in the tree.
+// fires on inbound — both scoped to the node's path in the tree. Runs on the Qt
+// thread; outgoing messages are posted to the worker on the instance loop.
 class GuiModel : public QQmlPropertyMap {
     Q_OBJECT
 public:
-    GuiModel(QMLWorker* worker, GuiModel* parentNode, QString key, QObject* parent) :
+    GuiModel(SessionPtr session, WorkerHandle worker, GuiModel* parentNode, QString key, QObject* parent) :
         QQmlPropertyMap(this, parent),
-        _worker(worker), _up(parentNode), _key(std::move(key))
+        _session(std::move(session)), _worker(std::move(worker)), _up(parentNode), _key(std::move(key))
     {}
 
     Q_INVOKABLE radapter::gui::GuiModel* branch(QString const& key) {
@@ -119,12 +92,14 @@ private:
         if (auto existing = qobject_cast<GuiModel*>(value(key).value<QObject*>())) {
             return existing;
         }
-        return new GuiModel(_worker, this, key, this);
+        return new GuiModel(_session, _worker, this, key, this);
     }
 
     QVariant wrapPath(QVariant payload) const;
+    void emitModelChange(QVariant payload);
 
-    QMLWorker* _worker;
+    SessionPtr _session;
+    WorkerHandle _worker;
     GuiModel* _up;
     QString _key;
 };
@@ -132,30 +107,16 @@ private:
 class TagsProxy : public QQmlPropertyMap {
     Q_OBJECT
 public:
-    TagsProxy(radapter::TagRegistry* reg, QQmlPropertyMap* quality, QObject* parent) :
-        QQmlPropertyMap(this, parent), _quality(quality), _reg(reg)
+    TagsProxy(QVariantMap const& values, QVariantMap const& qualityValues,
+              QQmlPropertyMap* quality, QObject* parent) :
+        QQmlPropertyMap(this, parent), _quality(quality)
     {
-        for (auto const& name : reg->TagNames()) {
-            if (auto const* tag = reg->GetTag(name)) {
-                auto qname = QStringFromUtf8(name);
-                QQmlPropertyMap::insert(qname, ToQVariant(tag->value));
-                _quality->insert(qname, QString(radapter::TagRegistry::qualityStr(tag->quality)));
-            }
+        for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+            QQmlPropertyMap::insert(it.key(), it.value());
         }
-        _conn = reg->tagChanged.connect([this](string const& name, Value const& value, string const& q) {
-            auto qname = QStringFromUtf8(name);
-            auto qvalue = ToQVariant(value);
-            auto qquality = QStringFromUtf8(q);
-            // queued: re-emit on the next event loop turn, like the old queued signal
-            QMetaObject::invokeMethod(this, [this, qname, qvalue, qquality]{
-                QQmlPropertyMap::insert(qname, qvalue);
-                _quality->insert(qname, qquality);
-            }, Qt::QueuedConnection);
-        });
-    }
-
-    ~TagsProxy() override {
-        _reg->tagChanged.disconnect(_conn);
+        for (auto it = qualityValues.constBegin(); it != qualityValues.constEnd(); ++it) {
+            _quality->insert(it.key(), it.value());
+        }
     }
 
     Q_INVOKABLE void ensure(QString const& name) {
@@ -165,10 +126,13 @@ public:
         }
     }
 
+    void Apply(QString const& name, QVariant const& value, QString const& quality) {
+        QQmlPropertyMap::insert(name, value);
+        _quality->insert(name, quality);
+    }
+
 private:
     QQmlPropertyMap* _quality;
-    radapter::TagRegistry* _reg;
-    Signal<void(string const&, Value const&, string const&)>::Connection _conn;
 };
 
 class GuiInstanceProxy : public QObject {
@@ -177,125 +141,130 @@ class GuiInstanceProxy : public QObject {
     Q_PROPERTY(QObject* tags READ tags CONSTANT)
     Q_PROPERTY(QObject* quality READ quality CONSTANT)
 
-    QMLWorker* w;
+    UiSession* _ui;
+    SessionPtr _session;
+    GuiModel* _model;
+    QObject* _tags;
+    QObject* _quality;
 public:
-    GuiInstanceProxy(QMLWorker* worker);
-    GuiModel* model() const;
-    QObject* tags() const;
-    QObject* quality() const;
+    GuiInstanceProxy(UiSession* ui, SessionPtr session, GuiModel* model, QObject* tags, QObject* quality) :
+        QObject(nullptr), _ui(ui), _session(std::move(session)), _model(model), _tags(tags), _quality(quality)
+    {}
+    GuiModel* model() const { return _model; }
+    QObject* tags() const { return _tags; }
+    QObject* quality() const { return _quality; }
 public slots:
-    void shutdown(unsigned timeout = 5000);
-    void note(QVariant const& data);
+    void shutdown(unsigned timeout = 5000) {
+        auto s = _session;
+        s->Post([s, timeout]{
+            if (auto* inst = s->Inst()) inst->Shutdown(timeout);
+        });
+    }
+    void note(QVariant const& data) {
+        if (_ui) _ui->RecordNote(data);
+    }
 };
 
-class QMLWorker final : public radapter::Worker
-{
-    QMLConfig config;
-    std::shared_ptr<QQmlEngine> _engine;
-    QQmlComponent* creator = nullptr;
-    QObject* root = nullptr;
-    GuiModel* model = nullptr;
-    GuiInstanceProxy* proxy = nullptr;
-    QQmlContext* ctx = nullptr;
-    TagsProxy* tags = nullptr;
-    QQmlPropertyMap* quality = nullptr;
-public:
-    QMLWorker(vector<Value> const& args, radapter::Instance* inst) :
-		Worker(inst, baseConfig(args), "qml")
-    {
-        // read on the calling fiber: RunOnLoop below runs on the loop's stack,
-        // where the Lua stack of the calling script is out of reach
-        auto scriptSource = inst->CurrentScriptSource();
-        RunOnLoop(inst, [&, scriptSource = std::move(scriptSource)]{
-            _engine = qmlEngineFor(inst);
-            auto* engine = _engine.get();
-            model = new GuiModel(this, nullptr, QString(), nullptr);
-            if (auto* reg = inst->Tags()) {
-                quality = new QQmlPropertyMap(nullptr);
-                tags = new TagsProxy(reg, quality, nullptr);
-            }
-            proxy = new GuiInstanceProxy{this};
-            ctx = new QQmlContext(engine);
-            ctx->setContextProperty("radapter", proxy);
-            auto first = args.empty() ? Value{} : args[0];
-            if (first.IsString()) {
-                creator = new QQmlComponent(engine);
-                QUrl base;
-                if (IsUrl(scriptSource)) {
-                    base = QUrl(QStringFromUtf8(scriptSource));
-                } else if (!scriptSource.empty()) {
-                    base = QUrl::fromLocalFile(QStringFromUtf8(scriptSource));
-                } else if (auto f = inst->CurrentFile()) {
-                    base = QUrl::fromLocalFile(QStringFromUtf8(f->u8string()));
-                } else {
-                    base = QUrl::fromLocalFile(QDir::currentPath() + "/");
-                }
-                auto code = first.get<string>();
-                creator->setData(QByteArray(code.data(), int(code.size())), base);
-            } else {
-                Parse(config, first);
-                // A relative url resolves against the Lua script that asked for it: the
-                // script's URL when it was loaded over HTTP, else its file's directory.
-                auto resolved = ResolveScriptPath(scriptSource, config.url);
-                if (IsUrl(resolved)) {
-                    creator = new QQmlComponent(engine, QUrl(QStringFromUtf8(resolved)));
-                } else {
-                    creator = new QQmlComponent(engine, QStringFromUtf8(resolved));
-                }
-            }
-            if (config.properties) {
-                for (auto const& [key, val] : config.properties->Fields()) {
-                    ctx->setContextProperty(QStringFromUtf8(key), ToQVariant(val));
-                }
-            }
-            // Remote QML (http/https) loads asynchronously; block until the component resolves
-            // before creating it. Local files and inline data are already synchronous.
-            if (creator->isLoading()) {
-                QEventLoop loop;
-                QObject::connect(creator, &QQmlComponent::statusChanged, &loop, &QEventLoop::quit);
-                QTimer timeout;
-                timeout.setSingleShot(true);
-                QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-                timeout.start(30000);
-                loop.exec();
-                if (creator->isLoading()) {
-                    Raise("Timed out loading remote QML: {}", config.url);
-                }
-            }
-            root = creator->create(ctx);
-            if (!root) {
-                Raise("Could not create qml view: {}", creator->errorString());
-            }
-            // Item-rooted QML (no QQuickWindow) — register for QML_Tester searches
-            if (auto* item = qobject_cast<QQuickItem*>(root))
-                GuiState(inst).items.push_back(item);
-        });
-    }
-    ~QMLWorker() override {
-        // tear the view (and its bindings) down first, so they don't re-evaluate
-        // against a half-destroyed `radapter`/model during teardown
-        if (auto* item = qobject_cast<QQuickItem*>(root)) {
-            auto& items = GuiState(_Inst).items;
-            items.erase(std::remove_if(items.begin(), items.end(),
-                [item](auto const& p) { return p.data() == item || !p; }), items.end());
-        }
-        delete root;
-        delete ctx;
-        delete tags;
-        delete quality;
-        delete proxy;
-        delete model;
-    }
-	void OnMsg(Value const& msg) override {
-        RunOnLoop(_Inst, [&]{
-            model->applyIncoming(ToQVariant(msg));
-        });
-    }
-    GuiModel* dataModel() const { return model; }
-    TagsProxy* tagsProxy() const { return tags; }
-    QQmlPropertyMap* qualityProxy() const { return quality; }
-    void emitModelChange(QVariant const& payload) { SendMsg(FromQVariant(_Inst->_L, payload)); }
+struct ViewInit {
+    SessionPtr session;
+    uint64_t viewId = 0;
+    WorkerHandle worker;
+    bool inlineSource = false;
+    QString code;
+    QUrl baseUrl;
+    QUrl url;
+    QString path;
+    bool hasTags = false;
+    QVariantMap properties;
+    TagSnapshot tags;
 };
+
+static void CreateQmlView(ViewInit init) {
+    auto& ui = UiFor(init.session);
+    auto* engine = ui.Engine();
+    auto view = std::make_unique<QmlView>();
+    view->id = init.viewId;
+    view->model = new GuiModel(init.session, init.worker, nullptr, QString(), nullptr);
+    if (init.hasTags) {
+        view->quality = new QQmlPropertyMap(nullptr);
+        view->tags = new TagsProxy(init.tags.values, init.tags.quality, view->quality, nullptr);
+    }
+    view->proxy = new GuiInstanceProxy(&ui, init.session, view->model, view->tags, view->quality);
+    view->ctx = new QQmlContext(engine);
+    view->ctx->setContextProperty("radapter", view->proxy);
+    if (init.inlineSource) {
+        view->creator = new QQmlComponent(engine, engine);
+        auto code = init.code.toUtf8();
+        view->creator->setData(code, init.baseUrl);
+    } else if (init.url.isValid()) {
+        view->creator = new QQmlComponent(engine, init.url, engine);
+    } else {
+        view->creator = new QQmlComponent(engine, init.path, engine);
+    }
+    for (auto it = init.properties.constBegin(); it != init.properties.constEnd(); ++it) {
+        view->ctx->setContextProperty(it.key(), MaterializeForQml(it.value(), ui));
+    }
+    // Remote QML (http/https) loads asynchronously; block the Qt thread until the
+    // component resolves before creating it. Local files and inline data are
+    // already synchronous.
+    if (view->creator->isLoading()) {
+        QEventLoop loop;
+        QObject::connect(view->creator, &QQmlComponent::statusChanged, &loop, &QEventLoop::quit);
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timeout.start(30000);
+        loop.exec();
+        if (view->creator->isLoading()) {
+            Raise("Timed out loading remote QML: {}",
+                  init.url.isValid() ? init.url.toString() : init.path);
+        }
+    }
+    auto* root = view->creator->create(view->ctx);
+    if (!root) {
+        Raise("Could not create qml view: {}", view->creator->errorString());
+    }
+    view->root = root;
+    if (auto* item = qobject_cast<QQuickItem*>(root)) {
+        ui.items.push_back(item);
+    }
+    ui.views.emplace(init.viewId, std::move(view));
+}
+
+QmlView::~QmlView() {
+    delete root;
+    delete ctx;
+    delete tags;
+    delete quality;
+    delete proxy;
+    delete model;
+}
+
+void ApplyViewTag(SessionPtr const& session, uint64_t viewId, QString const& name,
+                  QVariant const& value, QString const& quality) {
+    if (auto* ui = FindUi(session->Id())) {
+        if (auto* v = ui->View(viewId); v && v->tags) {
+            v->tags->Apply(name, MaterializeForQml(value, *ui), quality);
+        }
+    }
+}
+
+static TagSnapshot SnapshotTags(Instance* inst) {
+    TagSnapshot out;
+    auto* reg = inst->Tags();
+    if (!reg) {
+        return out;
+    }
+    for (auto const& name : reg->TagNames()) {
+        if (auto const* tag = reg->GetTag(name)) {
+            auto qname = QStringFromUtf8(name);
+            out.values.insert(qname, ToQVariant(tag->value));
+            out.quality.insert(qname,
+                QString::fromUtf8(radapter::TagRegistry::qualityStr(tag->quality)));
+        }
+    }
+    return out;
+}
 
 QVariant GuiModel::wrapPath(QVariant payload) const {
     for (GuiModel const* n = this; n->_up; n = n->_up) {
@@ -308,13 +277,22 @@ QVariant GuiModel::wrapPath(QVariant payload) const {
 
 QVariant GuiModel::updateValue(const QString& key, const QVariant& input) {
     QVariantMap leaf;
-    leaf.insert(key, input);
-    _worker->emitModelChange(wrapPath(leaf));
+    leaf.insert(key, PlainVariant(input));
+    emitModelChange(wrapPath(leaf));
     return input;
 }
 
 void GuiModel::send(QVariant const& msg) {
-    _worker->emitModelChange(wrapPath(unwrapQmlVar(msg)));
+    emitModelChange(wrapPath(PlainVariant(unwrapQmlVar(msg))));
+}
+
+void GuiModel::emitModelChange(QVariant payload) {
+    auto s = _session;
+    s->Post([s, w = _worker, payload = std::move(payload)]() mutable {
+        if (auto* worker = w.get()) {
+            worker->SendMsg(FromQVariant(worker->_Inst->LuaState(), payload));
+        }
+    });
 }
 
 void GuiModel::applyIncoming(QVariant const& msg) {
@@ -329,20 +307,104 @@ void GuiModel::applyIncoming(QVariant const& msg) {
                 QQmlPropertyMap::insert(it.key(), QVariant::fromValue<QObject*>(child));
             }
         } else {
-            QQmlPropertyMap::insert(it.key(), it.value());
+            auto* ui = FindUi(_session->Id());
+            QQmlPropertyMap::insert(it.key(), ui ? MaterializeForQml(it.value(), *ui) : it.value());
         }
     }
     emit received(msg);
 }
 
-GuiInstanceProxy::GuiInstanceProxy(QMLWorker *worker) : QObject(nullptr), w(worker) {}
-GuiModel* GuiInstanceProxy::model() const { return w->dataModel(); }
-QObject* GuiInstanceProxy::tags() const { return w->tagsProxy(); }
-QObject* GuiInstanceProxy::quality() const { return w->qualityProxy(); }
-void GuiInstanceProxy::shutdown(unsigned int timeout) { w->_Inst->Shutdown(timeout); }
-void GuiInstanceProxy::note(QVariant const& data) {
-    gui::RecordNote(w->_Inst, data);
-}
+class QMLWorker final : public radapter::Worker
+{
+    QMLConfig config;
+    SessionPtr _session;
+    uint64_t _viewId = 0;
+    Signal<void(string const&, Value const&, string const&)>::Connection _tagConn;
+public:
+    QMLWorker(vector<Value> const& args, radapter::Instance* inst) :
+        Worker(inst, baseConfig(args), "qml")
+    {
+        _session = GetSession(inst);
+        _viewId = _session->NextId();
+        auto scriptSource = inst->CurrentScriptSource();
+
+        ViewInit init;
+        init.session = _session;
+        init.viewId = _viewId;
+        init.worker = Handle();
+        auto first = args.empty() ? Value{} : args[0];
+        if (first.IsString()) {
+            init.inlineSource = true;
+            auto code = first.get<string>();
+            init.code = QStringFromUtf8(code);
+            if (IsUrl(scriptSource)) {
+                init.baseUrl = QUrl(QStringFromUtf8(scriptSource));
+            } else if (!scriptSource.empty()) {
+                init.baseUrl = QUrl::fromLocalFile(QStringFromUtf8(scriptSource));
+            } else if (auto f = inst->CurrentFile()) {
+                init.baseUrl = QUrl::fromLocalFile(QStringFromUtf8(f->u8string()));
+            } else {
+                init.baseUrl = QUrl::fromLocalFile(QDir::currentPath() + "/");
+            }
+        } else {
+            Parse(config, first);
+            // A relative url resolves against the Lua script that asked for it: the
+            // script's URL when it was loaded over HTTP, else its file's directory.
+            auto resolved = ResolveScriptPath(scriptSource, config.url);
+            if (IsUrl(resolved)) {
+                init.url = QUrl(QStringFromUtf8(resolved));
+            } else {
+                init.path = QStringFromUtf8(resolved);
+            }
+        }
+        if (config.properties) {
+            init.properties = ToQVariant(*config.properties).toMap();
+        }
+        if (auto* reg = inst->Tags()) {
+            init.hasTags = true;
+            init.tags = SnapshotTags(inst);
+            _tagConn = reg->tagChanged.connect(
+                [session = _session, viewId = _viewId](string const& name, Value const& value, string const& q) {
+                    auto qname = QStringFromUtf8(name);
+                    auto qvalue = ToQVariant(value);
+                    auto qquality = QStringFromUtf8(q);
+                    PostQt([session, viewId, qname, qvalue, qquality]{
+                        ApplyViewTag(session, viewId, qname, qvalue, qquality);
+                    });
+                });
+        }
+        CallQtSync(_session, [init = std::move(init)]() mutable {
+            CreateQmlView(std::move(init));
+        });
+    }
+
+    ~QMLWorker() override {
+        if (_tagConn) {
+            if (auto* reg = _Inst->Tags()) {
+                reg->tagChanged.disconnect(_tagConn);
+            }
+            _tagConn = {};
+        }
+        auto session = _session;
+        auto viewId = _viewId;
+        PostQt([session, viewId]{
+            DestroyView(session, viewId);
+        });
+    }
+
+    void OnMsg(Value const& msg) override {
+        auto q = ToQVariant(msg);
+        auto session = _session;
+        auto viewId = _viewId;
+        PostQt([session, viewId, q = std::move(q)]() mutable {
+            if (auto* ui = FindUi(session->Id())) {
+                if (auto* v = ui->View(viewId)) {
+                    v->model->applyIncoming(q);
+                }
+            }
+        });
+    }
+};
 
 void RegisterQmlWorker(Instance* inst)
 {
