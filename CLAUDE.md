@@ -185,7 +185,7 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   when set, the musl build's `plugin_solo` ctest loads it through solo.
 - `RADAPTER_MIMALLOC` — use mimalloc as the allocator. Its object (`mimalloc-obj`) is
   linked into the executable (wrapped in an INTERFACE library it would silently not be);
-  a static SDK never carries it.
+  a static SDK never carries it, a shared SDK links it so embeddings get the allocator.
 - `RADAPTER_SQL_PLUGINS` (default `sqlite`) / `RADAPTER_CAN_PLUGINS` (default
   `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
   `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3)
@@ -194,8 +194,9 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
 
 ### Adding CLI flags
 
-`app/main.cpp` parses the CLI with the C `cofyc/argparse` library (single header
-`argparse.h`, the `options[]` table in `main()`): repeatable string options use a callback
+`app/main.cpp` parses the CLI with the C `cofyc/argparse` library (`argparse.h` + a small
+`argparse.c` built as the static `argparse` target, the `options[]` table in `main()`):
+repeatable string options use a callback
 (`OnEval`, `OnWatchDir`), booleans are `OPT_BOOLEAN` and the remaining positional tokens
 come back from `argparse_parse` as `file` followed by the script `args`. `--schema` is a
 flag; its worker names are the positional arguments.

@@ -6,6 +6,7 @@
 #include "argparse.h"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -123,6 +125,7 @@ struct Cli {
     char const* preReload = nullptr;
     char const* preScript = nullptr;
     char const* debugHost = "127.0.0.1";
+    char const* debugPortValue = nullptr;
     int debugPort = 8172;
     int version = 0;
     int gui = 0;
@@ -362,10 +365,7 @@ int main (int argc, char **argv) try {
         }
     }
 
-    std::string program = args.empty() ? std::string(argv[0]) : args[0];
-    if (args.empty()) {
-        args.push_back(program);
-    }
+    std::string program = args.front();
     auto ver = fmt::format(
         "{}.{}{} ({}+{})",
         radapter::VerMajor,
@@ -426,8 +426,8 @@ int main (int argc, char **argv) try {
                     nullptr, 0, OPT_NONEG),
         OPT_STRING(0, "debug-host", &cli.debugHost,
                    "Debugger listen host (default 127.0.0.1)", nullptr, 0, OPT_NONEG),
-        OPT_INTEGER(0, "debug-port", &cli.debugPort,
-                    "Debugger listen port (default 8172)", nullptr, 0, OPT_NONEG),
+        OPT_STRING(0, "debug-port", &cli.debugPortValue,
+                   "Debugger listen port (default 8172)", nullptr, 0, OPT_NONEG),
         OPT_END(),
     };
     auto usage = fmt::format("{} [options] [file [args...]]", program);
@@ -447,6 +447,12 @@ int main (int argc, char **argv) try {
     argparse parser;
     argparse_init(&parser, options, usages, 0);
     argparse_describe(&parser, description.c_str(), epilog.c_str());
+    for (auto const& a: args) {
+        if (a.rfind("--schema=", 0) == 0) {
+            fmt::print(stderr, "Error: --schema takes no value; pass worker names as positional arguments\n");
+            return 1;
+        }
+    }
     std::vector<char const*> args_ptr;
     args_ptr.reserve(args.size() + 1);
     for (auto const& a: args) {
@@ -469,9 +475,17 @@ int main (int argc, char **argv) try {
         cli.file = positional.front();
         cli.luaArgs.assign(positional.begin() + 1, positional.end());
     }
-    if (cli.debugPort < 0 || cli.debugPort > 65535) {
-        fmt::print(stderr, "Error: --debug-port expects a value in 0..65535\n");
-        return 1;
+    if (cli.debugPortValue) {
+        auto const* begin = cli.debugPortValue;
+        auto const* end = begin + std::strlen(begin);
+        int value = 0;
+        auto res = std::from_chars(begin, end, value);
+        if (res.ec != std::errc{} || res.ptr != end || value < 0 || value > 65535) {
+            fmt::print(stderr, "Error: --debug-port expects a value in 0..65535, got '{}'\n",
+                       cli.debugPortValue);
+            return 1;
+        }
+        cli.debugPort = value;
     }
     if (cli.pluginDirs) {
         for (auto const& dir: radapter::PluginSearchDirs()) {
