@@ -69,18 +69,35 @@ def sdk_symbols(image):
     return sorted(symbols)
 
 
+def read_script(path):
+    try:
+        with open(path, encoding="ascii") as existing:
+            return existing.read()
+    except FileNotFoundError:
+        return None
+
+
+def script_symbols(text):
+    return {line.strip()[:-1] for line in text.splitlines()
+            if line.startswith("    ") and line.strip().endswith(";")}
+
+
 def main():
     if len(sys.argv) != 3:
         fail("usage: sdk_exports.py <first-link executable> <version script>")
     with open(sys.argv[1], "rb") as first_link:
         symbols = sdk_symbols(first_link.read())
     script = "{\n  global:\n" + "".join(f"    {symbol};\n" for symbol in symbols) + "  local: *;\n};\n"
-    try:
-        with open(sys.argv[2], encoding="ascii") as existing:
-            if existing.read() == script:
-                return
-    except FileNotFoundError:
-        pass
+    previous = read_script(sys.argv[2])
+    if previous == script:
+        return
+    # A vanished export is how a folded (--icf=all) or gc-sectioned SDK entry point
+    # shows up; an intentional API removal deletes the script to get past this.
+    if previous is not None:
+        gone = sorted(script_symbols(previous) - set(symbols))
+        if gone:
+            fail(f"{len(gone)} SDK symbol(s) disappeared from the first link, e.g. {gone[0]}; "
+                 f"if the API really dropped them, remove {sys.argv[2]}")
     with open(sys.argv[2], "w", encoding="ascii") as output:
         output.write(script)
     print(f"sdk_exports: {len(symbols)} SDK symbols -> {sys.argv[2]}", file=sys.stderr)

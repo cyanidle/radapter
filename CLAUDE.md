@@ -140,9 +140,12 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   `RADAPTER_PREFER_SYSTEM_LIBS` bullet for the plugin provider); C++ is the Alpine
   Linux musl libstdc++/libgcc imported from `RADAPTER_ALPINE_SYSROOT`
   (`scripts/alpine-sysroot.sh` creates one), no libc++. LuaJIT is built from source in
-  the build graph. Every object compiles with `-ffunction-sections -fdata-sections` and
-  every executable links with `--gc-sections --icf=all --pack-dyn-relocs=relr` (the
-  exported SDK API is rooted by `--export-dynamic`; musl 1.2.6 reads DT_RELR). Runtime
+  the build graph. The CMake-built C/C++ objects compile with `-ffunction-sections
+  -fdata-sections` (LuaJIT's own Makefile build does not) and every executable links with
+  `--gc-sections --icf=all --pack-dyn-relocs=relr` (the exported SDK API is rooted by
+  `--export-dynamic`; musl 1.2.6 reads DT_RELR; `--icf=all` folds identical functions, so
+  code must not compare function addresses — `--icf=safe` costs ~75 KB if that ever
+  matters). Runtime
   plugins always go through solo (see below). The musl tarball
   is fetched via CPM with a Debian-pool fallback; `RADAPTER_MUSL_TARBALL=<path>` uses a
   local copy. Two patches make its ABI match the glibc plugins it loads through solo:

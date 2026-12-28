@@ -71,18 +71,17 @@ file(GLOB RADAPTER_BOOST_INCLUDE_DIRS LIST_DIRECTORIES true "${Boost_SOURCE_DIR}
 set(RADAPTER_BOOST_INCLUDE_DIRS ${RADAPTER_BOOST_INCLUDE_DIRS} PARENT_SCOPE)
 
 CPMAddPackage(NAME hiredis
-  GITHUB_REPOSITORY cyanidle/hiredis
+  GITHUB_REPOSITORY redis/hiredis
   GIT_SHALLOW YES
-  VERSION 1.2.5
-  GIT_TAG 77bcc73
+  VERSION 1.5.1
+  GIT_TAG v1.5.1
   OPTIONS
     "DISABLE_TESTS ON"
     "ENABLE_SSL ON"
+    "ENABLE_NUGET OFF"
     "BUILD_SHARED_LIBS OFF"
   PATCHES
-    ./hiredis-min_cmake.patch
     ./hiredis-cert_null.patch
-    ./hiredis-install.patch
 )
 
 set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
