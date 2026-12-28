@@ -394,6 +394,15 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
         radapter_exec("${solo_build}" patch -p1 -s -i
             "${RADAPTER_DEPS_DIR}/solo-aarch64-mutex-size.patch")
     endif()
+    # Every relocation resolves through searchScope, so a walk that allocates
+    # its visited set, queue and symbol copy is what the Qt load profile shows.
+    set(solo_loader "${solo_build}/lib/elf_loader.cpp")
+    file(READ "${solo_loader}" solo_loader_text)
+    string(FIND "${solo_loader_text}" "searchStamp" solo_loader_patched)
+    if (solo_loader_patched EQUAL -1)
+        radapter_exec("${solo_build}" patch -p1 -s -i
+            "${RADAPTER_DEPS_DIR}/solo-searchscope.patch")
+    endif()
     configure_file("${solo_src}/lib/dlfcn.h" "${solo_build}/include/dlfcn.h" COPYONLY)
     if (NOT EXISTS "${solo_build}/ext/musl")
         file(CREATE_LINK "${RADAPTER_MUSL_SOURCE_DIR}" "${solo_build}/ext/musl" SYMBOLIC)

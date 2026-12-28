@@ -405,6 +405,7 @@ if (NOT RADAPTER_SDK_ONLY)
         # allocated section that strip leaves in place. The flag goes to the
         # linker directly — the clang driver drops -rdynamic on a static-pie
         # link.
+        target_compile_definitions(radapter_main PRIVATE RADAPTER_MUSL)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         set(sdk_sections "${CMAKE_CURRENT_SOURCE_DIR}/cmake/musl_sdk_sections.ld")
         set(sdk_exports "${CMAKE_BINARY_DIR}/_info/radapter_sdk_exports.map")
@@ -424,7 +425,12 @@ if (NOT RADAPTER_SDK_ONLY)
             set_property(TARGET ${exe} APPEND PROPERTY LINK_DEPENDS "${sdk_sections}")
         endforeach()
         target_link_options(radapter PRIVATE
-            "LINKER:--export-dynamic" "LINKER:--version-script=${sdk_exports}")
+            "LINKER:--export-dynamic" "LINKER:--version-script=${sdk_exports}"
+            # crtbegin's frame_dummy would register the main image's FDEs with
+            # libgcc (a sort over every FDE); the unwinder finds them through
+            # dl_iterate_phdr, so app/main.cpp's wrap is a no-op.
+            "LINKER:--wrap=__register_frame_info"
+            "LINKER:--wrap=__deregister_frame_info")
         set_property(TARGET radapter APPEND PROPERTY LINK_DEPENDS "${sdk_exports}")
     endif()
     install(TARGETS radapter EXPORT radapter-config COMPONENT radapter_runtime)
