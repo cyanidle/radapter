@@ -26,14 +26,14 @@ set(RADAPTER_MUSL_VERSION "1.2.6")
 set(RADAPTER_MUSL_SHA256 "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a")
 set(RADAPTER_LUAJIT_COMMIT "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180")
 set(RADAPTER_LUAJIT_SHA256 "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e")
-# cyanidle/solo carries the NULL-deadline fix for the pthread clockwait/join
-# shims that Qt triggers (upstream pg83/solo is the base commit) and the
-# load-path optimizations of glibc-shim-precomputed-tables: the generated
-# symbols are sorted with compile-time lengths, so the shim's adapter no longer
-# builds its lookup maps per load, and searchScope reuses its queue and stamps
-# the visited images with an epoch instead of allocating on every lookup.
-set(RADAPTER_SOLO_COMMIT "0c706b1f30c6be4a5f568187ac3f23692d0b7b12")
-set(RADAPTER_SOLO_SHA256 "2023b5a56ba38e086c5968d41f25cc958db063c322f119fe02e93f18d4188503")
+# cyanidle/solo's main carries the NULL-deadline fix for the pthread
+# clockwait/join shims that Qt triggers (upstream pg83/solo is the base) and
+# two load-path optimizations: the generated glibc symbol tables are sorted
+# with compile-time lengths (the shim's adapter no longer builds its lookup
+# maps per load), and searchScope reuses its queue and stamps the visited
+# images with an epoch instead of allocating on every lookup.
+set(RADAPTER_SOLO_COMMIT "c76bc1e7aca911db4b617c8de25d99c3c0f00043")
+set(RADAPTER_SOLO_SHA256 "8b0fc3e15e64fe6ab35e7cddb925ec8d1f2b51fd367382e6011a8b8e81936121")
 
 set(RADAPTER_ALPINE_SYSROOT "" CACHE PATH
     "Alpine rootfs with musl-dev, libstdc++-dev and gcc (scripts/alpine-sysroot.sh)")
