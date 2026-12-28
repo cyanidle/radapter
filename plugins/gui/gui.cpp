@@ -2,6 +2,7 @@
 #include <radapter/logs.hpp>
 #include <radapter/function.hpp>
 #include <radapter/tags.hpp>
+#include <radapter/utils.hpp>
 #include "radapter/async_helpers.hpp"
 #include "qt_bridge.hpp"
 #include "gui_state.hpp"
@@ -202,7 +203,10 @@ public:
     QMLWorker(vector<Value> const& args, radapter::Instance* inst) :
 		Worker(inst, baseConfig(args), "qml")
     {
-        RunOnLoop(inst, [&]{
+        // read on the calling fiber: RunOnLoop below runs on the loop's stack,
+        // where the Lua stack of the calling script is out of reach
+        auto scriptSource = inst->CurrentScriptSource();
+        RunOnLoop(inst, [&, scriptSource = std::move(scriptSource)]{
             _engine = qmlEngineFor(inst);
             auto* engine = _engine.get();
             model = new GuiModel(this, nullptr, QString(), nullptr);
@@ -216,23 +220,27 @@ public:
             auto first = args.empty() ? Value{} : args[0];
             if (first.IsString()) {
                 creator = new QQmlComponent(engine);
-                auto f = inst->CurrentFile();
-                auto base = QUrl::fromLocalFile(f ? QStringFromUtf8(f->u8string()) : QDir::currentPath());
+                QUrl base;
+                if (IsUrl(scriptSource)) {
+                    base = QUrl(QStringFromUtf8(scriptSource));
+                } else if (!scriptSource.empty()) {
+                    base = QUrl::fromLocalFile(QStringFromUtf8(scriptSource));
+                } else if (auto f = inst->CurrentFile()) {
+                    base = QUrl::fromLocalFile(QStringFromUtf8(f->u8string()));
+                } else {
+                    base = QUrl::fromLocalFile(QDir::currentPath() + "/");
+                }
                 auto code = first.get<string>();
                 creator->setData(QByteArray(code.data(), int(code.size())), base);
             } else {
                 Parse(config, first);
-                // A relative url resolves against the running script's URL when that script was
-                // itself loaded over HTTP, mirroring how `require` resolves Lua modules.
-                QUrl qmlUrl(QStringFromUtf8(config.url));
-                auto scriptBase = inst->ScriptBaseUrl();
-                if (qmlUrl.isRelative() && !scriptBase.empty()) {
-                    qmlUrl = QUrl(QStringFromUtf8(scriptBase)).resolved(qmlUrl);
-                }
-                if (qmlUrl.scheme() == "http" || qmlUrl.scheme() == "https") {
-                    creator = new QQmlComponent(engine, qmlUrl);
+                // A relative url resolves against the Lua script that asked for it: the
+                // script's URL when it was loaded over HTTP, else its file's directory.
+                auto resolved = ResolveScriptPath(scriptSource, config.url);
+                if (IsUrl(resolved)) {
+                    creator = new QQmlComponent(engine, QUrl(QStringFromUtf8(resolved)));
                 } else {
-                    creator = new QQmlComponent(engine, QStringFromUtf8(config.url));
+                    creator = new QQmlComponent(engine, QStringFromUtf8(resolved));
                 }
             }
             if (config.properties) {

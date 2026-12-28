@@ -509,6 +509,20 @@ add_test(NAME exit_code
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/exit_code.cmake)
 set_tests_properties(exit_code PROPERTIES TIMEOUT 120)
 
+# A relative QML path resolves against the Lua script file, not the working
+# directory (ctest runs these from the build directory).
+add_test(NAME qml_relative
+    COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_relative/page.lua)
+set_tests_properties(qml_relative PROPERTIES TIMEOUT 30)
+
+if (UNIX AND RADAPTER_GUI_BOOL
+    AND (NOT RADAPTER_STATIC OR "gui" IN_LIST RADAPTER_STATIC_PLUGINS))
+    add_test(NAME qml_relative_gui
+        COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_relative/worker.lua)
+    set_tests_properties(qml_relative_gui PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
 add_executable(qmlcore_test tests/qmlcore.cpp)
 target_link_libraries(qmlcore_test PRIVATE radapter-sdk)
 add_test(NAME qmlcore COMMAND qmlcore_test)

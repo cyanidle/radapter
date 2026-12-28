@@ -1,6 +1,7 @@
 #include "radapter/radapter.hpp"
 #include "radapter/http_handler.hpp"
 #include "radapter/qmlcore.hpp"
+#include "radapter/utils.hpp"
 #include "builtin.hpp"
 #include "utils.hpp"
 
@@ -191,6 +192,12 @@ public:
                "qml_page")
     {
         config = std::move(conf);
+        // relative paths resolve against the Lua script that built the page
+        auto scriptSource = inst->CurrentScriptSource();
+        config.url = ResolveScriptPath(scriptSource, config.url);
+        if (!config.theme.value.empty()) {
+            config.theme.value = ResolveScriptPath(scriptSource, config.theme.value);
+        }
         component = fs::path(config.url).stem().string();
         appJs = qmlcore::CompilePage(config.url);
         Info("page {} compiled ({} bytes of JS)", component, appJs.size());

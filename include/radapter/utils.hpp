@@ -11,6 +11,17 @@ Value RADAPTER_API BuildCliArgs(lua_State* L, vector<string> const& tokens);
 
 string RADAPTER_API RandomUuid();
 
+/// Resolve `path` from a Lua script whose source is `scriptSource`
+/// (`Instance::CurrentScriptSource()`): a relative path resolves against the
+/// script file's directory, or against the script's URL when it was loaded
+/// over HTTP (the result is a URL then). Absolute paths, URLs with a scheme
+/// and an empty source leave `path` unchanged.
+string RADAPTER_API ResolveScriptPath(string const& scriptSource, string const& path);
+
+/// True when `value` is a URL (it starts with a scheme, e.g. `http://host/x`
+/// or `qrc:/x`), false for a local path. A Windows drive letter is a path.
+bool RADAPTER_API IsUrl(string const& value);
+
 /// Parsed absolute URL (scheme, host, port, target, string form).
 class RADAPTER_API Url {
 public:

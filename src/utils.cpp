@@ -4,6 +4,7 @@
 #include "lua.hpp"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
+#include <cctype>
 #include <cstdlib>
 
 #ifdef _WIN32
@@ -37,6 +38,47 @@ Value radapter::BuildCliArgs(lua_State* L, vector<string> const& tokens)
 string radapter::RandomUuid() {
     static thread_local boost::uuids::random_generator gen;
     return boost::uuids::to_string(gen());
+}
+
+namespace {
+
+bool looksLikeUrl(string_view s)
+{
+    if (s.size() < 2 || !std::isalpha(static_cast<unsigned char>(s[0]))) {
+        return false;
+    }
+    for (size_t i = 1; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == ':') {
+            return i >= 2;
+        }
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '+' && c != '-' && c != '.') {
+            return false;
+        }
+    }
+    return false;
+}
+
+}
+
+bool radapter::IsUrl(string const& value)
+{
+    return looksLikeUrl(value);
+}
+
+string radapter::ResolveScriptPath(string const& scriptSource, string const& path)
+{
+    if (scriptSource.empty() || path.empty()) {
+        return path;
+    }
+    if (fs::u8path(path).is_absolute() || IsUrl(path)) {
+        return path;
+    }
+    if (IsUrl(scriptSource)) {
+        return Url::Resolve(Url(scriptSource), path).String();
+    }
+    auto script = fs::u8path(scriptSource);
+    return (script.parent_path() / fs::u8path(path)).lexically_normal().u8string();
 }
 
 namespace {

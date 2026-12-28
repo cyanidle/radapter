@@ -648,6 +648,14 @@ windows get from the GuiModel (`model.params`, `model.send(msg)`), plus
 `__qc.connect(url)` for the hub, so one QML source can run as a desktop window and as a
 browser page.
 
+A relative `url` (and `theme`) of a QML worker resolves against the Lua script that
+constructed it — its file's directory, or its URL when the script was loaded over HTTP
+(the `QML` worker loads that URL; `QmlPage` reads local files only) — not the working
+directory; the same rule applies to the `QML` worker's inline-source base.
+`Instance::CurrentScriptSource()` reads the calling Lua frame (`@path` or `@http://…`),
+`ResolveScriptPath()` and `IsUrl()` (`include/radapter/utils.hpp`) do the resolution for
+a given source; both are public SDK API for other workers that take paths.
+
 `src/qmlcore/` is the C++ QML-to-JS compiler — inspired by pureqml/qmlcore, whose Python
 toolchain the web UI used; this one covers the shared subset and needs no external build
 step. Lexer → parser → AST → one JS factory per component: `__qc.el` builds the tree,

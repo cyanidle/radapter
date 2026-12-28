@@ -613,7 +613,8 @@ function QMLWorker:dir() end
 ---@class QMLParams
 ---@field url string local path, or an http(s) URL to fetch the QML over the network
 ---(remote same-directory components need a `qmldir`). A relative url resolves against the
----running script's URL when that script was itself loaded over HTTP.
+---Lua script that asked for it: the script file's directory, or the script's URL when it
+---was loaded over HTTP — not the working directory.
 
 ---@return QMLWorker
 ---@param params QMLParams
@@ -622,6 +623,29 @@ function QML(params) end;
 ---@return QMLWorker
 ---@param qmlSource string
 function QML(qmlSource) end;
+
+---A QML component compiled to a browser page and served over HttpServer (no GUI
+---needed: it compiles with the engine's qmlcore). A relative `url`/`theme`
+---resolves against the Lua script that constructed the worker.
+---@class QmlPageConfig : WorkerBaseParams
+---@field url string the .qml file compiled into the page (the component is named after it)
+---@field title string? page `<title>` (default: the component name)
+---@field hub integer? port of the json view hub the page connects to on its own host; 0 leaves it to the page
+---@field view string? hub namespace the page consumes (default: the component name)
+---@field views table<string, string>? `{ page_property = namespace }` extra hub namespaces
+---@field theme string? stylesheet served as `/theme.css`
+
+---@class QmlPage : Worker
+QmlPage = {}
+
+---A native handler mounting the page on an HttpServer route:
+---`http:Route("/", page:CreateHttpHandler())`.
+---@return table
+function QmlPage:CreateHttpHandler() end
+
+---@return QmlPage
+---@param params QmlPageConfig
+function QmlPage(params) end
 
 -- QML UI test worker (available only with --gui).  Construct with no arguments.
 ---@class QML_Tester : Worker

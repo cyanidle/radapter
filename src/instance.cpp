@@ -265,6 +265,29 @@ optional<fs::path> Instance::CurrentFile()
     return d->currentFile;
 }
 
+string Instance::CurrentScriptSource()
+{
+    auto* L = d->currentCaller;
+    if (!L) {
+        if (auto* fiber = Fiber::Current()) {
+            L = fiber->LuaState();
+        }
+    }
+    if (!L) {
+        return {};
+    }
+    lua_Debug ar;
+    for (int level = 0; lua_getstack(L, level, &ar); ++level) {
+        if (!lua_getinfo(L, "Sl", &ar) || ar.currentline <= 0) {
+            continue;
+        }
+        if (ar.source && ar.source[0] == '@') {
+            return string(ar.source + 1);
+        }
+    }
+    return {};
+}
+
 string Instance::ScriptBaseUrl() const
 {
     return d->scriptBaseUrl;

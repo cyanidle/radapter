@@ -151,6 +151,10 @@ public:
     void LoadEmbeddedFile(string name, int opts = 0);
 
     optional<fs::path> CurrentFile();
+    /// Source of the Lua chunk calling into C++ right now: the script's path as
+    /// Lua names it, or its URL when the script was loaded over HTTP. Empty for
+    /// inline code (`-e`) and C++ callers.
+    string CurrentScriptSource();
 
     void EvalFile(fs::path path);
     void EvalHttp(string const& url);
