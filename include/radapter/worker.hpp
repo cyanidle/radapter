@@ -194,6 +194,23 @@ private:
     ",\"category\":\"" category "\"" \
     ",\"minor_version\":" RADAPTER_VER_MINOR_STR "}"
 
+#if defined(RADAPTER_STATIC_PLUGIN)
+// Compiled into the executable (RADAPTER_STATIC): several plugins share the one
+// binary, so there are no `radapter_plugin_meta`/`radapter_plugin_entry`
+// symbols — a static registration object puts the plugin in the SDK registry.
+#define RADAPTER_PLUGIN_CATEGORY(plugin, name, category) \
+    static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
+    namespace { \
+        int plugin##_radapterPluginEntry(radapter::Instance* inst, radapter::Value const* args, size_t argc) \
+        { \
+            return radapter::RunPluginEntry(inst, &plugin##_radapterPluginInit, args, argc, radapter::VerMinor); \
+        } \
+        radapter::StaticPluginRegistration const plugin##_radapterPluginRegistration( \
+            RADAPTER_PLUGIN_MARKER RADAPTER_PLUGIN_META_JSON(name, category), \
+            &plugin##_radapterPluginEntry); \
+    } \
+    static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
+#else
 #define RADAPTER_PLUGIN_CATEGORY(plugin, name, category) \
     extern "C" RADAPTER_PLUGIN_EXPORT RADAPTER_PLUGIN_META_SECTION \
     char const radapter_plugin_meta[] = \
@@ -204,6 +221,7 @@ private:
         return radapter::RunPluginEntry(inst, &plugin##_radapterPluginInit, args, argc, radapter::VerMinor); \
     } \
     static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
+#endif
 
 // The stock radapter plugins (they register workers/backends) use the default
 // `radapter` category; other plugin kinds name their category explicitly.

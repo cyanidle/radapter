@@ -2,6 +2,7 @@
 #include "radapter/logs.hpp"
 #include "radapter/radapter.hpp"
 #include "radapter/utils.hpp"
+#include "plugin/static_plugins.hpp"
 #include "json_view/parse.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -182,6 +183,22 @@ radapter::PluginMeta radapter::ReadPluginMeta(std::string const& path)
 
 std::string radapter::FindPlugin(std::string_view category, std::string_view name, Instance* log)
 {
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
+    if (log) {
+        log->Debug("plugins", "find_plugin(category='{}', name='{}')", category, name);
+    }
+    auto const* plugin = detail::FindStaticPluginByCategory(category, name, VerMinor);
+    if (!plugin) {
+        if (log) {
+            log->Debug("plugins", "find_plugin: no static plugin matches");
+        }
+        return {};
+    }
+    if (log) {
+        log->Debug("plugins", "  static plugin '{}' matched", plugin->meta.name);
+    }
+    return plugin->meta.name;
+#else
     namespace fs = std::filesystem;
     if (log) {
         log->Debug("plugins", "find_plugin(category='{}', name='{}')", category, name);
@@ -240,4 +257,5 @@ std::string radapter::FindPlugin(std::string_view category, std::string_view nam
         log->Debug("plugins", "find_plugin: no match");
     }
     return {};
+#endif
 }

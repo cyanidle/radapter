@@ -9,6 +9,7 @@
 #include "builtin.hpp"
 #include "glua/glua.hpp"
 #include "lua.hpp"
+#include "plugin/static_plugins.hpp"
 #include <exception>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -547,22 +548,58 @@ int radapter::RunPluginEntry(Instance* inst, PluginInit init, Value const* args,
 
 #if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
 
-int builtin::api::LoadPlugin(lua_State *)
+int builtin::api::LoadPlugin(lua_State *L)
 {
-    Raise("load_plugin() disabled: radapter-sdk is built as static");
-}
-
-void* radapter::OpenPluginLibrary(string const&, string* error)
-{
-    if (error) {
-        *error = "plugins are disabled: radapter-sdk is built as static";
+    size_t len;
+    auto* _name = luaL_checklstring(L, 1, &len);
+    string name(_name, len);
+    auto args = help::toArgs(L, 2);
+    auto* self = Instance::FromLua(L);
+    auto* d = self->_GetPrivate();
+    self->Debug("plugin", "load_plugin('{}')", name);
+    auto const* plugin = detail::FindStaticPlugin(name);
+    if (!plugin) {
+        Raise("Could not load {} => no plugin of that name is linked into this executable", name);
     }
-    return nullptr;
+    if (plugin->meta.minor_version != self->PluginCompatabilityVersion()) {
+        Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
+            name, plugin->meta.name, plugin->meta.category,
+            plugin->meta.minor_version, self->PluginCompatabilityVersion());
+    }
+    string key = "static:" + plugin->meta.name;
+    if (d->loadedPlugins.count(key)) {
+        Raise("Plugin: {} already loaded", name);
+    }
+    PluginTakeError();
+    int rc = plugin->entry(self, args.data(), args.size());
+    if (rc != 0) {
+        auto msg = PluginTakeError();
+        Raise("Could not load {} => {}", name, msg.empty() ? string("plugin failed to initialize") : msg);
+    }
+    d->loadedPlugins.insert(key);
+    self->Debug("plugin", "initialized {}", plugin->meta.name);
+    return 0;
 }
 
-void* radapter::PluginLibrarySymbol(void*, char const*)
+void* radapter::OpenPluginLibrary(string const& name, string* error)
 {
-    return nullptr;
+    auto const* plugin = detail::FindStaticPlugin(name);
+    if (!plugin) {
+        if (error) {
+            *error = fmt::format("no plugin named '{}' is linked into this executable", name);
+        }
+        return nullptr;
+    }
+    return const_cast<detail::StaticPluginRecord*>(plugin);
+}
+
+void* radapter::PluginLibrarySymbol(void* handle, char const* name)
+{
+    if (!handle || !name) {
+        return nullptr;
+    }
+    auto const* plugin = static_cast<detail::StaticPluginRecord const*>(handle);
+    return detail::FindStaticPluginSymbol(plugin->meta.name, name);
 }
 
 #else
@@ -803,8 +840,16 @@ int builtin::api::FindPlugin(lua_State* L)
 int builtin::api::PluginInfo(lua_State* L)
 {
     auto path = string(help::toSV(L, 1));
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
+    auto const* plugin = detail::FindStaticPlugin(path);
+    if (!plugin) {
+        Raise("plugin_meta: no plugin named '{}' is linked into this executable", path);
+    }
+    pushPluginMeta(L, plugin->meta);
+#else
     auto meta = ReadPluginMeta(path);
     pushPluginMeta(L, meta);
+#endif
     return 1;
 }
 

@@ -282,9 +282,30 @@ type with an optional name filter (`find_plugin(type [, name])`, skipping plugin
 for a different ABI minor version). `load_plugin` checks the metadata before opening
 the library and rejects a mismatch with the runtime's minor version.
 
+### Static plugins
+
+A static build (`RADAPTER_STATIC=ON`, without `RADAPTER_MUSL`) has no runtime
+loading: the plugins named in `RADAPTER_STATIC_PLUGINS` (`pq`, `gui`, `ros`,
+`test`) are compiled into the executable instead. Each one registers itself at
+startup from a static initializer (the `RADAPTER_PLUGIN` macro emits a
+`StaticPluginRegistration` under `RADAPTER_STATIC_PLUGIN`), and `load_plugin`
+calls its entry point directly. `find_plugin` returns the plugin's metadata
+name instead of a file path and `plugin_meta(name)` reads the in-memory
+metadata, so the usual Lua sequence works unchanged:
+
+```lua
+local pq = find_plugin("radapter", "radapter_pq")
+load_plugin(pq)
+```
+
+`--gui` finds a static `gui` plugin the same way (its driver symbol is
+registered through `RegisterStaticPluginSymbol`). A plugin that is not listed
+in `RADAPTER_STATIC_PLUGINS` cannot be loaded by such a binary.
+
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
-`RADAPTER_STATIC=OFF` (a static SDK only supports runtime plugins in the
-`RADAPTER_MUSL=ON` build, see [Fully static musl build](#fully-static-musl-build)). Install
+`RADAPTER_STATIC=OFF` (or `RADAPTER_STATIC=ON` with the plugins compiled in, see
+above; the `RADAPTER_MUSL=ON` build loads its glibc plugins through solo, see
+[Fully static musl build](#fully-static-musl-build)). Install
 application plugins under `/usr/lib/radapter/plugins`. Their dependencies,
 including `libradapter-sdk.so`, must still be discoverable by the OS dynamic
 linker; plugin lookup does not configure dependency search paths.

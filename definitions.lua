@@ -4,20 +4,25 @@
 ---Short names search `RADAPTER_PLUGIN_DIR`, `RADAPTER_PLUGIN_DIRS`, the
 ---executable directory, its `plugins` subdirectory, then
 ---`/usr/lib/radapter/plugins`. The plugin's ABI minor version is checked
----before the library is opened.
+---before the library is opened. In a non-musl static build
+---(`RADAPTER_STATIC_PLUGINS`) the plugins compiled into the executable are
+---addressed by their plugin name.
 ---@param path string
 function load_plugin(path, ...) end
 
 ---Find the first compatible plugin (matching ABI minor version) in the plugin
 ---search directories by category, optionally restricted to a plugin name.
----Returns the plugin file path or nil.
+---Returns the plugin file path or nil; in a non-musl static build
+---(`RADAPTER_STATIC_PLUGINS`) the plugin's metadata name instead (which
+---plugin_meta() and load_plugin() accept).
 ---@param category string
 ---@param name string?
 ---@return string|nil
 function find_plugin(category, name) end
 
 ---Read a plugin's metadata without loading it. `category` is "radapter" for
----the stock worker plugins.
+---the stock worker plugins. In a non-musl static build (`RADAPTER_STATIC_PLUGINS`)
+---`path` is the plugin's metadata name.
 ---@param path string
 ---@return {name: string, category: string, minor_version: integer}
 function plugin_meta(path) end

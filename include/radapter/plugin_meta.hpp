@@ -1,12 +1,14 @@
 #pragma once
 
 #include "export.hpp"
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 namespace radapter {
 
 class Instance;
+class Value;
 
 // Plugin metadata is a JSON object embedded in the plugin file after this
 // marker (the RADAPTER_PLUGIN macro puts it into the `.radapter_plugin`
@@ -46,7 +48,31 @@ PluginMeta RADAPTER_API ReadPluginMeta(std::string const& path);
 /// matches and whose name matches too when non-empty, skipping plugins built
 /// for a different SDK minor version. Returns an empty string when none is
 /// found. `log`, when set, receives debug-level trace under category `plugins`.
+/// In a static build (`RADAPTER_STATIC`, not `RADAPTER_MUSL`) only plugins
+/// compiled into the executable are considered, and the returned path is the
+/// plugin's metadata name.
 std::string RADAPTER_API FindPlugin(std::string_view category, std::string_view name = {},
     Instance* log = nullptr);
+
+/// Entry point of a plugin.
+using PluginEntry = int (*)(Instance*, Value const*, size_t);
+
+/// Register a plugin compiled into the executable (a static build): `metaBlob`
+/// is the metadata JSON a shared plugin carries in its file, `entry` the
+/// initialization function `load_plugin` calls. `load_plugin`, `find_plugin`
+/// and `plugin_meta` then resolve the plugin by name, in memory. RADAPTER_PLUGIN
+/// emits one registration per plugin under RADAPTER_STATIC_PLUGIN.
+void RADAPTER_API RegisterStaticPlugin(std::string_view metaBlob, PluginEntry entry);
+
+/// Register a named symbol of a static plugin, resolved through
+/// OpenPluginLibrary()/PluginLibrarySymbol() (e.g. radapter_gui_driver).
+void RADAPTER_API RegisterStaticPluginSymbol(std::string_view plugin, char const* symbol, void* address);
+
+/// Self-registration object emitted by RADAPTER_PLUGIN for a static plugin.
+struct StaticPluginRegistration {
+    StaticPluginRegistration(std::string_view metaBlob, PluginEntry entry) {
+        RegisterStaticPlugin(metaBlob, entry);
+    }
+};
 
 }

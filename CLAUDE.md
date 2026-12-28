@@ -117,7 +117,21 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
   cross-compiles; the normal build builds and runs the tool itself. `scripts/host-embed-tool.sh`
   builds one for the build host.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (in the
-  `RADAPTER_MUSL` build solo loads them anyway).
+  `RADAPTER_MUSL` build solo loads them anyway; other static builds can compile
+  plugins in with `RADAPTER_STATIC_PLUGINS`, see below).
+- `RADAPTER_STATIC_PLUGINS` (`RADAPTER_STATIC=ON`, not `RADAPTER_MUSL`, not
+  `RADAPTER_SDK_ONLY`) — semicolon list of plugins compiled into the executable:
+  `pq`, `gui`, `ros`, `test` (the reference plugin, `plugins/test.cpp`). The plugin
+  target becomes an OBJECT library built with `RADAPTER_STATIC_PLUGIN`; its
+  `RADAPTER_PLUGIN` emits a `StaticPluginRegistration` instead of the exported
+  `radapter_plugin_meta`/`radapter_plugin_entry` symbols (several plugins share one
+  binary) and the objects are linked into `radapter`. The SDK registry
+  (`src/plugin/static_plugins.cpp`) then serves `load_plugin`/`find_plugin`/
+  `plugin_meta` by metadata name and `OpenPluginLibrary`/`PluginLibrarySymbol`
+  (the `radapter_gui_driver` symbol is registered by the gui plugin). Unknown or
+  duplicate names and incompatible options fail the configure; selecting `gui`
+  forces `RADAPTER_GUI=ON` (missing Qt fails the configure), `ros` forces
+  `RADAPTER_ROS2=ON`.
 - `RADAPTER_MUSL` (Clang + lld, Linux, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, `RADAPTER_JIT`,
   no `pq`, no
   `RADAPTER_ROS2`, `RADAPTER_STATIC=ON`; every link uses lld — the SDK-sections linker
@@ -574,6 +588,14 @@ platform `lib<name>.so`/`<name>.dll` form when the name has no extension). Handl
 never `dlclose`d — the loader may hand back an already-loaded library of the same soname.
 `radapter --plugin-dirs` prints the directories; resolution attempts are debug-logged
 under the `plugin` category.
+
+In a static build with `RADAPTER_STATIC_PLUGINS` the plugin is compiled into the
+executable instead: `RADAPTER_PLUGIN` emits a `StaticPluginRegistration` under
+`RADAPTER_STATIC_PLUGIN` (no exported meta/entry symbols, several plugins share the
+binary), the SDK registry (`src/plugin/static_plugins.cpp`) serves `load_plugin`,
+`find_plugin` (returns the plugin name) and `plugin_meta(name)` in memory, and
+`OpenPluginLibrary`/`PluginLibrarySymbol` resolve named symbols registered with
+`RegisterStaticPluginSymbol` (the gui plugin registers `radapter_gui_driver`).
 
 ### HTTP: HttpServer, Lua routes and QML pages
 

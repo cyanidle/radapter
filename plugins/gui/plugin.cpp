@@ -266,6 +266,18 @@ extern "C" RADAPTER_PLUGIN_EXPORT radapter::GuiDriver const* radapter_gui_driver
     return &radapter::gui::driver;
 }
 
+#if defined(RADAPTER_STATIC_PLUGIN)
+namespace {
+struct GuiDriverSymbol {
+    GuiDriverSymbol()
+    {
+        radapter::RegisterStaticPluginSymbol("radapter_gui", "radapter_gui_driver",
+            reinterpret_cast<void*>(&radapter_gui_driver));
+    }
+} guiDriverSymbol;
+}
+#endif
+
 RADAPTER_PLUGIN(radapter_gui, "radapter_gui") {
     ::radapter::gui::RegisterQmlWorker(radapter);
     ::radapter::gui::RegisterQmlTester(radapter);

@@ -16,7 +16,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
 
-option(RADAPTER_STATIC "Compile SDK as static lib: disables plugins" OFF)
+option(RADAPTER_STATIC "Compile SDK as static lib: disables runtime plugins (see RADAPTER_STATIC_PLUGINS)" OFF)
 option(RADAPTER_SDK_ONLY "Build only radapter-sdk (embedding / plugin development)" OFF)
 option(RADAPTER_ROS2 "Build the ROS2 plugin" OFF)
 # An SDK-only build makes what its plugin options select; plain libpq is not
@@ -33,6 +33,55 @@ option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
 option(RADAPTER_MUSL "Fully static musl + Alpine libstdc++ binary; plugins through solo (Clang only)" OFF)
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
+
+# In a static build there is no dynamic loading: plugins are compiled into the
+# executable and register themselves at startup (load_plugin resolves them by
+# name in memory). The musl build keeps its glibc plugins as solo DSOs.
+set(RADAPTER_STATIC_PLUGINS "" CACHE STRING
+    "Plugins compiled into the executable (RADAPTER_STATIC, not RADAPTER_MUSL): semicolon list of pq, gui, ros, test")
+set(RADAPTER_STATIC_PLUGIN_TARGETS)
+if (RADAPTER_STATIC_PLUGINS)
+    if (NOT RADAPTER_STATIC OR RADAPTER_MUSL)
+        message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS requires RADAPTER_STATIC=ON without RADAPTER_MUSL")
+    endif()
+    if (RADAPTER_SDK_ONLY)
+        message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS compiles the plugins into the radapter executable, "
+            "so it cannot be combined with RADAPTER_SDK_ONLY")
+    endif()
+    set(_static_plugins_available pq gui ros test)
+    set(_static_plugins_seen)
+    foreach(name IN LISTS RADAPTER_STATIC_PLUGINS)
+        if (NOT name IN_LIST _static_plugins_available)
+            message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS: unknown plugin '${name}' (available: ${_static_plugins_available})")
+        endif()
+        if (name IN_LIST _static_plugins_seen)
+            message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS: plugin '${name}' is listed more than once")
+        endif()
+        list(APPEND _static_plugins_seen "${name}")
+        if (name STREQUAL "pq")
+            list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_pq)
+        elseif (name STREQUAL "gui")
+            list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_gui)
+        elseif (name STREQUAL "ros")
+            list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_ros)
+        elseif (name STREQUAL "test")
+            list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_test_plugin)
+        endif()
+    endforeach()
+    # the selected plugin's own option pulls its sources and dependencies in
+    if ("gui" IN_LIST RADAPTER_STATIC_PLUGINS)
+        set(RADAPTER_GUI ON)
+    endif()
+    if ("ros" IN_LIST RADAPTER_STATIC_PLUGINS)
+        set(RADAPTER_ROS2 ON)
+    endif()
+endif()
+
+if (RADAPTER_STATIC AND NOT RADAPTER_MUSL AND RADAPTER_GUI STREQUAL "ON"
+    AND NOT "gui" IN_LIST RADAPTER_STATIC_PLUGINS)
+    message(FATAL_ERROR "RADAPTER_GUI=ON in a static build needs the gui plugin compiled in: "
+        "add gui to RADAPTER_STATIC_PLUGINS (a static SDK cannot load a runtime GUI plugin)")
+endif()
 
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
@@ -56,9 +105,11 @@ set(RADAPTER_CAN_PLUGINS "virtualcan;socketcan" CACHE STRING
     "Builtin CAN backend plugins to include (semicolon list; empty for none)")
 
 # libpq is a system glibc library, so it can only be a runtime plugin of a
-# glibc build: static and musl builds never load it.
+# glibc build, or compiled in as a static plugin (RADAPTER_STATIC_PLUGINS).
 set(RADAPTER_BUILD_PQ ${RADAPTER_PQ})
-if (RADAPTER_STATIC OR RADAPTER_MUSL)
+if ("pq" IN_LIST RADAPTER_STATIC_PLUGINS)
+    set(RADAPTER_BUILD_PQ ON)
+elseif (RADAPTER_STATIC OR RADAPTER_MUSL)
     set(RADAPTER_BUILD_PQ OFF)
 endif()
 
@@ -301,13 +352,21 @@ install(FILES ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp DESTINATION include/ra
 # A plugin is an ordinary shared object linked against radapter-sdk. Under the
 # musl build the SDK is static and the plugin is built separately, against a
 # glibc SDK (RADAPTER_SDK_ONLY); solo binds its SDK symbols to the executable.
+# Plugins selected in RADAPTER_STATIC_PLUGINS are compiled into the executable
+# instead: an object library (RADAPTER_STATIC_PLUGIN) that registers itself from
+# a static initializer and is linked into the radapter target.
 function(create_radapter_plugin name)
     set(options)
     set(args)
     set(multi_args FILES)
     cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${args}" "${multi_args}")
 
-    add_library(${name} SHARED ${ARG_FILES})
+    if (name IN_LIST RADAPTER_STATIC_PLUGIN_TARGETS)
+        add_library(${name} OBJECT ${ARG_FILES})
+        target_compile_definitions(${name} PRIVATE RADAPTER_STATIC_PLUGIN)
+    else()
+        add_library(${name} SHARED ${ARG_FILES})
+    endif()
     target_link_libraries(${name} PUBLIC radapter-sdk)
 endfunction()
 
@@ -318,6 +377,10 @@ if (NOT RADAPTER_STATIC)
 
     create_radapter_plugin(radapter_bench_plugin
         FILES bench/bench_plugin.cpp
+    )
+elseif ("test" IN_LIST RADAPTER_STATIC_PLUGINS)
+    create_radapter_plugin(radapter_test_plugin
+        FILES plugins/test.cpp
     )
 endif()
 
@@ -391,6 +454,12 @@ if (RADAPTER_ROS2)
     add_subdirectory(plugins/ros)
 endif()
 
+if (RADAPTER_STATIC_PLUGIN_TARGETS)
+    foreach(target IN LISTS RADAPTER_STATIC_PLUGIN_TARGETS)
+        target_link_libraries(radapter PRIVATE ${target})
+    endforeach()
+endif()
+
 
 if (NOT RADAPTER_SDK_ONLY)
 enable_testing()
@@ -425,6 +494,13 @@ if (NOT RADAPTER_STATIC)
             -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/plugin-search-test
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/search.cmake)
     set_tests_properties(plugin_search PROPERTIES TIMEOUT 30)
+endif()
+
+if ("test" IN_LIST RADAPTER_STATIC_PLUGINS)
+    add_test(NAME plugin_static
+        COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/check.lua load
+            radapter_test_plugin $<TARGET_FILE_DIR:radapter> radapter_test_plugin)
+    set_tests_properties(plugin_static PROPERTIES TIMEOUT 30)
 endif()
 
 add_test(NAME exit_code
