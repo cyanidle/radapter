@@ -17,7 +17,6 @@ CPMAddPackage(NAME efsw
   PATCHES
     ./efsw-char32.patch
     ./efsw-musl.patch
-    ./efsw-no-locale.patch
 )
 # efsw defines two libraries over the same sources; the executable links efsw-static.
 if (TARGET efsw AND TARGET efsw-static)
@@ -31,8 +30,6 @@ CPMAddPackage(NAME rpcxx
   GIT_SHALLOW YES
   VERSION 2.6
   EXCLUDE_FROM_ALL YES
-  PATCHES
-    ./rpcxx-no-istream.patch
 )
 
 # Plugins are linked against radapter-sdk but see only the SDK headers, which
@@ -46,9 +43,6 @@ foreach(_exported_dep fmt rpcxx-future)
             VISIBILITY_INLINES_HIDDEN OFF)
     endif()
 endforeach()
-# fmt's locale_ref instantiates std::locale (and with it the libstdc++ locale
-# facets) unless the thousands separator is fixed at compile time.
-target_compile_definitions(fmt PUBLIC "FMT_STATIC_THOUSANDS_SEPARATOR=','")
 
 set(BOOST_ENABLE_CMAKE ON)
 set(BOOST_SKIP_INSTALL_RULES ON)
@@ -70,8 +64,6 @@ CPMAddPackage(NAME Boost
     VERSION 1.92.0
     URL https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.7z
     URL_HASH SHA256=158852d45a7ce23de167a3dc2e57b04490829b233f06e835d5c81a65547ef68b
-    PATCHES
-        ./boost-url-no-iostream.patch
 )
 # Boost's in-tree targets export their include dirs as plain -I; passing the same dirs
 # as SYSTEM (GCC/Clang then ignore the -I) keeps Boost's own headers out of our warnings.
