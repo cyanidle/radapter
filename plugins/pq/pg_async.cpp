@@ -4,8 +4,38 @@
 #include <charconv>
 #include <cstdlib>
 #include <exception>
+#include <limits>
 
 namespace radapter::sql {
+
+namespace {
+
+// pg_type OIDs, the column type PGresult reports through PQftype()
+constexpr Oid OidBool = 16;
+constexpr Oid OidBytea = 17;
+constexpr Oid OidInt8 = 20;
+constexpr Oid OidInt2 = 21;
+constexpr Oid OidInt4 = 23;
+constexpr Oid OidFloat4 = 700;
+constexpr Oid OidFloat8 = 701;
+constexpr Oid OidNumeric = 1700;
+
+// PQsendQueryParams resultFormat: text is the format SqlValue is decoded from
+constexpr int ResultFormatText = 0;
+
+// PQflush: 0 all sent, 1 more to write, -1 error
+constexpr int FlushDone = 0;
+constexpr int FlushPending = 1;
+
+// libpq returns 0 on success from PQsetClientEncoding / PQsetnonblocking
+constexpr int PqOk = 0;
+// PQsetnonblocking's flag is an int, not a bool
+constexpr int PqNonBlocking = 1;
+
+// decimal digits a double keeps on a round trip
+constexpr size_t MaxDoubleDigits = size_t(std::numeric_limits<double>::digits10);
+
+}
 
 static string trimRight(string s)
 {
@@ -19,7 +49,7 @@ static string connQuote(string const& v)
 {
     bool need = v.empty();
     for (char c: v) {
-        if (c == ' ' || c == '\'' || c == '\\' || c == '=') {
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '\'' || c == '\\' || c == '=') {
             need = true;
             break;
         }
@@ -62,7 +92,7 @@ static string connInfo(SqlConfig const& cfg)
 static string translate(string const& sql)
 {
     string out;
-    out.reserve(sql.size() + 8);
+    out.reserve(sql.size());
     int params = 0;
     size_t i = 0;
     auto const n = sql.size();
@@ -172,13 +202,13 @@ static SqlValue cell(PGresult* res, int row, int col)
     auto len = size_t(PQgetlength(res, row, col));
     string text(ptr, len);
     switch (PQftype(res, col)) {
-    case 16: // bool
+    case OidBool:
         cell.kind = SqlValue::Kind::Bool;
         cell.i = text == "t" ? 1 : 0;
         return cell;
-    case 20: // int8
-    case 21: // int2
-    case 23: // int4
+    case OidInt8:
+    case OidInt2:
+    case OidInt4:
     {
         int64_t v = 0;
         auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
@@ -189,8 +219,8 @@ static SqlValue cell(PGresult* res, int row, int col)
         }
         break;
     }
-    case 700: // float4
-    case 701: // float8
+    case OidFloat4:
+    case OidFloat8:
     {
         char* end = nullptr;
         auto d = std::strtod(text.c_str(), &end);
@@ -201,7 +231,7 @@ static SqlValue cell(PGresult* res, int row, int col)
         }
         break;
     }
-    case 1700: // numeric
+    case OidNumeric:
     {
         size_t digits = 0;
         size_t trailingZeros = 0;
@@ -222,7 +252,7 @@ static SqlValue cell(PGresult* res, int row, int col)
                 trailingZeros = 0;
             }
         }
-        if (digits - trailingZeros <= 15) {
+        if (digits - trailingZeros <= MaxDoubleDigits) {
             char* end = nullptr;
             auto d = std::strtod(text.c_str(), &end);
             if (end == text.c_str() + text.size()) {
@@ -233,7 +263,7 @@ static SqlValue cell(PGresult* res, int row, int col)
         }
         break;
     }
-    case 17: // bytea
+    case OidBytea:
     {
         string bytes;
         if (text.size() >= 2 && text[0] == '\\' && text[1] == 'x') {
@@ -310,14 +340,14 @@ PgAsync::PgAsync(Loop* loop, SqlConfig const& cfg) : loop(loop)
         }
         Raise("Could not open db '{}:{}' => '{}'", cfg.type, cfg.db, err);
     }
-    if (PQsetClientEncoding(pg, "UTF8") != 0) {
+    if (PQsetClientEncoding(pg, "UTF8") != PqOk) {
         string err = connError(pg);
         PQfinish(pg);
         pg = nullptr;
         Raise("Could not open db '{}:{}' => could not set client_encoding to UTF8: '{}'",
               cfg.type, cfg.db, err);
     }
-    if (PQsetnonblocking(pg, 1) != 0) {
+    if (PQsetnonblocking(pg, PqNonBlocking) != PqOk) {
         string err = connError(pg);
         PQfinish(pg);
         pg = nullptr;
@@ -398,7 +428,7 @@ void PgAsync::start(Job& job)
         }
     }
     if (!PQsendQueryParams(pg, query.c_str(), int(job.params.size()), nullptr,
-                           values.data(), nullptr, nullptr, 0)) {
+                           values.data(), nullptr, nullptr, ResultFormatText)) {
         Raise("Could not execute '{}' => '{}'", job.sql, connError(pg));
     }
     int fd = PQsocket(pg);
@@ -409,7 +439,7 @@ void PgAsync::start(Job& job)
     if (rc < 0) {
         Raise("Could not execute '{}' => '{}'", job.sql, connError(pg));
     }
-    int events = Loop::Read | (rc == 1 ? Loop::Write : 0);
+    int events = Loop::Read | (rc == FlushPending ? Loop::Write : 0);
     poll = loop->StartPoll(fd, events, [this](int, int status, int revents) {
         onEvents(status, revents);
     });
@@ -443,7 +473,7 @@ void PgAsync::onWritable()
     if (rc < 0) {
         Raise("Could not execute '{}' => '{}'", current->sql, connError(pg));
     }
-    if (rc == 0) {
+    if (rc == FlushDone) {
         loop->UpdatePoll(poll, Loop::Read);
     }
 }
@@ -465,8 +495,15 @@ void PgAsync::onReadable()
         } clearer{res};
         auto status = PQresultStatus(res);
         if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
+            if (status == PGRES_COPY_IN || status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+                Raise("Could not execute '{}' => COPY is not supported ({})",
+                      current->sql, PQresStatus(status));
+            }
             if (current->error.empty()) {
                 current->error = trimRight(PQresultErrorMessage(res));
+                if (current->error.empty()) {
+                    current->error = PQresStatus(status);
+                }
             }
             continue;
         }
