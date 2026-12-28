@@ -2,8 +2,7 @@
 #include "radapter/http_handler.hpp"
 #include "radapter/qmlcore.hpp"
 #include "builtin.hpp"
-#include <fstream>
-#include <iterator>
+#include "utils.hpp"
 
 // A QML component compiled to a browser page and served over HttpServer. This
 // worker needs no GUI: it never instantiates QML, only compiles it with the
@@ -196,11 +195,9 @@ public:
         appJs = qmlcore::CompilePage(config.url);
         Info("page {} compiled ({} bytes of JS)", component, appJs.size());
         if (!config.theme.value.empty()) {
-            std::ifstream css(config.theme.value, std::ios::binary);
-            if (!css) {
+            if (!detail::ReadWholeFile(config.theme.value, theme)) {
                 Raise("theme {} cannot be read", config.theme.value);
             }
-            theme.assign(std::istreambuf_iterator<char>(css), std::istreambuf_iterator<char>());
             Info("theme {} ({} bytes of CSS)", config.theme.value, theme.size());
         }
     }

@@ -1,6 +1,7 @@
 #pragma once
 #include "radapter/common.hpp"
 #include <cerrno>
+#include <cstdio>
 
 namespace radapter::detail {
 inline bool IsWouldBlock(int err) {
@@ -9,6 +10,22 @@ inline bool IsWouldBlock(int err) {
 #else
     return err == EAGAIN;
 #endif
+}
+
+inline bool ReadWholeFile(std::string const& path, std::string& out) {
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) {
+        return false;
+    }
+    out.clear();
+    char buf[64 * 1024];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), file)) > 0) {
+        out.append(buf, n);
+    }
+    bool ok = !std::ferror(file);
+    std::fclose(file);
+    return ok;
 }
 }
 

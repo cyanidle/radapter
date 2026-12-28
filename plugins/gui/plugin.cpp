@@ -11,7 +11,7 @@
 #include <QSocketNotifier>
 #include <QJsonDocument>
 #include <QFile>
-#include <iostream>
+#include <cstdio>
 #include <memory>
 #include <unordered_map>
 
@@ -211,7 +211,7 @@ void startRecording(Instance* inst, string const& path) {
             }
             f.write(data);
         } catch (std::exception& e) {
-            std::cerr << "# --gui-record: save error: " << e.what() << std::endl;
+            fmt::print(stderr, "# --gui-record: save error: {}\n", e.what());
         }
     };
     RecordingConnections conns;

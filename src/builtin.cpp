@@ -10,7 +10,6 @@
 #include "glua/glua.hpp"
 #include "lua.hpp"
 #include <exception>
-#include <fstream>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

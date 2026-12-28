@@ -8,10 +8,10 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -61,13 +61,13 @@ static std::string executablePath() {
 // rebuilt) executable. POSIX only; returns only on failure.
 static void reexec() {
 #ifdef _WIN32
-    std::cerr << "# Re-exec is not supported on this platform" << std::endl;
+    fmt::print(stderr, "# Re-exec is not supported on this platform\n");
 #else
     auto exe = executablePath();
     std::vector<char*> a;
     for (auto& s : g_argv) a.push_back(const_cast<char*>(s.c_str()));
     a.push_back(nullptr);
-    std::cerr << "# Re-exec: " << exe << std::endl;
+    fmt::print(stderr, "# Re-exec: {}\n", exe);
     execv(exe.c_str(), a.data());
     std::perror("# Re-exec failed");
 #endif
@@ -180,7 +180,7 @@ public:
         if (gui && gui->hasApplication()) {
             if (auto recPath = config->cli.present<std::string>("gui-record")) {
                 gui->startRecording(inst.get(), *recPath);
-                std::cerr << "# --gui-record: recording to " << *recPath << std::endl;
+                fmt::print(stderr, "# --gui-record: recording to {}\n", *recPath);
             }
         }
 
@@ -190,7 +190,7 @@ public:
 
         if (config->cli.is_used("schema")) {
             auto only = config->cli.get<std::vector<std::string>>("schema");
-            std::cerr << JsonOf(inst->GetSchemas(only), true) << std::endl;
+            fmt::print(stderr, "{}\n", JsonOf(inst->GetSchemas(only), true));
             std::exit(0);
         }
 
@@ -234,7 +234,7 @@ public:
                 loop->StartTimer(1000, [this, gui, path]{
                     auto err = gui->replayFile(inst.get(), path, 1.0);
                     if (!err.empty()) {
-                        std::cerr << "# --gui-replay error: " << err << std::endl;
+                        fmt::print(stderr, "# --gui-replay error: {}\n", err);
                     }
                     inst->Shutdown();
                 });
@@ -276,15 +276,14 @@ public:
 
     bool reload() {
         if (auto cmd = config->cli.present("pre-reload")) {
-            std::cerr << "# Pre-reload: " << *cmd << std::endl;
+            fmt::print(stderr, "# Pre-reload: {}\n", *cmd);
             if (int rc = std::system(cmd->c_str())) {
-                std::cerr << "# Pre-reload command failed (exit " << rc
-                          << "), keeping current instance" << std::endl;
+                fmt::print(stderr, "# Pre-reload command failed (exit {}), keeping current instance\n", rc);
                 return false;
             }
         }
         execOnReload = config->cli["reload-exec"] == true;
-        std::cerr << (execOnReload ? "# Restart..." : "# Hot reload...") << std::endl;
+        fmt::print(stderr, "{}\n", execOnReload ? "# Restart..." : "# Hot reload...");
         wantReload = true;
         inst->Shutdown();
         return true;
@@ -306,16 +305,14 @@ int main (int argc, char **argv) try {
         string err;
         auto* handle = radapter::OpenPluginLibrary("radapter_gui", &err);
         if (!handle) {
-            std::cerr << "Error: --gui is unavailable: could not load the radapter_gui plugin:\n"
-                      << err << std::endl;
+            fmt::print(stderr, "Error: --gui is unavailable: could not load the radapter_gui plugin:\n{}\n", err);
             return 1;
         }
         using GetDriver = radapter::GuiDriver const*(*)();
         auto getDriver = reinterpret_cast<GetDriver>(
             radapter::PluginLibrarySymbol(handle, "radapter_gui_driver"));
         if (!getDriver || !(gui = getDriver())) {
-            std::cerr << "Error: the radapter_gui plugin does not export radapter_gui_driver"
-                      << std::endl;
+            fmt::print(stderr, "Error: the radapter_gui plugin does not export radapter_gui_driver\n");
             return 1;
         }
         gui->initApplication(argc, argv);
@@ -412,13 +409,12 @@ int main (int argc, char **argv) try {
     try {
         cli.parse_args(args);
     } catch (std::exception& e) {
-        std::cerr << "Error: " << e.what() << std::endl;
-        std::cerr << cli << std::endl;
+        fmt::print(stderr, "Error: {}\n{}\n", e.what(), cli.usage());
         return 1;
     }
     if (cli.is_used("plugin-dirs")) {
         for (auto const& dir: radapter::PluginSearchDirs()) {
-            std::cout << dir << '\n';
+            fmt::print("{}\n", dir);
         }
         return 0;
     }
@@ -437,9 +433,9 @@ int main (int argc, char **argv) try {
         for (auto& dir: watch_dirs) {
             auto id = watcher->addWatch(dir, &*listener, true);
             if (id < 0) {
-                std::cerr << "# WARN: could not watch: " << dir << ": " << Errors::Log::getLastErrorLog() << std::endl;
+                fmt::print(stderr, "# WARN: could not watch: {}: {}\n", dir, Errors::Log::getLastErrorLog());
             } else {
-                std::cerr << "# Watching directory: " << dir << std::endl;
+                fmt::print(stderr, "# Watching directory: {}\n", dir);
             }
         }
     }
@@ -453,7 +449,7 @@ int main (int argc, char **argv) try {
             try {
                 state = std::make_unique<AppState>(&cfg);
             } catch (std::exception& e) {
-                std::cerr << (g_reloading ? "# Hot reload error: " : "Critical: ") << e.what() << std::endl;
+                fmt::print(stderr, "{}{}\n", g_reloading ? "# Hot reload error: " : "Critical: ", e.what());
                 g_reloading = false;
                 state.reset();
                 return false;
@@ -484,7 +480,7 @@ int main (int argc, char **argv) try {
                         gui->exit(1);
                         return;
                     }
-                    std::cerr << "# Hot reload done." << std::endl;
+                    fmt::print(stderr, "# Hot reload done.\n");
                 };
                 gui->schedule(&runDeferred, nullptr);
             };
@@ -497,7 +493,7 @@ int main (int argc, char **argv) try {
             watcher->watch();
         }
         auto aboutId = gui->onAboutToQuit([](void*){
-            std::cerr << "# About to quit" << std::endl;
+            fmt::print(stderr, "# About to quit\n");
         }, nullptr);
         int rc = g_exited ? g_exit_code : gui->exec();
         // exit() returns from exec() before the final deferred deletes are
@@ -520,7 +516,7 @@ int main (int argc, char **argv) try {
         try {
             state = std::make_unique<AppState>(&cfg);
         } catch (std::exception& e) {
-            std::cerr << (g_reloading ? "# Hot reload error: " : "Critical: ") << e.what() << std::endl;
+            fmt::print(stderr, "{}{}\n", g_reloading ? "# Hot reload error: " : "Critical: ", e.what());
             return 1;
         }
         state->inst->GetLoop()->Run();
@@ -537,10 +533,10 @@ int main (int argc, char **argv) try {
             g_exit_code = code;
             break;
         }
-        std::cerr << "# Hot reload done." << std::endl;
+        fmt::print(stderr, "# Hot reload done.\n");
     }
     return g_exit_code;
 } catch (std::exception& exc) {
-    std::cerr << "Critical: " << exc.what() << std::endl;
+    fmt::print(stderr, "Critical: {}\n", exc.what());
     return 1;
 }

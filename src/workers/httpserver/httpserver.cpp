@@ -4,14 +4,13 @@
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
 #include "builtin.hpp"
+#include "utils.hpp"
 #include "../../uv.hpp"
 #include <llhttp.h>
 #include <array>
 #include <cctype>
 #include <deque>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -518,14 +517,12 @@ class HttpServer : public Worker {
             write(st, http::Response::text("not found: " + req.path + "\n", 404), headOnly);
             return;
         }
-        std::ifstream file(resolved, std::ios::binary);
-        if (!file) {
+        http::Response response;
+        if (!detail::ReadWholeFile(resolved.string(), response.body)) {
             write(st, http::Response::text("cannot open the file\n", 500), headOnly);
             return;
         }
-        http::Response response;
         response.contentType = ContentType(resolved.string());
-        response.body.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         Info("{} {} -> {} bytes", req.method, req.path, response.body.size());
         write(st, response, headOnly);
     }

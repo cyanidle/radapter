@@ -1,12 +1,11 @@
 #include "radapter/qmlcore.hpp"
 #include "radapter/logs.hpp"
 #include "embed/embedded.hpp"
+#include "utils.hpp"
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <set>
@@ -1015,11 +1014,10 @@ public:
         if (ec) Raise("qmlcore: no such page source: {}", path);
         if (visited.count(canonical)) return;
         visited.insert(canonical);
-        std::ifstream file(path, std::ios::binary);
-        if (!file) {
+        std::string source;
+        if (!detail::ReadWholeFile(path, source)) {
             Raise("qmlcore: cannot read {}", path);
         }
-        std::string source{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
         auto name = entryName.empty() ? fs::path(path).stem().string() : entryName;
         modules.push_back(Compile(source, name));
         for (auto& dir: importedDirs(source)) addDir(dir, fs::path(path).parent_path());
