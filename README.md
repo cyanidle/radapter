@@ -114,7 +114,7 @@ present.
 
 `scripts/static-packages.sh` builds the fully static executables
 (linux-x86_64, linux-aarch64) into `out/{amd64,aarch64}/radapter` — see
-[Static builds](#static-builds) and [Packaging (DEB)](#packaging-deb).
+[Static builds](#static-builds) and [Distributions](#distributions).
 
 SQL and CAN backends are builtin plugins linked statically into `radapter-sdk`. Configure
 which ones to include with semicolon-separated lists:
@@ -125,7 +125,7 @@ which ones to include with semicolon-separated lists:
 Excluded plugins are not compiled and their dependencies (sqlite3) are not required.
 libpq is its own plugin (`plugins/pq`, `-D RADAPTER_PQ=ON` — the default): compiled into
 the executable with the other stock plugins, a runtime plugin when `pq` is left out of
-`RADAPTER_STATIC_PLUGINS`, and as `radapter-libpq` by the packaging scripts.
+`RADAPTER_STATIC_PLUGINS`.
 Runtime (`load_plugin`) plugins can register extra backends with
 `radapter::RegisterSqlBackend` / `radapter::RegisterCanBackend`
 (`include/radapter/sql.hpp`, `include/radapter/can.hpp`).
@@ -133,38 +133,36 @@ Runtime (`load_plugin`) plugins can register extra backends with
 The `--gui`, `--gui-no-auto-quit`, `--gui-record`, and `--gui-replay` flags are accepted
 by every build, but a headless one rejects them with an error saying so.
 
-## Packaging (DEB)
+## Distributions
 
-The shipped distribution is assembled in Docker, per architecture (`amd64`, `arm64`).
-`scripts/packages.sh` leaves everything under its deploy name in `out/<arch>/`
-(`<arch>` = `amd64`, `aarch64`), so copying a file where it belongs needs no rename:
+The distribution binaries are built in Docker by `scripts/packages.sh` (per
+architecture, `PLATFORMS="amd64 arm64"`) and published by the `Distributions`
+GitHub workflow (`.github/workflows/distributions.yml`): a workflow artifact on
+every push to `main`, and release assets on `v*` tags. The files land in `out/`
+directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |
 |---|---|---|
-| `radapter` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
-| `libradapter_gui.so` | Qt GUI runtime plugin → `/usr/lib/radapter/plugins/` | `scripts/Dockerfile.gui` (ubuntu:24.04, the Qt the DEB depends on) |
-| `libradapter_pq.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
-| `libradapter_ros_jazzy.so` | ROS 2 Jazzy runtime plugin | `scripts/Dockerfile.ros` (ros:jazzy) |
-| `out/radapter_<version>_{amd64,arm64}.deb` | the executable plus the three plugins under `/usr/lib/radapter/plugins/` (deploy names) | assembled from the above |
+| `radapter-linux-x86_64`, `radapter-linux-aarch64` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie, LTO, mimalloc) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
+| `libradapter_gui-linux-x86_64.so`, `libradapter_gui-linux-aarch64.so` | Qt GUI runtime plugin | `scripts/Dockerfile.gui` (ubuntu:24.04) |
+| `libradapter_pq-linux-x86_64.so`, `libradapter_pq-linux-aarch64.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
 
-Plugins are looked up by the metadata in their file (`find_plugin("radapter",
-"radapter_ros")` → `libradapter_ros_jazzy.so`), so the deploy names carry the
-distribution variant without breaking `load_plugin`.
+Plugins are found by the metadata embedded in their file (type, name,
+architecture, ABI minor), so the file names are free to carry the distribution
+variant; a plugin built for another architecture or ABI is skipped, never loaded.
 
-`radapter` is fully static; Qt (glibc), libpq and ROS 2 are loaded at runtime through
-solo. Every plugin is an ordinary glibc DSO: its image builds the shared SDK
-(`-DRADAPTER_SDK_ONLY=ON` plus the plugin's option) and links the plugin against it, so
-libstdc++/libgcc/libc load from the host like for any glibc library. At load time solo
-binds the plugin's SDK symbols to the static executable and its libc symbols through its
-glibc bridge; the executable's own musl libc and libstdc++ are never handed to a plugin.
+`radapter` is fully static; the Qt GUI and libpq plugins are glibc DSOs loaded at
+runtime through solo. Every plugin is an ordinary glibc DSO: its image builds the shared
+SDK (`-DRADAPTER_SDK_ONLY=ON` plus the plugin's option) and links the plugin against it,
+so libstdc++/libgcc/libc load from the host like for any glibc library. At load time
+solo binds the plugin's SDK symbols to the static executable and its libc symbols
+through its glibc bridge; the executable's own musl libc and libstdc++ are never handed
+to a plugin.
 
 ```bash
 scripts/packages.sh                     # all artifacts, amd64 + arm64 -> out/
 PLATFORMS=amd64 scripts/packages.sh     # one architecture
 ```
-
-`scripts/make-deb.sh <out-dir> <root-dir> <name> <version> <arch> <depends> <description>`
-builds a DEB from a staged directory tree.
 
 For local development builds, install with `cmake --install build --prefix /usr`.
 A normal glibc build can link `radapter-sdk` dynamically, embed it in your own
@@ -401,9 +399,9 @@ the glibc SDK build: `-DRADAPTER_TEST_PLUGIN=<sdk-build>/bin/libradapter_test_pl
 
 `scripts/static-packages.sh [linux-x86_64] [linux-aarch64]` builds the static
 executables into `out/<arch>/radapter` (`amd64`, `aarch64`; build trees under
-`out/static-build/`); the plugins are
-built separately against a glibc SDK (`scripts/Dockerfile.gui` for the Qt plugin on
-ubuntu:24.04 — the Qt the DEB depends on; `Dockerfile.libpq`, `Dockerfile.ros`):
+`out/static-build/`) with LTO and mimalloc, unstripped; the plugins are built
+separately against a glibc SDK (`scripts/Dockerfile.gui` for the Qt plugin on
+ubuntu:24.04, `scripts/Dockerfile.libpq`):
 
 | Target | Output | Toolchain |
 |---|---|---|

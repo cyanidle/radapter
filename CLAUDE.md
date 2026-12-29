@@ -54,7 +54,8 @@ archives (`ar qcT`: an index over the objects instead of copies); the static SDK
 musl build, whose static SDK only feeds its executable, is exempt).
 
 All arm64 builds are true cross-compiles on the build host, never emulated; toolchains
-live in `cmake/toolchain/`. Static releases link mimalloc (`RADAPTER_MIMALLOC=ON`).
+live in `cmake/toolchain/`. Static releases link mimalloc (`RADAPTER_MIMALLOC=ON`) and
+are built with LTO (`RADAPTER_LTO=ON`, `scripts/static-packages.sh`).
 Plugins are ordinary libstdc++ C++ (no libc++ anywhere).
 
 System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for the GUI
@@ -73,28 +74,23 @@ plugins. Cross builds reuse the host-built tools (`radapter-embed`) from a separ
 build dir (`$HOST_BUILD`, default `out/static-build/host`); `scripts/host-embed-tool.sh`
 builds that tool (the arm64 plugin images call it too and pass `-DRADAPTER_EMBED_TOOL`).
 
-### DEB packaging
+### Distributions
 
-Distribution artifacts are assembled in Docker by `scripts/packages.sh` (per arch:
-`PLATFORMS="amd64 arm64"`). Everything lands under its deploy name in
-`out/<arch>/` (`amd64`, `aarch64`; only the Alpine sysroot lives beside it):
-`radapter`, `libradapter_gui.so`, `libradapter_pq.so`, `libradapter_ros_jazzy.so`, plus
-one `radapter` DEB per architecture (`out/radapter_<version>_<deb-arch>.deb`) bundling
-the executable and the gui/libpq plugins under `/usr/lib/radapter/plugins/` with the same
-names. The ROS 2 plugin is a project of its own (it pulls in the ROS runtime): it is
-built and staged as a separate artifact, never packaged into the DEB.
-`scripts/make-deb.sh` turns a staged root into a DEB.
+The distribution binaries (no packages) are built in Docker by `scripts/packages.sh`
+(per arch: `PLATFORMS="amd64 arm64"`) and published by
+`.github/workflows/distributions.yml` (artifact on push to `main`, release assets on
+`v*` tags). They land in `out/` under their release names, unstripped:
+`radapter-linux-{x86_64,aarch64}` (static musl, LTO, mimalloc),
+`libradapter_gui-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
+The ROS 2 plugin is a project of its own and not part of the distributions.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
   built on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
-  (`scripts/alpine-sysroot.sh`).
-- `scripts/Dockerfile.gui` — the `radapter_gui` Qt plugin on ubuntu:24.04, the Qt the
-  DEB depends on.
+  (`scripts/alpine-sysroot.sh`); `scripts/static-packages.sh` adds LTO and mimalloc.
+- `scripts/Dockerfile.gui` — the `radapter_gui` Qt plugin on ubuntu:24.04.
 - `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
   the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
   fetched from source (focal's OpenSSL 1.1 is too old for it).
-- `scripts/Dockerfile.ros` — `plugins/ros` built on ros:jazzy (separate artifact; the
-  plugin target is `EXCLUDE_FROM_ALL`, someone builds it on demand).
   Each plugin image builds the shared SDK (`-DRADAPTER_SDK_ONLY=ON` plus the plugin's
   own option) and links its plugin against it like any glibc DSO: libstdc++/libgcc/libc
   load from the host, SDK symbols resolve from the static exe through solo, and solo's
@@ -112,8 +108,8 @@ built and staged as a separate artifact, never packaged into the DEB.
   when those dev packages are found at configure time and builds headless otherwise;
   `ON` requires them and fails the configure (naming the missing components) without
   them; `OFF` forces headless. Every configure prints the resolved build kind, the
-  setting, and the found/missing Qt GUI components. Package builds always pass
-  `ON`/`OFF` explicitly — `AUTO` would let the host's Qt decide the DEB variant. The
+  setting, and the found/missing Qt GUI components. Distribution builds always pass
+  `ON`/`OFF` explicitly — `AUTO` would let the build host's Qt decide the variant. The
   `RADAPTER_MUSL` build ignores it: that core links no Qt and the GUI plugin is built
   separately with `RADAPTER_SDK_ONLY=ON`.
 - `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (src/embed/embed_tool.cpp) for

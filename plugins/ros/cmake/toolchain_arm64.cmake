@@ -1,8 +1,7 @@
 # CMake toolchain for cross-compiling radapter + radapter_ros for aarch64.
-# Used by scripts/Dockerfile.ros (cross-builder stage) and by the
-# build_ros_plugin --cross arm64 script inside the DevContainer.
+# Used by the build_ros_plugin --cross arm64 script inside the DevContainer.
 #
-# Sysroot layout (populated by the Dockerfile):
+# Sysroot layout:
 #   /sysroot/lib               target-arch system libs
 #   /sysroot/usr/lib           target-arch Qt6 + system dev libs
 #   /sysroot/usr/include       target-arch headers

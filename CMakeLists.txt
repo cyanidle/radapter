@@ -445,7 +445,7 @@ endif()
 
 install(TARGETS radapter-sdk EXPORT radapter-config COMPONENT radapter_runtime)
 # Component-install is on, so the SDK headers must be named explicitly or they
-# land in Unspecified and are dropped from the engine DEB.
+# land in Unspecified and are dropped from the install.
 install(DIRECTORY include/radapter DESTINATION include COMPONENT radapter_runtime)
 install(FILES ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp DESTINATION include/radapter
     COMPONENT radapter_runtime)
@@ -564,8 +564,8 @@ set(RADAPTER_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
 
 if (RADAPTER_ROS2)
-    # a separate distribution: built on demand (--target radapter_ros), never by the
-    # default build, and not part of the DEB
+    # a project of its own: built on demand (--target radapter_ros), never by the
+    # default build, and not part of the distribution binaries
     add_subdirectory(plugins/ros EXCLUDE_FROM_ALL)
 endif()
 

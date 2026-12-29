@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the fully static radapter executables (static-pie: no interpreter, no
-# shared libraries, a dynamic section that carries the SDK API for plugins):
+# shared libraries, a dynamic section that carries the SDK API for plugins;
+# LTO + mimalloc, unstripped):
 #   linux-x86_64    musl + Alpine static libstdc++, native clang
 #   linux-aarch64   musl + Alpine static libstdc++, cross-compiled with clang
 #
@@ -46,6 +47,7 @@ configure_build() {
         -DCMAKE_BUILD_TYPE=Release \
         -DCPM_SOURCE_CACHE="$CPM_CACHE" \
         -DRADAPTER_STATIC=ON \
+        -DRADAPTER_LTO=ON \
         "$@"
 }
 
