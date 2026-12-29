@@ -8,6 +8,7 @@
 #include "radapter/utils.hpp"
 #include "../wire.hpp"
 #include <libwebsockets.h>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -18,8 +19,10 @@
 #include <json_view/dump.hpp>
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #else
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -111,6 +114,9 @@ struct Session {
 // lws's handles; the reaper keeps this block (and the pcontext slot) alive.
 struct LwsCtx {
     lws_context* ctx = nullptr;
+    // info.pcontext target: lws writes NULL here once the context is fully
+    // destroyed (which a foreign loop defers until its uv handles have closed)
+    lws_context* finalize = nullptr;
     Owner* owner = nullptr;
     Loop* loop = nullptr;
     Instance* inst = nullptr;
@@ -199,18 +205,35 @@ static lws_protocols const* lwsProtocols() {
 static void scheduleReap(std::shared_ptr<LwsCtx> const& state) {
     if (!state || !state->ctx) return;
     state->loop->Post([state] {
-        if (!state->ctx) return;
+        if (!state->finalize) return;
         lws_context_destroy(state->ctx);
-        if (!state->ctx) return;
+        if (!state->finalize) return;
         if (++state->reapTries > 1000) {
             fmt::print(stderr, "radapter: websocket {}: lws context was not released\n", state->name);
             return;
         }
         state->loop->StartTimer(5, [state] {
-            if (!state->ctx) return;
+            if (!state->finalize) return;
             lws_context_destroy(state->ctx);
-            if (state->ctx) scheduleReap(state);
+            if (state->finalize) scheduleReap(state);
         });
+    });
+}
+
+// A context that failed to create still has its uv handles (and its log_cx)
+// on the foreign loop: lws finalizes it from its own close callbacks, so the
+// state has to outlive it until info.pcontext reports completion.
+static void reapFailedContext(std::shared_ptr<LwsCtx> const& state) {
+    if (!state || !state->loop) return;
+    auto loop = state->loop;
+    loop->Post([state, loop] {
+        if (!state->finalize) return;
+        if (++state->reapTries > 1000) {
+            fmt::print(stderr, "radapter: websocket {}: failed lws context was not released\n",
+                state->name);
+            return;
+        }
+        loop->StartTimer(5, [state] { reapFailedContext(state); });
     });
 }
 
@@ -237,6 +260,48 @@ static void initLwsLogging() {
     (void)once;
 }
 
+static bool fileReadable(string const& path) {
+    if (path.empty()) return true;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+// lws only reports a failed bind after partially creating its context, which
+// cannot be cleaned up on a foreign loop; detect a busy port beforehand
+static bool portBindable(string const& iface, uint16_t port) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    addrinfo* res = nullptr;
+    auto portStr = std::to_string(port);
+    if (getaddrinfo(iface.empty() ? nullptr : iface.c_str(), portStr.c_str(), &hints, &res) != 0) {
+        return true;
+    }
+    bool ok = true;
+    for (auto* ai = res; ai; ai = ai->ai_next) {
+        int fd = int(::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol));
+        if (fd < 0) {
+            continue;
+        }
+        int yes = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char const*>(&yes), sizeof(yes));
+        if (::bind(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
+            ok = false;
+        }
+#ifdef _WIN32
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+        break;
+    }
+    freeaddrinfo(res);
+    return ok;
+}
+
 static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsConfig const& config,
                                              string const& origin, string const& bindIface, int port, bool server) {
     initLwsLogging();
@@ -248,14 +313,23 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     state->logCx.lll_flags = LLL_ERR | LLL_WARN | LLL_NOTICE | LLL_INFO | LLL_DEBUG | LLL_USER
         | LLLF_LOG_CONTEXT_AWARE;
     state->logCx.opaque = state.get();
+    if (!fileReadable(config.cert_file.value) || !fileReadable(config.key_file.value)) {
+        std::free(owner);
+        state->owner = nullptr;
+        return state;
+    }
     lws_context_creation_info info{};
     info.log_cx = &state->logCx;
     info.port = port;
     info.protocols = lwsProtocols();
     info.user = owner;
     info.external_baggage_free_on_destroy = owner;
-    info.pcontext = &state->ctx;
-    info.options = LWS_SERVER_OPTION_LIBUV | LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+    state->finalize = reinterpret_cast<lws_context*>(1);
+    info.pcontext = &state->finalize;
+    // no DO_SSL_GLOBAL_INIT: lws would OPENSSL_cleanup() when the last context
+    // goes away, and OpenSSL cannot be re-initialized afterwards (so creating a
+    // new context, even a plain ws:// one, fails its SSL init)
+    info.options = LWS_SERVER_OPTION_LIBUV;
     void* loops[1] = { UvLoop(inst->GetLoop()) };
     info.foreign_loops = loops;
     info.count_threads = 1;
@@ -274,8 +348,10 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     }
     state->ctx = lws_create_context(&info);
     if (!state->ctx) {
-        std::free(owner);
+        // lws frees the owner itself (external_baggage_free_on_destroy) when the
+        // failed context is finally destroyed
         state->owner = nullptr;
+        reapFailedContext(state);
     }
     return state;
 }
@@ -292,7 +368,6 @@ public:
                "ws_server")
     {
         config = std::move(conf);
-        auto* owner = static_cast<Owner*>(std::calloc(1, sizeof(Owner)));
         string bind = config.host.value;
         string iface;
         if (!bind.empty() && bind != "0.0.0.0" && bind != "::" && bind != "*") {
@@ -303,6 +378,10 @@ public:
 #endif
             iface = bind;
         }
+        if (!portBindable(iface, config.port)) {
+            Raise("could not listen on: {}:{}", config.host.value, config.port);
+        }
+        auto* owner = static_cast<Owner*>(std::calloc(1, sizeof(Owner)));
         wsCtx = createContext(owner, inst, config, config.origin.value, iface, config.port, true);
         if (!wsCtx->ctx) {
             Raise("could not listen on: {}:{}", config.host.value, config.port);

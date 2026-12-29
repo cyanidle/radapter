@@ -784,7 +784,10 @@ foreach(test_file ${RADAPTER_TESTS})
         OR test_name STREQUAL "stdio" OR test_name STREQUAL "stdio_edge"
         OR test_name STREQUAL "instance_api" OR test_name STREQUAL "http_script"
         OR test_name STREQUAL "plugin_meta" OR test_name STREQUAL "builtins_edge"
-        OR test_name STREQUAL "local_edge" OR test_name STREQUAL "serial_edge")
+        OR test_name STREQUAL "local_edge" OR test_name STREQUAL "serial_edge"
+        OR test_name STREQUAL "process_edge"
+        OR test_name STREQUAL "httpserver_edge" OR test_name STREQUAL "http_edge"
+        OR test_name STREQUAL "websocket_edge")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
     endif()
     if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record")
