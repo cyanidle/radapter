@@ -77,9 +77,13 @@ builds that tool (the arm64 plugin images call it too and pass `-DRADAPTER_EMBED
 ### Distributions
 
 The distribution binaries (no packages) are built in Docker by `scripts/packages.sh`
-(per arch: `PLATFORMS="amd64 arm64"`) and published by
-`.github/workflows/distributions.yml` (artifact on push to `main`, release assets on
-`v*` tags). They land in `out/` under their release names, unstripped:
+(`PLATFORMS="amd64 arm64"`, `TARGETS="static gui libpq"`) and published by
+`.github/workflows/distributions.yml` — a matrix job per target and architecture, then
+a `publish` job that collects the artifacts (artifact on push to `main`, release assets
+on `v*` tags). `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
+type=gha` with a scope per target/arch, which keeps the image layers and the CPM source
+cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
+files land in `out/` under their release names, unstripped:
 `radapter-linux-{x86_64,aarch64}` (static musl, LTO, mimalloc),
 `libradapter_gui-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
 The ROS 2 plugin is a project of its own and not part of the distributions.

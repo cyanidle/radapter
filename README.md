@@ -147,11 +147,13 @@ by every build, but a headless one rejects them with an error saying so.
 
 ## Distributions
 
-The distribution binaries are built in Docker by `scripts/packages.sh` (per
-architecture, `PLATFORMS="amd64 arm64"`) and published by the `Distributions`
-GitHub workflow (`.github/workflows/distributions.yml`): a workflow artifact on
-every push to `main`, and release assets on `v*` tags. The files land in `out/`
-directly under their release names, unstripped:
+The distribution binaries are built in Docker by `scripts/packages.sh`
+(`PLATFORMS="amd64 arm64"`, `TARGETS="static gui libpq"`) and published by the
+`Distributions` GitHub workflow (`.github/workflows/distributions.yml`): one
+matrix job per target and architecture (the Docker layer cache and the CPM
+source cache are kept in the GitHub Actions cache, `DOCKER_CACHE=gha`), then a
+publish job — a workflow artifact on every push to `main`, and release assets on
+`v*` tags. The files land in `out/` directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |
 |---|---|---|
