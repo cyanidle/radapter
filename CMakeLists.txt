@@ -667,6 +667,13 @@ add_test(NAME exit_code
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/exit_code.cmake)
 set_tests_properties(exit_code PROPERTIES TIMEOUT 120)
 
+add_test(NAME cli
+    COMMAND ${CMAKE_COMMAND}
+        -DRADAPTER=$<TARGET_FILE:radapter>
+        -DGUI_BUILD=${RADAPTER_GUI_BOOL}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake)
+set_tests_properties(cli PROPERTIES TIMEOUT 60)
+
 add_test(NAME gui_help
     COMMAND ${CMAKE_COMMAND}
         -DRADAPTER=$<TARGET_FILE:radapter>
@@ -775,6 +782,10 @@ foreach(test_file ${RADAPTER_TESTS})
     if(test_name MATCHES "^can" OR test_name MATCHES "^modbus_"
         OR test_name STREQUAL "redis_mock" OR test_name STREQUAL "pq_mock")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
+    endif()
+    if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record")
+        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 60
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
     if(test_name MATCHES "^modbus_rtu$|^serial$")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 20)
