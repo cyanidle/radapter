@@ -682,7 +682,8 @@ vector<string> metadataNamedFiles(string const& name)
             }
             radapter::PluginMeta meta;
             if (!radapter::TryReadPluginMeta(file.string(), &meta)
-                || meta.name != name || meta.minor_version != radapter::VerMinor) {
+                || meta.name != name || meta.arch != radapter::Arch
+                || meta.minor_version != radapter::VerMinor) {
                 continue;
             }
             files.push_back(file.string());
