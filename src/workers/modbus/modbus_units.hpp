@@ -163,17 +163,22 @@ static vector<PreparedRegister> prepareReadableSorted(SingleTypeMap const& map, 
         meta.sizeOf = getSizeOf(reg.type);
         meta.packing = reg.packing;
         auto it = std::lower_bound(sorted.begin(), sorted.end(), meta, compareByIndex<PreparedRegister>);
-        if (it == sorted.end()) {
-            sorted.push_back(std::move(meta));
-        } else if (it->index == meta.index) {
+        if (it != sorted.end() && it->index == meta.index) {
             Raise("Index collision for registers '{}' and '{}' @ index {}",
                       it->key, k, it->index);
-        } else if (meta.index + meta.sizeOf/2 > it->index) {
+        }
+        if (it != sorted.end() && meta.index + meta.sizeOf/2 > it->index) {
             Raise("Register overlap of '{}' and '{}' @ index {} (+ {} > {})",
                       k, it->key, meta.index, meta.sizeOf / 2, it->index);
-        } else {
-            sorted.insert(it, std::move(meta));
         }
+        if (it != sorted.begin()) {
+            auto prev = std::prev(it);
+            if (prev->index + prev->sizeOf/2 > meta.index) {
+                Raise("Register overlap of '{}' and '{}' @ index {} (+ {} > {})",
+                          k, prev->key, prev->index, prev->sizeOf / 2, meta.index);
+            }
+        }
+        sorted.insert(it, std::move(meta));
     }
     return sorted;
 }
@@ -296,15 +301,20 @@ static PreparedWrites prepareWrites(RegistersMap const& map, bool include_read_o
             reg.sizeOf = getSizeOf(reg.type);
             auto it = std::lower_bound(regs.begin(), regs.end(),
                                        reg, compareByIndex<PreparedWriteRegister>);
-            if (it == regs.end()) {
-                regs.push_back(std::move(reg));
-            } else if (reg.index + reg.sizeOf/2 > it->index) {
+            if (it != regs.end() && reg.index + reg.sizeOf/2 > it->index) {
                 Raise("Register overlap of '{}' and '{}' @ index {} (+ {} > {})",
                           reg.key, it->key, reg.index,
                           reg.sizeOf/2, it->index);
-            } else {
-                regs.insert(it, std::move(reg));
             }
+            if (it != regs.begin()) {
+                auto prev = std::prev(it);
+                if (prev->index + prev->sizeOf/2 > reg.index) {
+                    Raise("Register overlap of '{}' and '{}' @ index {} (+ {} > {})",
+                              reg.key, prev->key, prev->index,
+                              prev->sizeOf/2, reg.index);
+                }
+            }
+            regs.insert(it, std::move(reg));
         }
         for (auto& r: regs) {
             result[r.key] = std::move(r);
@@ -346,10 +356,18 @@ template<typename T>
 static T parseWords(RegisterPacking packing, void const* val) {
     T v;
     std::memcpy(&v, val, sizeof(T));
-    if (packing.byte == big) {
-        return HostLittle ? byteswap(v) : v;
+    if ((packing.byte == big) != HostLittle) {
+        return v;
     }
-    return HostLittle ? v : byteswap(v);
+    if constexpr (sizeof(T) == 4) {
+        uint16_t words[2];
+        std::memcpy(words, &v, sizeof(words));
+        words[0] = byteswap(words[0]);
+        words[1] = byteswap(words[1]);
+        std::memcpy(&v, words, sizeof(words));
+        return v;
+    }
+    return byteswap(v);
 }
 
 //! data must contain register words in poll order; word packing is applied here
