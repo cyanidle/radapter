@@ -78,10 +78,12 @@ builds that tool (the arm64 plugin images call it too and pass `-DRADAPTER_EMBED
 
 The distribution binaries (no packages) are built in Docker by `scripts/packages.sh`
 (`PLATFORMS="amd64 arm64"`, `TARGETS="static gui libpq"`) and published by
-`.github/workflows/distributions.yml` — a matrix job per target and architecture, then
-a `publish` job that collects the artifacts: a workflow artifact plus a GitHub release
-with the binaries — the rolling tag `rolling` on every push to `main`, the `v*` tag on
-a version tag. `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
+`.github/workflows/distributions.yml` — on every push to `main`: the `test` job (a glibc
+build on the runner plus `ctest`) and the `dist` matrix (one docker build per target and
+architecture) as a test build with no artifacts; on a `v*` tag: the same `dist` matrix
+uploads its artifacts and the `publish` job collects them into a `radapter-distributions`
+workflow artifact and a GitHub release with the binaries. `DOCKER_CACHE=gha` makes the
+script pass `--cache-from/--cache-to
 type=gha` with a scope per target/arch, which keeps the image layers and the CPM source
 cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
 files land in `out/` under their release names, unstripped:

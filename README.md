@@ -149,12 +149,13 @@ by every build, but a headless one rejects them with an error saying so.
 
 The distribution binaries are built in Docker by `scripts/packages.sh`
 (`PLATFORMS="amd64 arm64"`, `TARGETS="static gui libpq"`) and published by the
-`Distributions` GitHub workflow (`.github/workflows/distributions.yml`): one
-matrix job per target and architecture (the Docker layer cache and the CPM
-source cache are kept in the GitHub Actions cache, `DOCKER_CACHE=gha`), then a
-publish job — a workflow artifact and a GitHub release with the binaries: the
-rolling tag `rolling` on every push to `main`, the `v*` tag on a version tag. The
-files land in `out/` directly under their release names, unstripped:
+`Distributions` GitHub workflow (`.github/workflows/distributions.yml`). A push
+to `main` runs the tests on the host build and a test build of every
+distribution binary without artifacts; a `v*` tag uploads the binaries as a
+workflow artifact and publishes them in a GitHub release. One matrix job per
+target and architecture; the Docker layer cache and the CPM source cache are
+kept in the GitHub Actions cache (`DOCKER_CACHE=gha`). The files land in `out/`
+directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |
 |---|---|---|

@@ -14,7 +14,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  test:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config \
+            libpq-dev libssl-dev libgl1 libegl1 \
+            qt6-base-dev qt6-declarative-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-templates \
+            qml6-module-qtquick-window qml6-module-qtquick-dialogs
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/CPM
+          key: cpm-${{ hashFiles('CMakeLists.txt', 'deps/CMakeLists.txt', 'deps/*.cmake', 'cmake/*.cmake') }}
+          restore-keys: cpm-
+
+      - name: Build
+        run: |
+          cmake -B build-ci -G Ninja -DCPM_SOURCE_CACHE="$HOME/.cache/CPM"
+          cmake --build build-ci -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build-ci --output-on-failure --timeout 300
+
+  dist:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -33,6 +64,7 @@ jobs:
         run: scripts/packages.sh
 
       - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           name: ${{ matrix.target }}-${{ matrix.arch }}
           path: |
@@ -41,7 +73,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: dist
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -64,13 +97,6 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'rolling' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'rolling' }}
-          body: >-
-            Built from ${{ github.sha }} (${{ github.ref_name }}).
-            Static musl executables (LTO, mimalloc) and the gui/pq plugins for
-            linux-x86_64 and linux-aarch64.
-          overwrite_files: true
           files: |
             out/radapter-linux-*
             out/libradapter_*-linux-*.so
