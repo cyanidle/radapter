@@ -249,15 +249,26 @@ endif()
 include(deps/StaticRuntime.cmake)
 radapter_setup_static_runtime()
 # After the runtime flags: the IPO probe must compile for the same target libc
-# and standard library as everything else.
+# and standard library as everything else. CMP0138 forwards CMAKE_<LANG>_FLAGS
+# to the probe project; without it a cross build links the host's crt/libc.
 if (RADAPTER_LTO)
-    include(CheckIPOSupported)
-    check_ipo_supported(RESULT radapter_ipo_ok OUTPUT radapter_ipo_error LANGUAGES C CXX)
-    if (NOT radapter_ipo_ok)
-        message(FATAL_ERROR "radapter: RADAPTER_LTO: the toolchain cannot do IPO: ${radapter_ipo_error}")
+    if (RADAPTER_MUSL)
+        # the probe project gets no CMAKE_EXE_LINKER_FLAGS (lld, -static-pie),
+        # so a cross probe links the host's crt; clang with lld does ThinLTO
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+        message(STATUS "radapter: LTO enabled")
+    else()
+        if (POLICY CMP0138)
+            cmake_policy(SET CMP0138 NEW)
+        endif()
+        include(CheckIPOSupported)
+        check_ipo_supported(RESULT radapter_ipo_ok OUTPUT radapter_ipo_error LANGUAGES C CXX)
+        if (NOT radapter_ipo_ok)
+            message(FATAL_ERROR "radapter: RADAPTER_LTO: the toolchain cannot do IPO: ${radapter_ipo_error}")
+        endif()
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+        message(STATUS "radapter: LTO enabled")
     endif()
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-    message(STATUS "radapter: LTO enabled")
 endif()
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
 include(deps/Ssl.cmake)
