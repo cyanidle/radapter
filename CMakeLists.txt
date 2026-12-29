@@ -34,6 +34,21 @@ option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
 option(RADAPTER_MUSL "Fully static musl + Alpine libstdc++ binary; plugins through solo (Clang only)" OFF)
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
 option(RADAPTER_LTO "Build with link-time optimization (LTO)" OFF)
+option(RADAPTER_COVERAGE "Instrument the engine, plugins and tests for code coverage (see scripts/coverage.sh)" OFF)
+
+if (RADAPTER_COVERAGE)
+    if (RADAPTER_MUSL)
+        message(FATAL_ERROR "radapter: RADAPTER_COVERAGE cannot be combined with RADAPTER_MUSL "
+            "(the profiling runtime does not link into the static-pie executable)")
+    endif()
+    if (RADAPTER_LTO)
+        message(FATAL_ERROR "radapter: RADAPTER_COVERAGE and RADAPTER_LTO are mutually exclusive")
+    endif()
+    if (NOT CMAKE_CXX_COMPILER_ID MATCHES "^(.*Clang|GNU)$")
+        message(FATAL_ERROR "radapter: RADAPTER_COVERAGE supports Clang (source-based) and GCC (gcov), "
+            "not ${CMAKE_CXX_COMPILER_ID}")
+    endif()
+endif()
 
 # The GUI capability is resolved here, before the plugin list, because the
 # default static plugin list includes gui only when the GUI build is on.
@@ -274,6 +289,22 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
 include(deps/Ssl.cmake)
 
 add_subdirectory(deps)
+
+# After the deps on purpose: the flags are directory properties, so the fetched
+# third-party libraries built above stay uninstrumented and only the SDK, the
+# plugins, the executable and the tests carry coverage counters.
+if (RADAPTER_COVERAGE)
+    if (CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
+        add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+        add_link_options(-fprofile-instr-generate)
+        set(RADAPTER_COVERAGE_KIND llvm CACHE INTERNAL "Coverage instrumentation flavour")
+    else()
+        add_compile_options(--coverage)
+        add_link_options(--coverage)
+        set(RADAPTER_COVERAGE_KIND gcov CACHE INTERNAL "Coverage instrumentation flavour")
+    endif()
+    message(STATUS "radapter: RADAPTER_COVERAGE=${RADAPTER_COVERAGE_KIND} instrumentation enabled")
+endif()
 
 get_build_identity(RADAPTER)
 

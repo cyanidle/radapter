@@ -93,6 +93,18 @@ build/bin/radapter tests/smoke.lua   # smoke test (self-checking, no hardware ne
 
 Set `CPM_SOURCE_CACHE=$HOME/.cache/CPM` to cache dependencies across builds.
 
+Code coverage of the test suite (Clang source-based, needs `llvm-profdata` and
+`llvm-cov`):
+
+```bash
+scripts/coverage.sh                  # configure build-coverage/, ctest, report in out/coverage/
+scripts/coverage.sh -R sql           # extra arguments go to ctest
+```
+
+It writes `out/coverage/summary.txt` (per-file line coverage), `lcov.info` and an
+HTML report in `out/coverage/html/`. The underlying switch is
+`-D RADAPTER_COVERAGE=ON` (not with `RADAPTER_MUSL`/`RADAPTER_LTO`).
+
 TLS is fetched and built in-tree as a slim AWS-LC when the system OpenSSL is not
 found. `RADAPTER_PREFER_SYSTEM_LIBS` defaults to `ON`: an installed OpenSSL (needs
 `libssl-dev`) and the other installed CPM dependencies are used when present, and a

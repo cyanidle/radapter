@@ -203,6 +203,14 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   every default-visibility definition that is not exported, and the version script is
   derived from the first link's symbols, so the SDK sections keep only the real API —
   the unreferenced std/fmt template copies that a non-LTO link leaves in them disappear.
+- `RADAPTER_COVERAGE` — instrument the SDK, the plugins, the executable and the tests
+  for code coverage (Clang source-based `-fprofile-instr-generate -fcoverage-mapping`,
+  GCC `--coverage`); the fetched deps stay uninstrumented. Rejected together with
+  `RADAPTER_MUSL` and `RADAPTER_LTO`. `scripts/coverage.sh [ctest args…]` configures
+  and builds `build-coverage/` with Clang, runs ctest with a per-process profraw
+  directory, merges and writes `out/coverage/{summary.txt,lcov.info,html/}`;
+  `LLVM_PROFILE_FILE=<dir>/%p-%m.profraw` is required when running instrumented
+  binaries by hand.
 - `RADAPTER_SQL_PLUGINS` (default `sqlite`) / `RADAPTER_CAN_PLUGINS` (default
   `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
   `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3)
