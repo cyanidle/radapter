@@ -124,7 +124,7 @@ and headless otherwise. Every configure reports the outcome, e.g.
 missing components; `-D RADAPTER_GUI=OFF` forces a headless build even when they are
 present.
 
-`scripts/static-packages.sh` builds the fully static executables
+`scripts/packages.sh static-native` builds the fully static executables
 (linux-x86_64, linux-aarch64) into `out/{amd64,aarch64}/radapter` — see
 [Static builds](#static-builds) and [Distributions](#distributions).
 
@@ -152,7 +152,10 @@ The distribution binaries are built in Docker by `scripts/packages.sh`
 `Distributions` GitHub workflow (`.github/workflows/distributions.yml`). A push
 to `main` runs the tests on the host build and a test build of every
 distribution binary without artifacts; a `v*` tag uploads the binaries as a
-workflow artifact and publishes them in a GitHub release. One matrix job per
+workflow artifact and publishes them in a GitHub release. The tag has to match
+`project(radapter VERSION ...)` in CMakeLists.txt; `scripts/release.sh [X.Y.Z]`
+bumps the version (default: current patch + 1), commits on `main`, tags
+`v<version>` and pushes both. One matrix job per
 target and architecture; the Docker layer cache and the CPM source cache are
 kept in the GitHub Actions cache (`DOCKER_CACHE=gha`). The files land in `out/`
 directly under their release names, unstripped:
@@ -413,7 +416,7 @@ the glibc SDK build: `-DRADAPTER_TEST_PLUGIN=<sdk-build>/bin/libradapter_test_pl
 
 ## Static builds
 
-`scripts/static-packages.sh [linux-x86_64] [linux-aarch64]` builds the static
+`scripts/packages.sh static-native [linux-x86_64] [linux-aarch64]` builds the static
 executables into `out/<arch>/radapter` (`amd64`, `aarch64`; build trees under
 `out/static-build/`) with LTO and mimalloc, unstripped; the plugins are built
 separately against a glibc SDK (`scripts/Dockerfile.gui` for the Qt plugin on

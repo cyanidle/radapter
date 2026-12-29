@@ -47,11 +47,11 @@ RUN --mount=type=cache,target=/cpm \
     if [ "$TARGETARCH" = arm64 ]; then \
         EXTRA_CMAKE_ARGS="-DRADAPTER_ALPINE_SYSROOT=/alpine -DRADAPTER_MUSL_UAPI_DIR=/usr/aarch64-linux-gnu/include" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
-            scripts/static-packages.sh linux-aarch64; \
+            scripts/packages.sh static-native linux-aarch64; \
     else \
         EXTRA_CMAKE_ARGS="-DRADAPTER_ALPINE_SYSROOT=/alpine" \
             OUT=/out BUILD_ROOT=/build CLANG=clang-21 CLANGXX=clang++-21 JOBS="$BUILD_JOBS" \
-            scripts/static-packages.sh linux-x86_64; \
+            scripts/packages.sh static-native linux-x86_64; \
     fi
 
 FROM scratch AS pkg

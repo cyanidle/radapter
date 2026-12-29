@@ -55,7 +55,7 @@ musl build, whose static SDK only feeds its executable, is exempt).
 
 All arm64 builds are true cross-compiles on the build host, never emulated; toolchains
 live in `cmake/toolchain/`. Static releases link mimalloc (`RADAPTER_MIMALLOC=ON`) and
-are built with LTO (`RADAPTER_LTO=ON`, `scripts/static-packages.sh`).
+are built with LTO (`RADAPTER_LTO=ON`, `scripts/packages.sh static-native`).
 Plugins are ordinary libstdc++ C++ (no libc++ anywhere).
 
 System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for the GUI
@@ -66,8 +66,8 @@ qml6-module-qtquick-controls`). TLS is fetched and built in-tree as small-aws-lc
 and the system copies of the CPM deps when installed, falling back to the fetch. Full list
 in README.md.
 
-`scripts/static-packages.sh [linux-x86_64] [linux-aarch64]` builds the fully static
-executables into `out/<arch>/radapter` (`amd64`, `aarch64`): musl + Alpine static
+`scripts/packages.sh static-native [linux-x86_64] [linux-aarch64]` builds the fully
+static executables into `out/<arch>/radapter` (`amd64`, `aarch64`): musl + Alpine static
 libstdc++ for both Linux targets (aarch64 cross-compiled with
 `cmake/toolchain/musl_aarch64.cmake`). The core builds no
 plugins. Cross builds reuse the host-built tools (`radapter-embed`) from a separate host
@@ -82,8 +82,11 @@ The distribution binaries (no packages) are built in Docker by `scripts/packages
 build on the runner plus `ctest`) and the `dist` matrix (one docker build per target and
 architecture) as a test build with no artifacts; on a `v*` tag: the same `dist` matrix
 uploads its artifacts and the `publish` job collects them into a `radapter-distributions`
-workflow artifact and a GitHub release with the binaries. `DOCKER_CACHE=gha` makes the
-script pass `--cache-from/--cache-to
+workflow artifact and a GitHub release with the binaries (the tag must match
+`project(radapter VERSION ...)` in CMakeLists.txt — `scripts/version.sh` prints it, the
+CI tag job compares them). `scripts/release.sh [X.Y.Z]` cuts a release: bumps the version
+in CMakeLists.txt (default: current patch + 1), commits on `main`, tags `v<version>` and
+pushes both. `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
 type=gha` with a scope per target/arch, which keeps the image layers and the CPM source
 cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
 files land in `out/` under their release names, unstripped:
@@ -93,7 +96,7 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
   built on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
-  (`scripts/alpine-sysroot.sh`); `scripts/static-packages.sh` adds LTO and mimalloc.
+  (`scripts/alpine-sysroot.sh`); `scripts/packages.sh static-native` adds LTO and mimalloc.
 - `scripts/Dockerfile.gui` — the `radapter_gui` Qt plugin on ubuntu:24.04.
 - `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
   the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
@@ -171,7 +174,7 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   `RADAPTER_MUSL_UAPI_DIR`) and an aarch64 Alpine sysroot; no gcc cross toolchain.
 - `RADAPTER_PREFER_SYSTEM_LIBS` (default `ON`) — use installed system libraries found by
   pkg-config/find_package and fall back to the CPM fetch; must be `OFF` for `RADAPTER_MUSL`
-  and for cross-compiles (`scripts/static-packages.sh` passes it explicitly).
+  and for cross-compiles (`scripts/packages.sh` passes it explicitly).
   Runtime plugins in the `RADAPTER_MUSL` build go through the solo ELF loader
   (`dlopen`/`dlsym` on the static executable): the exe registers exactly its SDK API
   symbols as the provider behind `libradapter-sdk.so`. The executable is a

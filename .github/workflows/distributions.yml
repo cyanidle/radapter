@@ -55,6 +55,17 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check the tag matches CMakeLists.txt
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          version="$(scripts/version.sh)"
+          if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match the project version $version in CMakeLists.txt" >&2
+            exit 1
+          fi
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Build ${{ matrix.target }} (${{ matrix.arch }})

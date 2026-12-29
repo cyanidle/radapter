@@ -1,23 +1,142 @@
 #!/usr/bin/env bash
-# Build the distribution binaries with Docker and stage them in out/, named with
-# their architecture suffix so the files are ready to upload as release assets:
+# The distribution binaries: the Docker builds (release assets) and the native
+# fully static musl executables.
+#
+# Docker build — TARGETS="static gui libpq", PLATFORMS="amd64 arm64":
+#   scripts/packages.sh
 #   out/radapter-linux-x86_64              static executable (musl, static-pie, LTO, mimalloc)
 #   out/radapter-linux-aarch64
 #   out/libradapter_gui-linux-x86_64.so    Qt GUI plugin (glibc DSO, loaded through solo)
 #   out/libradapter_gui-linux-aarch64.so
 #   out/libradapter_pq-linux-x86_64.so     libpq SQL plugin (glibc DSO, loaded through solo)
 #   out/libradapter_pq-linux-aarch64.so
-# The binaries are unstripped. Every plugin is built against a shared SDK
-# (RADAPTER_SDK_ONLY) on the glibc platform it will run on; only the core is
-# static. All arm64 builds are true cross builds on the build host (no emulation).
+# Unstripped. Every plugin is built against a shared SDK (RADAPTER_SDK_ONLY) on
+# the glibc platform it will run on; only the core is static. All arm64 builds
+# are true cross builds on the build host (no emulation). DOCKER_CACHE=gha
+# selects the GitHub Actions cache backend, one scope per target/arch; it keeps
+# the image layers and the CPM source cache of the Dockerfiles (the
+# `--mount=type=cache,target=/cpm` mounts) between workflow runs.
 #
-# Env: PLATFORMS="amd64 arm64", TARGETS="static gui libpq",
-#      DOCKER_CACHE=gha — the GitHub Actions cache backend, one scope per
-#      target/arch; it keeps the image layers and the CPM source cache of the
-#      Dockerfiles (the `--mount=type=cache,target=/cpm` mounts) between runs.
+# Native static build — used inside Dockerfile.static and for local builds:
+#   scripts/packages.sh static-native [linux-x86_64] [linux-aarch64]
+# Builds the fully static executables (musl + Alpine static libstdc++, LTO,
+# mimalloc, static-pie, unstripped) into ${OUT:-out}/<amd64|aarch64>/radapter;
+# build trees in ${BUILD_ROOT:-out/static-build}; the aarch64 cross build takes
+# the host tools (radapter-embed) from ${HOST_BUILD:-$BUILD_ROOT/host}, built on
+# demand. Configure points at the Alpine rootfs with RADAPTER_ALPINE_SYSROOT
+# (scripts/alpine-sysroot.sh creates one). Host tooling: clang/clang++
+# (CLANG, CLANGXX override), lld, python3, linux-libc-dev-arm64-cross (aarch64).
+# Extra CMake arguments can be passed in EXTRA_CMAKE_ARGS.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+native_static() {
+    OUT="${OUT:-$ROOT/out}"
+    BUILD_ROOT="${BUILD_ROOT:-$ROOT/out/static-build}"
+    HOST_BUILD="${HOST_BUILD:-$BUILD_ROOT/host}"
+    CLANG="${CLANG:-clang}"
+    CLANGXX="${CLANGXX:-clang++}"
+    CLANG="$(command -v "$CLANG")"
+    CLANGXX="$(command -v "$CLANGXX")"
+    CPM_CACHE="${CPM_SOURCE_CACHE:-$HOME/.cache/CPM}"
+    JOBS="${JOBS:-$(nproc)}"
+    read -r -a EXTRA_CMAKE_ARGS <<< "${EXTRA_CMAKE_ARGS:-}"
+
+    mkdir -p "$OUT" "$BUILD_ROOT"
+    local embed_tool="$HOST_BUILD/bin/radapter-embed"
+
+    configure_build() {
+        local dir=$1
+        shift
+        cmake -G Ninja -S "$ROOT" -B "$dir" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCPM_SOURCE_CACHE="$CPM_CACHE" \
+            -DRADAPTER_STATIC=ON \
+            -DRADAPTER_LTO=ON \
+            "$@"
+    }
+
+    build_host_tools() {
+        echo "=== host tools: radapter-embed -> $HOST_BUILD ==="
+        "$ROOT/scripts/host-embed-tool.sh" "$HOST_BUILD" \
+            -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX"
+    }
+
+    build_linux_x86_64() {
+        echo "=== linux-x86_64 (musl static) ==="
+        local dir="$BUILD_ROOT/linux-x86_64"
+        configure_build "$dir" \
+            -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
+            -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
+            -DRADAPTER_MUSL=ON \
+            -DRADAPTER_MIMALLOC=ON \
+            -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
+            -DRADAPTER_SQL_PLUGINS=sqlite \
+            "${EXTRA_CMAKE_ARGS[@]}"
+        cmake --build "$dir" --target radapter -j"$JOBS"
+        mkdir -p "$OUT/amd64"
+        cp "$dir/bin/radapter" "$OUT/amd64/radapter"
+    }
+
+    build_linux_aarch64() {
+        echo "=== linux-aarch64 (musl static, cross) ==="
+        local dir="$BUILD_ROOT/linux-aarch64"
+        local extra=()
+        if [ -n "${RADAPTER_MUSL_UAPI_DIR:-}" ]; then
+            extra+=("-DRADAPTER_MUSL_UAPI_DIR=$RADAPTER_MUSL_UAPI_DIR")
+        fi
+        configure_build "$dir" \
+            -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchain/musl_aarch64.cmake" \
+            -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" \
+            -DRADAPTER_JIT=ON -DRADAPTER_JIT_STATIC=ON \
+            -DRADAPTER_MUSL=ON \
+            -DRADAPTER_MIMALLOC=ON \
+            -DRADAPTER_PREFER_SYSTEM_LIBS=OFF \
+            -DRADAPTER_SQL_PLUGINS=sqlite \
+            -DRADAPTER_EMBED_TOOL="$embed_tool" \
+            "${extra[@]}" "${EXTRA_CMAKE_ARGS[@]}"
+        cmake --build "$dir" --target radapter -j"$JOBS"
+        mkdir -p "$OUT/aarch64"
+        cp "$dir/bin/radapter" "$OUT/aarch64/radapter"
+    }
+
+    local targets=("$@")
+    if [ ${#targets[@]} -eq 0 ]; then
+        targets=(linux-x86_64 linux-aarch64)
+    fi
+
+    local need_host=0
+    local t
+    for t in "${targets[@]}"; do
+        case "$t" in
+            linux-x86_64) ;;
+            linux-aarch64) need_host=1 ;;
+            *) echo "Unknown target: $t" >&2; exit 1 ;;
+        esac
+    done
+
+    if [ "$need_host" = 1 ]; then
+        build_host_tools
+    fi
+
+    for t in "${targets[@]}"; do
+        case "$t" in
+            linux-x86_64) build_linux_x86_64 ;;
+            linux-aarch64) build_linux_aarch64 ;;
+        esac
+    done
+
+    echo "=== done: $OUT ==="
+    ls -la "$OUT"
+}
+
+if [ "${1:-}" = "static-native" ]; then
+    shift
+    native_static "$@"
+    exit 0
+fi
+
 OUT="${OUT:-$ROOT/out}"
 PLATFORMS="${PLATFORMS:-amd64 arm64}"
 TARGETS="${TARGETS:-static gui libpq}"
