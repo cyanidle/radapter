@@ -300,7 +300,10 @@ public:
         }
         srv->self = nullptr;
 #ifndef _WIN32
+        // the destructor must not unlink the path again: a new server may have
+        // rebound the same socket name in the meantime
         ::unlink(srv->path.c_str());
+        srv->path.clear();
 #endif
         Worker::Destroy();
     }

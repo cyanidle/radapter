@@ -325,8 +325,14 @@ int serialSpeed(unsigned baud) {
 }
 
 int openSerial(SerialPort::Options const& opts) {
-    int mode = opts.read ? (opts.write ? O_RDWR : O_RDONLY) : (opts.write ? O_WRONLY : 0);
-    if (!mode) {
+    int mode;
+    if (opts.read && opts.write) {
+        mode = O_RDWR;
+    } else if (opts.read) {
+        mode = O_RDONLY;
+    } else if (opts.write) {
+        mode = O_WRONLY;
+    } else {
         Raise("serial port '{}': neither reading nor writing is enabled", opts.path);
     }
     int fd = ::open(opts.path.c_str(), mode | O_NOCTTY | O_NONBLOCK);

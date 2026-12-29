@@ -139,7 +139,7 @@ int builtin::api::Format(lua_State* L) {
         for (int i = idx; i <= top; ++i) {
             switch (lua_type(L, i)) {
             case LUA_TBOOLEAN: {
-                args.push_back(lua_toboolean(L, i));
+                args.push_back(lua_toboolean(L, i) != 0);
                 break;
             }
             case LUA_TNUMBER: {
@@ -238,6 +238,11 @@ int builtin::api::Get(lua_State* L) {
         if (ptr) {
             string_view part = k.substr(pos, ptr - pos);
             builtin::help::PushPathPart(L, part);
+            if (!lua_istable(L, -2)) {
+                lua_pop(L, 2);
+                lua_pushnil(L);
+                return 1;
+            }
             lua_rawget(L, -2);
             if (lua_isnil(L, -1)) {
                 return 1;
