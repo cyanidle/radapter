@@ -152,8 +152,9 @@ The distribution binaries are built in Docker by `scripts/packages.sh`
 `Distributions` GitHub workflow (`.github/workflows/distributions.yml`): one
 matrix job per target and architecture (the Docker layer cache and the CPM
 source cache are kept in the GitHub Actions cache, `DOCKER_CACHE=gha`), then a
-publish job — a workflow artifact on every push to `main`, and release assets on
-`v*` tags. The files land in `out/` directly under their release names, unstripped:
+publish job — a workflow artifact and a GitHub release with the binaries: the
+rolling tag `rolling` on every push to `main`, the `v*` tag on a version tag. The
+files land in `out/` directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |
 |---|---|---|
