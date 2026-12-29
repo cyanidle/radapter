@@ -1,7 +1,7 @@
 # radapter
 
 **NodeJS-style plumbing for industrial/embedded integration.**  
-Wire together Modbus, WebSocket, Redis, SQL, Serial, CAN, and QML GUI using short Lua scripts — with schema validation, async/await, and hot-reload.
+Wire together Modbus, WebSocket, Redis, SQL, Serial, CAN, and QML GUI using short Lua scripts — with schema validation, async/await, remote interactive debugging, and hot-reload.
 
 ## Why
 
