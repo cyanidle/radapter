@@ -97,6 +97,20 @@ bool jsonInt(jv::JsonView const& v, int* out)
     return false;
 }
 
+bool jsonString(jv::JsonView const& obj, std::string_view key, std::string* out)
+{
+    auto const* pair = obj.Find(key);
+    if (!pair || pair->value.GetType() != jv::t_string) {
+        return false;
+    }
+    auto value = pair->value.GetStringUnsafe();
+    if (value.empty()) {
+        return false;
+    }
+    *out = std::string(value);
+    return true;
+}
+
 bool parseMeta(std::string_view text, radapter::PluginMeta* out, std::string* error)
 {
     std::string copy(text);
@@ -119,37 +133,42 @@ bool parseMeta(std::string_view text, radapter::PluginMeta* out, std::string* er
         return false;
     }
     int format = 0;
-    if (!jsonInt(json["format"], &format) || format != radapter::PluginMetaFormat) {
+    auto const* formatPair = json.Find("format");
+    if (!formatPair || !jsonInt(formatPair->value, &format)
+        || format != radapter::PluginMetaFormat) {
         if (error) {
             *error = "unsupported plugin metadata format";
         }
         return false;
     }
-    auto name = json["name"];
-    auto category = json["category"];
-    int minor = 0;
-    if (name.GetType() != jv::t_string || name.GetStringUnsafe().empty()) {
+    radapter::PluginMeta meta;
+    if (!jsonString(json, "name", &meta.name)) {
         if (error) {
             *error = "plugin metadata has no name";
         }
         return false;
     }
-    if (category.GetType() != jv::t_string || category.GetStringUnsafe().empty()) {
+    if (!jsonString(json, "category", &meta.category)) {
         if (error) {
             *error = "plugin metadata has no category";
         }
         return false;
     }
-    if (!jsonInt(json["minor_version"], &minor)) {
+    if (!jsonString(json, "arch", &meta.arch)) {
+        if (error) {
+            *error = "plugin metadata has no arch";
+        }
+        return false;
+    }
+    auto const* minorPair = json.Find("minor_version");
+    if (!minorPair || !jsonInt(minorPair->value, &meta.minor_version)) {
         if (error) {
             *error = "plugin metadata has no minor_version";
         }
         return false;
     }
     if (out) {
-        out->name = std::string(name.GetStringUnsafe());
-        out->category = std::string(category.GetStringUnsafe());
-        out->minor_version = minor;
+        *out = std::move(meta);
     }
     return true;
 }
@@ -254,6 +273,12 @@ std::string radapter::FindPlugin(std::string_view category, std::string_view nam
             if (!name.empty() && m.name != name) {
                 if (log) {
                     log->Debug("plugins", "  {}: name '{}' does not match", file.string(), m.name);
+                }
+                continue;
+            }
+            if (m.arch != Arch) {
+                if (log) {
+                    log->Debug("plugins", "  {}: arch '{}' does not match {}", file.string(), m.arch, Arch);
                 }
                 continue;
             }

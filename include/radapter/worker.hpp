@@ -199,6 +199,7 @@ private:
     "{\"format\":" RADAPTER_PLUGIN_META_FORMAT_STR \
     ",\"name\":\"" name "\"" \
     ",\"category\":\"" category "\"" \
+    ",\"arch\":\"" RADAPTER_ARCH_STR "\"" \
     ",\"minor_version\":" RADAPTER_VER_MINOR_STR "}"
 
 #if defined(RADAPTER_STATIC_PLUGIN)

@@ -58,7 +58,8 @@ radapter::detail::StaticPluginRecord const* radapter::detail::FindStaticPluginBy
     string_view category, string_view name, int minor)
 {
     for (auto const& plugin: registry().plugins) {
-        if (plugin.meta.category != category || plugin.meta.minor_version != minor) {
+        if (plugin.meta.category != category || plugin.meta.arch != Arch
+            || plugin.meta.minor_version != minor) {
             continue;
         }
         if (!name.empty() && plugin.meta.name != name) {

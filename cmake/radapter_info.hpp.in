@@ -12,6 +12,8 @@ namespace radapter
 constexpr int VerMajor = @RADAPTER_VERSION_MAJOR@;
 constexpr int VerMinor = @RADAPTER_VERSION_MINOR@;
 #define RADAPTER_VER_MINOR_STR "@RADAPTER_VERSION_MINOR@"
+constexpr auto Arch = "@RADAPTER_ARCH@";
+#define RADAPTER_ARCH_STR "@RADAPTER_ARCH@"
 constexpr bool Cross = 
 #ifdef CMAKE_CROSSCOMPILING
     true;

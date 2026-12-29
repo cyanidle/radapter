@@ -29,6 +29,8 @@ struct PluginMeta {
     /// Plugin type: `gui` for the GUI plugin, `sql` for SQL backends, `radapter`
     /// for the generic worker plugins (the stock ros/test plugins, custom ones).
     std::string category;
+    /// Machine architecture the plugin was built for (`x86_64`, `aarch64`).
+    std::string arch;
     /// SDK minor version the plugin was built for — the ABI contract.
     int minor_version = 0;
 };

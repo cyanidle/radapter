@@ -553,6 +553,10 @@ int loadStaticPlugin(Instance* self, string const& name,
     radapter::detail::StaticPluginRecord const* plugin, vector<Value> const& args)
 {
     auto* d = self->_GetPrivate();
+    if (plugin->meta.arch != Arch) {
+        Raise("Could not load {} => plugin '{}' (category '{}') is built for {}, runtime is {}",
+            name, plugin->meta.name, plugin->meta.category, plugin->meta.arch, Arch);
+    }
     if (plugin->meta.minor_version != self->PluginCompatabilityVersion()) {
         Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
             name, plugin->meta.name, plugin->meta.category,
@@ -821,6 +825,10 @@ int builtin::api::LoadPlugin(lua_State *L)
                 if (!TryReadPluginMeta(att.file, &meta, &metaErr)) {
                     Raise("Could not load {} => {}", path, metaErr);
                 }
+                if (meta.arch != Arch) {
+                    Raise("Could not load {} => plugin '{}' (category '{}') is built for {}, runtime is {}",
+                        path, meta.name, meta.category, meta.arch, Arch);
+                }
                 if (meta.minor_version != self->PluginCompatabilityVersion()) {
                     Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
                         path, meta.name, meta.category,
@@ -859,6 +867,10 @@ int builtin::api::LoadPlugin(lua_State *L)
     if (!ParsePluginMetaBlob(reinterpret_cast<char const*>(metaSym), &meta, &metaErr)) {
         Raise("Could not load {} => {} carries invalid plugin metadata: {}", path, loaded, metaErr);
     }
+    if (meta.arch != Arch) {
+        Raise("Could not load {} => plugin '{}' (category '{}') is built for {}, runtime is {}",
+            path, meta.name, meta.category, meta.arch, Arch);
+    }
     if (meta.minor_version != self->PluginCompatabilityVersion()) {
         Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
             path, meta.name, meta.category,
@@ -892,6 +904,8 @@ static void pushPluginMeta(lua_State* L, radapter::PluginMeta const& meta)
     lua_setfield(L, -2, "name");
     lua_pushlstring(L, meta.category.data(), meta.category.size());
     lua_setfield(L, -2, "category");
+    lua_pushlstring(L, meta.arch.data(), meta.arch.size());
+    lua_setfield(L, -2, "arch");
     lua_pushinteger(L, lua_Integer(meta.minor_version));
     lua_setfield(L, -2, "minor_version");
 }

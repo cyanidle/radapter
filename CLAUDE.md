@@ -627,8 +627,8 @@ is the `Initialize(Instance*, vector<Value> args)` implementation where you call
 Value const*, size_t)` with `RADAPTER_PLUGIN_EXPORT` (dllexport on Win32 — `RADAPTER_API`
 would be dllimport there) and checks `Instance::PluginCompatabilityVersion()` (the minor
 version) against `radapter::VerMinor`. It also defines the plugin descriptor
-(`radapter_plugin_meta`, a `radapter::PluginMeta` with name/category/minor_version — see
-`plugin_meta.hpp`), readable from the file bytes without loading the library:
+(`radapter_plugin_meta`, a `radapter::PluginMeta` with name/category/arch/minor_version —
+see `plugin_meta.hpp`), readable from the file bytes without loading the library:
 `plugin_meta(path)` and `find_plugin(type [, name])` in Lua, `TryReadPluginMeta` /
 `FindPlugin` in C++. The **category is the plugin type**: `gui` for the GUI plugin, `sql`
 for SQL backends (`radapter_pq`), `radapter` for the generic worker plugins
@@ -636,8 +636,10 @@ for SQL backends (`radapter_pq`), `radapter` for the generic worker plugins
 it, `RADAPTER_PLUGIN` defaults to `radapter`. Discovery walks plugin files with the
 library extension, reads their metadata and matches type (`--gui` resolves the first
 `gui` plugin through `FindPlugin("gui")` + `OpenPluginLibrary`) or name (most lookups;
-`find_plugin(type, name)` matches both). The minor version is the ABI contract;
-`load_plugin` rejects a mismatch before opening the library. Lua loads it with
+`find_plugin(type, name)` matches both). The minor version and the architecture
+(`Arch`/`RADAPTER_ARCH_STR` in the generated `_info/radapter_info.hpp`, from
+`CMAKE_SYSTEM_PROCESSOR`) are the ABI contract: `find_plugin` skips plugins of another arch
+or minor, `load_plugin` rejects them before opening the library. Lua loads it with
 `load_plugin("path/to/lib")`: `dlopen`/`LoadLibrary` over a candidate list (short name:
 compiled-in plugins by metadata name, then plugin files in the search dirs whose metadata
 carries that name, then `RADAPTER_PLUGIN_DIR`, `;`-separated `RADAPTER_PLUGIN_DIRS`, exe

@@ -560,6 +560,7 @@ endif()
 if (NOT RADAPTER_MUSL)
     add_subdirectory(plugins/gui)
 endif()
+set(RADAPTER_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
 
 if (RADAPTER_ROS2)

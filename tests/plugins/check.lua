@@ -19,6 +19,7 @@ elseif mode == "load" then
     local meta = plugin_meta(resolved)
     assert(meta.name == "radapter_test_plugin", "name: " .. tostring(meta.name))
     assert(meta.category == "radapter", "category: " .. tostring(meta.category))
+    assert(type(meta.arch) == "string" and meta.arch ~= "", "arch: " .. tostring(meta.arch))
     assert(type(meta.minor_version) == "number", "minor_version")
     local found = find_plugin("radapter", "radapter_test_plugin")
     assert(found, "find_plugin by category and name")

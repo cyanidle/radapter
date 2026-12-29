@@ -281,14 +281,16 @@ per-candidate resolution attempts are logged at debug level (category `plugin`).
 
 Every plugin embeds a `radapter::PluginMeta` JSON block (`RADAPTER_PLUGIN_META:`
 marker in the `.radapter_plugin` section): its name, its category — the plugin
-type — and the SDK minor version it was built for. The category is `gui` for a
-GUI plugin, `sql` for SQL backends (`radapter_pq`), and `radapter` for the
-generic worker plugins (`radapter_ros`, `radapter_test_plugin`, custom ones).
-The minor version is the ABI contract — the rest of the radapter build
-configuration does not affect plugin compatibility.
+type —, the machine architecture it was built for, and the SDK minor version it
+was built for. The category is `gui` for a GUI plugin, `sql` for SQL backends
+(`radapter_pq`), and `radapter` for the generic worker plugins
+(`radapter_ros`, `radapter_test_plugin`, custom ones). The minor version and the
+architecture are the ABI contract — the rest of the radapter build configuration
+does not affect plugin compatibility; a plugin built for another architecture or
+ABI minor is skipped by `find_plugin` and rejected by `load_plugin`.
 
 The block is read straight from the plugin file without loading it, so a plugin
-can be inspected (`plugin_meta(path)` -> `{name, category, minor_version}`), and
+can be inspected (`plugin_meta(path)` -> `{name, category, arch, minor_version}`), and
 found by type and/or name (`find_plugin(type [, name])`, skipping plugins built
 for a different ABI minor version; plugins compiled into the executable are
 considered first, then the plugin files in the search directories). `--gui`

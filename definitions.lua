@@ -24,10 +24,11 @@ function find_plugin(category, name) end
 
 ---Read a plugin's metadata without loading it. `category` is the plugin type:
 ---"gui" (GUI plugin), "sql" (SQL backends) or "radapter" (generic worker
----plugins, most custom ones). A compiled-in plugin is addressed by its metadata
----name, a runtime plugin by its file path.
+---plugins, most custom ones), `arch` the architecture it was built for. A
+---compiled-in plugin is addressed by its metadata name, a runtime plugin by
+---its file path.
 ---@param path string
----@return {name: string, category: string, minor_version: integer}
+---@return {name: string, category: string, arch: string, minor_version: integer}
 function plugin_meta(path) end
 
 ---Config schema of registered workers (as printed by `--schema`). No args -> a
