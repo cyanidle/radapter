@@ -14,3 +14,4 @@ toolchains/
 .mcp.json
 build*/
 qml_record.json
+*.profraw

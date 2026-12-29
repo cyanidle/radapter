@@ -282,12 +282,10 @@ public:
             }
         }
         int funcIdx = 1;
-        if (args.size() > 2) {
+        if (args.size() > 1 && args[1].IsList()) {
             funcIdx = 2;
-            if (args[1].IsList()) {
-                for (auto& arg: args[1].Items()) {
-                    cmd.Temp(string(arg.get<string_view>()));
-                }
+            for (auto& arg: args[1].Items()) {
+                cmd.Temp(string(arg.get<string_view>()));
             }
         }
         auto future = client->Execute(cmd);

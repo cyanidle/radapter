@@ -689,6 +689,18 @@ if (UNIX AND RADAPTER_GUI_BOOL
         COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_functions/worker.lua)
     set_tests_properties(qml_functions_gui PROPERTIES TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME gui_tester
+        COMMAND radapter --gui --tags ${CMAKE_CURRENT_SOURCE_DIR}/tests/gui_tester/worker.lua)
+    set_tests_properties(gui_tester PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME gui_item_root
+        COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/gui_tester/item_root.lua)
+    add_test(NAME gui_shutdown
+        COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/gui_tester/shutdown.lua)
+    add_test(NAME gui_qt_quit
+        COMMAND radapter --gui ${CMAKE_CURRENT_SOURCE_DIR}/tests/gui_tester/qt_quit.lua)
+    set_tests_properties(gui_item_root gui_shutdown gui_qt_quit PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 add_executable(qmlcore_test tests/qmlcore.cpp)
@@ -760,7 +772,7 @@ foreach(test_file ${RADAPTER_TESTS})
         )
         set_tests_properties(cli_args_dash PROPERTIES TIMEOUT 10)
     endif()
-    if(test_name MATCHES "^can")
+    if(test_name MATCHES "^can" OR test_name STREQUAL "redis_mock")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
     endif()
     if(test_name MATCHES "^modbus_rtu$|^serial$")

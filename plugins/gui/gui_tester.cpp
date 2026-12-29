@@ -659,10 +659,18 @@ public:
         });
     }
 
-    // key + arbitrary modifiers → raw arg list
-    QVariant key_click(QVariantList a)   { clickKey(parseKey(a.value(0)), parseMods(a, 1)); return {}; }
-    QVariant key_press(QVariantList a)   { pressKey(parseKey(a.value(0)), parseMods(a, 1), QString{}); return {}; }
-    QVariant key_release(QVariantList a) { releaseKey(parseKey(a.value(0)), parseMods(a, 1), QString{}); return {}; }
+    // key + arbitrary modifiers: the argument list itself, not a QVariantList
+    // (an extra method's QVariantList parameter only sees the first argument)
+    static QVariantList variantArgs(vector<Value> const& args) {
+        QVariantList out;
+        out.reserve(static_cast<qsizetype>(args.size()));
+        for (auto const& v : args)
+            out.push_back(ToQVariant(v));
+        return out;
+    }
+    Value key_click(vector<Value> const& a)   { auto v = variantArgs(a); clickKey(parseKey(v.value(0)), parseMods(v, 1)); return {}; }
+    Value key_press(vector<Value> const& a)   { auto v = variantArgs(a); pressKey(parseKey(v.value(0)), parseMods(v, 1), QString{}); return {}; }
+    Value key_release(vector<Value> const& a) { auto v = variantArgs(a); releaseKey(parseKey(v.value(0)), parseMods(v, 1), QString{}); return {}; }
 
     QVariantList record_stop() { return stopRecording(); }
 };
