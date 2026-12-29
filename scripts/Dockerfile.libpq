@@ -17,19 +17,25 @@ ENV LANG=C.UTF-8
 # prefer IPv4: the container network has no usable IPv6 path and downloads stall
 RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
 ENV CPM_SOURCE_CACHE=/cpm
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl gnupg ca-certificates \
-    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - \
-    && echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-21 main" > /etc/apt/sources.list.d/llvm.list \
-    && apt-get update && apt-get install -y --no-install-recommends \
+RUN set -eux; \
+    retry() { n=5; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 10; done; }; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends curl gnupg ca-certificates; \
+    retry curl -fsSL -o /tmp/llvm.key https://apt.llvm.org/llvm-snapshot.gpg.key; \
+    apt-key add /tmp/llvm.key; \
+    echo "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-21 main" > /etc/apt/sources.list.d/llvm.list; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends \
         clang-21 lld-21 libstdc++-10-dev cmake ninja-build make patch git \
-        pkg-config libpq-dev libluajit-5.1-dev dpkg-dev ca-certificates xz-utils file \
-    && rm -rf /var/lib/apt/lists/*
+        pkg-config libpq-dev libluajit-5.1-dev dpkg-dev ca-certificates xz-utils file; \
+    rm -rf /var/lib/apt/lists/*
 
 # focal's apt cmake (3.16) is older than the fetched curl requires (3.18)
 RUN set -eux; \
-    curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
-        | tar xz -C /opt --strip-components=1; \
+    retry() { n=5; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 10; done; }; \
+    retry curl -fsSL -o /tmp/cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz; \
+    tar xzf /tmp/cmake.tar.gz -C /opt --strip-components=1; \
+    rm -f /tmp/cmake.tar.gz; \
     /opt/bin/cmake --version | head -1
 ENV PATH=/opt/bin:$PATH
 
@@ -44,9 +50,10 @@ deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal main universe\n\
 deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-updates main universe\n\
 deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-security main universe\n' \
             > /etc/apt/sources.list; \
-        apt-get update; \
+        retry() { n=5; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 10; done; }; \
+        retry apt-get update; \
         mkdir -p /arm64debs /sysroot; \
-        apt-get install -y --no-install-recommends --download-only \
+        retry apt-get install -y --no-install-recommends --download-only \
             -o Dir::Cache::archives=/arm64debs \
             libc6-dev:arm64 libpq-dev:arm64 libstdc++-10-dev:arm64 libluajit-5.1-dev:arm64; \
         for deb in /arm64debs/*.deb; do \

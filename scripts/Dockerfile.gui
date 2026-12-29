@@ -19,21 +19,22 @@ ENV CPM_SOURCE_CACHE=/cpm
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     set -eux; \
+    retry() { n=5; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 10; done; }; \
     if [ "$TARGETARCH" = arm64 ]; then \
         dpkg --add-architecture arm64; \
         sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources; \
         printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: noble noble-updates noble-security\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
             > /etc/apt/sources.list.d/ubuntu-ports.sources; \
     fi; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends \
         ca-certificates \
         build-essential g++-aarch64-linux-gnu cmake ninja-build make patch git pkg-config dpkg-dev file \
         libluajit2-5.1-dev libssl-dev libgl-dev libegl-dev \
         qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools; \
     if [ "$TARGETARCH" = arm64 ]; then \
         mkdir -p /arm64debs /sysroot; \
-        apt-get install -y --no-install-recommends --download-only \
+        retry apt-get install -y --no-install-recommends --download-only \
             -o Dir::Cache::archives=/arm64debs \
             libc6:arm64 libc6-dev:arm64 libstdc++-13-dev:arm64 libluajit2-5.1-dev:arm64 libssl-dev:arm64 \
             qt6-base-dev:arm64 qt6-declarative-dev:arm64 libgl-dev:arm64 libegl-dev:arm64; \

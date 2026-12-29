@@ -78,11 +78,12 @@ builds that tool (the arm64 plugin images call it too and pass `-DRADAPTER_EMBED
 
 The distribution binaries (no packages) are built in Docker by `scripts/packages.sh`
 (`PLATFORMS="amd64 arm64"`, `TARGETS="static gui libpq"`) and published by
-`.github/workflows/distributions.yml` — on every push to `main`: the `test` job (a glibc
-build on the runner plus `ctest`) and the `dist` matrix (one docker build per target and
-architecture) as a test build with no artifacts; on a `v*` tag: the same `dist` matrix
-uploads its artifacts and the `publish` job collects them into a `radapter-distributions`
-workflow artifact and a GitHub release with the binaries (the tag must match
+`.github/workflows/distributions.yml` — every run has the `test` job (a glibc build on the
+runner plus `ctest`) and the `dist` matrix (one docker build per target and architecture);
+on a push to `main` `dist` is a test build with no artifacts, on a `v*` tag it uploads
+its artifacts and the `publish` job (needs `test` and `dist`) collects them into a
+`radapter-distributions` workflow artifact and a GitHub release with the binaries (the
+tag must match
 `project(radapter VERSION ...)` in CMakeLists.txt — `scripts/version.sh` prints it, the
 CI tag job compares them). `scripts/release.sh [X.Y.Z]` cuts a release: bumps the version
 in CMakeLists.txt (default: current patch + 1), commits on `main`, tags `v<version>` and

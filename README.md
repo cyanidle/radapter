@@ -151,8 +151,9 @@ The distribution binaries are built in Docker by `scripts/packages.sh`
 (`PLATFORMS="amd64 arm64"`, `TARGETS="static gui libpq"`) and published by the
 `Distributions` GitHub workflow (`.github/workflows/distributions.yml`). A push
 to `main` runs the tests on the host build and a test build of every
-distribution binary without artifacts; a `v*` tag uploads the binaries as a
-workflow artifact and publishes them in a GitHub release. The tag has to match
+distribution binary without artifacts; a `v*` tag runs the same tests, uploads
+the binaries as a workflow artifact and publishes them in a GitHub release
+(failing tests block the release). The tag has to match
 `project(radapter VERSION ...)` in CMakeLists.txt; `scripts/release.sh [X.Y.Z]`
 bumps the version (default: current patch + 1), commits on `main`, tags
 `v<version>` and pushes both. One matrix job per
