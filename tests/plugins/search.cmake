@@ -52,6 +52,10 @@ check(load "../bin/plugins/search_subdir"
     "${TEST_DIR}/bin/plugins/${PREFIX}search_subdir${SUFFIX}")
 check(load "../bin/plugins/${PREFIX}search_subdir${SUFFIX}"
     "${TEST_DIR}/bin/plugins/${PREFIX}search_subdir${SUFFIX}")
+
+configure_file("${BENCH_PLUGIN}" "${TEST_DIR}/env/${PREFIX}meta_renamed${SUFFIX}" COPYONLY)
+check(meta radapter_bench_plugin "")
+
 check(missing radapter_plugin_search_missing "")
 check(explicit_missing "./search_subdir" "")
 check(explicit_missing "absent/search_subdir" "")

@@ -56,7 +56,9 @@ private:
 vector<string> RADAPTER_API PluginSearchDirs();
 
 /// Open a plugin library by short name or path using the same search order as
-/// `load_plugin`. Returns an opaque handle, or nullptr with *error set.
+/// `load_plugin` (a plugin compiled into the executable under
+/// `RADAPTER_STATIC_PLUGINS` first, then plugin files by metadata name and file
+/// name). Returns an opaque handle, or nullptr with *error set.
 RADAPTER_API void* OpenPluginLibrary(string const& name, string* error = nullptr);
 /// Resolve a symbol from a handle returned by OpenPluginLibrary.
 RADAPTER_API void* PluginLibrarySymbol(void* handle, char const* name);

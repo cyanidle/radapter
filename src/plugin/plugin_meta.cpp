@@ -40,6 +40,16 @@ bool scanFile(std::string const& path, std::string* blob, std::string* error)
                 break;
             }
             size_t start = at + marker.size();
+            if (start >= buf.size()) {
+                searched = at;
+                break;
+            }
+            // the marker literal alone appears in any binary that names it (the
+            // SDK does); only a JSON object right after it is a metadata block
+            if (buf[start] != '{') {
+                pos = at + 1;
+                continue;
+            }
             auto nul = buf.find('\0', start);
             if (nul != std::string::npos) {
                 blob->assign(buf, at, nul - at);
@@ -203,6 +213,12 @@ std::string radapter::FindPlugin(std::string_view category, std::string_view nam
     if (log) {
         log->Debug("plugins", "find_plugin(category='{}', name='{}')", category, name);
     }
+    if (auto const* plugin = detail::FindStaticPluginByCategory(category, name, VerMinor)) {
+        if (log) {
+            log->Debug("plugins", "  static plugin '{}' matched", plugin->meta.name);
+        }
+        return plugin->meta.name;
+    }
     for (auto const& dir: PluginSearchDirs()) {
         if (log) {
             log->Debug("plugins", "  scanning {}", dir);
@@ -214,7 +230,8 @@ std::string radapter::FindPlugin(std::string_view category, std::string_view nam
         }
         vector<fs::path> files;
         for (auto const& entry: it) {
-            if (entry.is_regular_file(ec)) {
+            if (entry.is_regular_file(ec)
+                && entry.path().extension() == detail::PluginLibrarySuffix()) {
                 files.push_back(entry.path());
             }
         }

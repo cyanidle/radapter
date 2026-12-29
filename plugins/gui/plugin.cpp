@@ -132,7 +132,7 @@ struct GuiDriverSymbol {
 }
 #endif
 
-RADAPTER_PLUGIN(radapter_gui, "radapter_gui") {
+RADAPTER_PLUGIN_CATEGORY(radapter_gui, "radapter_gui", "gui") {
     ::radapter::gui::RegisterQmlWorker(radapter);
     ::radapter::gui::RegisterQmlTester(radapter);
     radapter->RegisterGlobal("RADAPTER_GUI", ::radapter::Value::From(radapter->LuaState(), true));

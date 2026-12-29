@@ -26,7 +26,7 @@ if (RADAPTER_SDK_ONLY AND NOT DEFINED RADAPTER_PQ)
 else()
     set(RADAPTER_PQ_DEFAULT ON)
 endif()
-option(RADAPTER_PQ "Build the libpq SQL plugin (a separate runtime plugin)" ${RADAPTER_PQ_DEFAULT})
+option(RADAPTER_PQ "Build the libpq SQL plugin (compiled into the executable by default, see RADAPTER_STATIC_PLUGINS)" ${RADAPTER_PQ_DEFAULT})
 option(RADAPTER_PREFER_SYSTEM_LIBS
     "Use installed system libraries when found; a CPM fetch is the fallback (libpq and LuaJIT are always system)" ON)
 option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
@@ -35,15 +35,100 @@ option(RADAPTER_MUSL "Fully static musl + Alpine libstdc++ binary; plugins throu
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
 option(RADAPTER_LTO "Build with link-time optimization (LTO)" OFF)
 
-# In a static build there is no dynamic loading: plugins are compiled into the
-# executable and register themselves at startup (load_plugin resolves them by
-# name in memory). The musl build keeps its glibc plugins as solo DSOs.
-set(RADAPTER_STATIC_PLUGINS "" CACHE STRING
-    "Plugins compiled into the executable (RADAPTER_STATIC, not RADAPTER_MUSL): semicolon list of pq, gui, ros, test")
+# The GUI capability is resolved here, before the plugin list, because the
+# default static plugin list includes gui only when the GUI build is on.
+# plugins/gui/CMakeLists.txt just builds the plugin when RADAPTER_GUI is on.
+set(RADAPTER_GUI_BOOL 0)
+if (RADAPTER_MUSL)
+    # The musl core links no Qt and builds no plugins: the GUI plugin is built
+    # separately against a glibc SDK.
+    set(RADAPTER_GUI OFF)
+else()
+    if (NOT DEFINED RADAPTER_GUI)
+        set(RADAPTER_GUI "AUTO" CACHE STRING
+            "GUI capabilities: AUTO (enable when the Qt GUI dev packages are found), ON, OFF")
+    endif()
+    if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR AND DEFINED CACHE{RADAPTER_GUI})
+        set_property(CACHE RADAPTER_GUI PROPERTY STRINGS AUTO ON OFF)
+    endif()
+
+    set(_gui_components Gui Qml Quick Widgets)
+    find_package(Qt6 QUIET COMPONENTS ${_gui_components})
+    set(_gui_found)
+    set(_gui_missing)
+    foreach(_component IN LISTS _gui_components)
+        if (TARGET Qt6::${_component})
+            list(APPEND _gui_found "${_component}")
+        else()
+            list(APPEND _gui_missing "${_component}")
+        endif()
+    endforeach()
+    string(TOUPPER "${RADAPTER_GUI}" _gui_setting)
+    if (_gui_setting STREQUAL "AUTO" AND NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+        message(WARNING "RADAPTER_GUI=AUTO is resolved inside radapter and does not propagate "
+            "to the embedding project; pass ON or OFF explicitly if it inspects the value.")
+    endif()
+    string(REPLACE ";" " " _gui_found "${_gui_found}")
+    if (NOT _gui_found)
+        set(_gui_found "none")
+    endif()
+    string(REPLACE ";" " " _gui_missing "${_gui_missing}")
+
+    if (_gui_setting STREQUAL "AUTO")
+        if (_gui_missing)
+            set(RADAPTER_GUI OFF)
+        else()
+            set(RADAPTER_GUI ON)
+        endif()
+    elseif (RADAPTER_GUI)
+        if (_gui_missing)
+            message(FATAL_ERROR "RADAPTER_GUI=${_gui_setting} requires the Qt GUI "
+                "development packages, but these components were not found: ${_gui_missing}. "
+                "Install qt6-base-dev and qt6-declarative-dev, or use RADAPTER_GUI=AUTO/OFF.")
+        endif()
+        set(RADAPTER_GUI ON)
+    else()
+        set(RADAPTER_GUI OFF)
+    endif()
+
+    if (RADAPTER_GUI)
+        set(_gui_report "radapter: RADAPTER_GUI=${_gui_setting} -> GUI build")
+        set(RADAPTER_GUI_BOOL 1)
+    else()
+        set(_gui_report "radapter: RADAPTER_GUI=${_gui_setting} -> headless build")
+    endif()
+    string(APPEND _gui_report " (Qt GUI components found: ${_gui_found}")
+    if (_gui_missing)
+        string(APPEND _gui_report ", missing: ${_gui_missing}")
+    endif()
+    string(APPEND _gui_report ")")
+    message(STATUS "${_gui_report}")
+endif()
+
+# Plugins listed here are compiled into the executable and register themselves
+# at startup (load_plugin resolves them by name in memory). The default is
+# every available stock plugin — pq, gui, test — in a normal shared-SDK build
+# too; runtime plugins still load beside them, the registry is consulted first.
+# A static SDK (RADAPTER_STATIC) has no dynamic loading at all, and the musl
+# build keeps its glibc plugins as solo DSOs. The ros plugin is a distribution
+# of its own and is never compiled in by default.
+set(_static_plugins_default)
+if (NOT RADAPTER_MUSL AND NOT RADAPTER_SDK_ONLY)
+    if (RADAPTER_PQ)
+        list(APPEND _static_plugins_default pq)
+    endif()
+    if (RADAPTER_GUI)
+        list(APPEND _static_plugins_default gui)
+    endif()
+    list(APPEND _static_plugins_default test)
+endif()
+set(RADAPTER_STATIC_PLUGINS "${_static_plugins_default}" CACHE STRING
+    "Plugins compiled into the executable (not RADAPTER_MUSL): semicolon list of pq, gui, ros, test")
 set(RADAPTER_STATIC_PLUGIN_TARGETS)
 if (RADAPTER_STATIC_PLUGINS)
-    if (NOT RADAPTER_STATIC OR RADAPTER_MUSL)
-        message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS requires RADAPTER_STATIC=ON without RADAPTER_MUSL")
+    if (RADAPTER_MUSL)
+        message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS cannot be used with RADAPTER_MUSL: "
+            "the musl core builds no plugins")
     endif()
     if (RADAPTER_SDK_ONLY)
         message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS compiles the plugins into the radapter executable, "
@@ -66,19 +151,23 @@ if (RADAPTER_STATIC_PLUGINS)
         elseif (name STREQUAL "ros")
             list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_ros)
         elseif (name STREQUAL "test")
-            list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_test_plugin)
+            list(APPEND RADAPTER_STATIC_PLUGIN_TARGETS radapter_test_plugin_static)
         endif()
     endforeach()
-    # the selected plugin's own option pulls its sources and dependencies in
-    if ("gui" IN_LIST RADAPTER_STATIC_PLUGINS)
-        set(RADAPTER_GUI ON)
+    if ("gui" IN_LIST RADAPTER_STATIC_PLUGINS AND NOT RADAPTER_GUI)
+        set(_gui_missing_note "")
+        if (_gui_missing)
+            string(APPEND _gui_missing_note ", missing Qt components: ${_gui_missing}")
+        endif()
+        message(FATAL_ERROR "RADAPTER_STATIC_PLUGINS: 'gui' is selected but the GUI build is off "
+            "(RADAPTER_GUI=${_gui_setting}${_gui_missing_note})")
     endif()
     if ("ros" IN_LIST RADAPTER_STATIC_PLUGINS)
         set(RADAPTER_ROS2 ON)
     endif()
 endif()
 
-if (RADAPTER_STATIC AND NOT RADAPTER_MUSL AND RADAPTER_GUI STREQUAL "ON"
+if (RADAPTER_STATIC AND NOT RADAPTER_MUSL AND RADAPTER_GUI
     AND NOT "gui" IN_LIST RADAPTER_STATIC_PLUGINS)
     message(FATAL_ERROR "RADAPTER_GUI=ON in a static build needs the gui plugin compiled in: "
         "add gui to RADAPTER_STATIC_PLUGINS (a static SDK cannot load a runtime GUI plugin)")
@@ -390,8 +479,11 @@ if (NOT RADAPTER_STATIC)
     create_radapter_plugin(radapter_bench_plugin
         FILES bench/bench_plugin.cpp
     )
-elseif ("test" IN_LIST RADAPTER_STATIC_PLUGINS)
-    create_radapter_plugin(radapter_test_plugin
+endif()
+if ("test" IN_LIST RADAPTER_STATIC_PLUGINS)
+    # a second copy, compiled into the executable; the shared one above stays
+    # for the plugin_search test and examples/plugin.lua
+    create_radapter_plugin(radapter_test_plugin_static
         FILES plugins/test.cpp
     )
 endif()
@@ -463,11 +555,9 @@ if (RADAPTER_BUILD_PQ)
     add_subdirectory(plugins/pq)
 endif()
 
-# The musl core is the solo host; the GUI is the radapter_gui runtime plugin,
-# built against a glibc SDK like every other plugin.
-if (RADAPTER_MUSL)
-    set(RADAPTER_GUI_BOOL 0)
-else()
+# The musl core is the solo host; the GUI is the radapter_gui plugin, a shared
+# runtime plugin or one compiled into the executable (RADAPTER_STATIC_PLUGINS).
+if (NOT RADAPTER_MUSL)
     add_subdirectory(plugins/gui)
 endif()
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
@@ -513,6 +603,7 @@ if (NOT RADAPTER_STATIC)
             -DRADAPTER=$<TARGET_FILE:radapter>
             -DSDK=$<TARGET_FILE:radapter-sdk>
             -DPLUGIN=$<TARGET_FILE:radapter_test_plugin>
+            -DBENCH_PLUGIN=$<TARGET_FILE:radapter_bench_plugin>
             -DPREFIX=${CMAKE_SHARED_LIBRARY_PREFIX}
             -DSUFFIX=${CMAKE_SHARED_LIBRARY_SUFFIX}
             -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/plugin-search-test

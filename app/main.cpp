@@ -4,6 +4,7 @@
 #include "radapter/json.hpp"
 #include "radapter/loop.hpp"
 #include <argparse/argparse.hpp>
+#include <fmt/ranges.h>
 
 #include <chrono>
 #include <csignal>
@@ -498,17 +499,24 @@ int main (int argc, char **argv) try {
     QtGuard qtGuard;
     radapter::GuiDriver const* gui = nullptr;
     if (cli.gui || cli.guiNoAutoQuit || !cli.guiRecord.empty() || !cli.guiReplay.empty()) {
+        auto found = radapter::FindPlugin("gui");
+        if (found.empty()) {
+            fmt::print(stderr, "Error: --gui is unavailable: no radapter plugin of type 'gui' was found "
+                "(compiled-in plugins and {})\n", fmt::join(radapter::PluginSearchDirs(), ", "));
+            return 1;
+        }
         string err;
-        auto* handle = radapter::OpenPluginLibrary("radapter_gui", &err);
+        auto* handle = radapter::OpenPluginLibrary(found, &err);
         if (!handle) {
-            fmt::print(stderr, "Error: --gui is unavailable: could not load the radapter_gui plugin:\n{}\n", err);
+            fmt::print(stderr, "Error: --gui is unavailable: could not load the gui plugin {}:\n{}\n",
+                found, err);
             return 1;
         }
         using GetDriver = radapter::GuiDriver const*(*)();
         auto getDriver = reinterpret_cast<GetDriver>(
             radapter::PluginLibrarySymbol(handle, "radapter_gui_driver"));
         if (!getDriver || !(gui = getDriver())) {
-            fmt::print(stderr, "Error: the radapter_gui plugin does not export radapter_gui_driver\n");
+            fmt::print(stderr, "Error: the gui plugin {} does not export radapter_gui_driver\n", found);
             return 1;
         }
         gui->initApplication(argc, argv);

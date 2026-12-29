@@ -26,7 +26,8 @@ inline constexpr int PluginMetaFormat = RADAPTER_PLUGIN_META_FORMAT;
 
 struct PluginMeta {
     std::string name;
-    /// Plugin role; the stock worker plugins are `radapter`.
+    /// Plugin type: `gui` for the GUI plugin, `sql` for SQL backends, `radapter`
+    /// for the generic worker plugins (the stock ros/test plugins, custom ones).
     std::string category;
     /// SDK minor version the plugin was built for — the ABI contract.
     int minor_version = 0;
@@ -44,24 +45,27 @@ bool RADAPTER_API TryReadPluginMeta(std::string const& path, PluginMeta* out, st
 /// Same, raising on failure.
 PluginMeta RADAPTER_API ReadPluginMeta(std::string const& path);
 
-/// Find the first plugin in the plugin search directories whose category
-/// matches and whose name matches too when non-empty, skipping plugins built
-/// for a different SDK minor version. Returns an empty string when none is
-/// found. `log`, when set, receives debug-level trace under category `plugins`.
-/// In a static build (`RADAPTER_STATIC`, not `RADAPTER_MUSL`) only plugins
-/// compiled into the executable are considered, and the returned path is the
-/// plugin's metadata name.
+/// Find the first plugin whose category (type) matches and whose name matches
+/// too when non-empty, skipping plugins built for a different SDK minor
+/// version. Plugins compiled into the executable (`RADAPTER_STATIC_PLUGINS`)
+/// are considered first, then the plugin files in the search directories.
+/// Returns the plugin's metadata name for a compiled-in plugin, its file path
+/// for a runtime one, or an empty string when none is found. `log`, when set,
+/// receives debug-level trace under category `plugins`. In a static build
+/// (`RADAPTER_STATIC`, not `RADAPTER_MUSL`) only compiled-in plugins are
+/// considered.
 std::string RADAPTER_API FindPlugin(std::string_view category, std::string_view name = {},
     Instance* log = nullptr);
 
 /// Entry point of a plugin.
 using PluginEntry = int (*)(Instance*, Value const*, size_t);
 
-/// Register a plugin compiled into the executable (a static build): `metaBlob`
-/// is the metadata JSON a shared plugin carries in its file, `entry` the
-/// initialization function `load_plugin` calls. `load_plugin`, `find_plugin`
-/// and `plugin_meta` then resolve the plugin by name, in memory. RADAPTER_PLUGIN
-/// emits one registration per plugin under RADAPTER_STATIC_PLUGIN.
+/// Register a plugin compiled into the executable (`RADAPTER_STATIC_PLUGINS`):
+/// `metaBlob` is the metadata JSON a shared plugin carries in its file, `entry`
+/// the initialization function `load_plugin` calls. `load_plugin`, `find_plugin`
+/// and `plugin_meta` then resolve the plugin by name, in memory, before any
+/// runtime plugin file. RADAPTER_PLUGIN emits one registration per plugin under
+/// RADAPTER_STATIC_PLUGIN.
 void RADAPTER_API RegisterStaticPlugin(std::string_view metaBlob, PluginEntry entry);
 
 /// Register a named symbol of a static plugin, resolved through

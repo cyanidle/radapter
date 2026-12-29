@@ -10,6 +10,7 @@
 #include "glua/glua.hpp"
 #include "lua.hpp"
 #include "plugin/static_plugins.hpp"
+#include <algorithm>
 #include <exception>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -546,21 +547,12 @@ int radapter::RunPluginEntry(Instance* inst, PluginInit init, Value const* args,
     }
 }
 
-#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
+namespace {
 
-int builtin::api::LoadPlugin(lua_State *L)
+int loadStaticPlugin(Instance* self, string const& name,
+    radapter::detail::StaticPluginRecord const* plugin, vector<Value> const& args)
 {
-    size_t len;
-    auto* _name = luaL_checklstring(L, 1, &len);
-    string name(_name, len);
-    auto args = help::toArgs(L, 2);
-    auto* self = Instance::FromLua(L);
     auto* d = self->_GetPrivate();
-    self->Debug("plugin", "load_plugin('{}')", name);
-    auto const* plugin = detail::FindStaticPlugin(name);
-    if (!plugin) {
-        Raise("Could not load {} => no plugin of that name is linked into this executable", name);
-    }
     if (plugin->meta.minor_version != self->PluginCompatabilityVersion()) {
         Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
             name, plugin->meta.name, plugin->meta.category,
@@ -579,6 +571,25 @@ int builtin::api::LoadPlugin(lua_State *L)
     d->loadedPlugins.insert(key);
     self->Debug("plugin", "initialized {}", plugin->meta.name);
     return 0;
+}
+
+}
+
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
+
+int builtin::api::LoadPlugin(lua_State *L)
+{
+    size_t len;
+    auto* _name = luaL_checklstring(L, 1, &len);
+    string name(_name, len);
+    auto args = help::toArgs(L, 2);
+    auto* self = Instance::FromLua(L);
+    self->Debug("plugin", "load_plugin('{}')", name);
+    auto const* plugin = detail::FindStaticPlugin(name);
+    if (!plugin) {
+        Raise("Could not load {} => no plugin of that name is linked into this executable", name);
+    }
+    return loadStaticPlugin(self, name, plugin, args);
 }
 
 void* radapter::OpenPluginLibrary(string const& name, string* error)
@@ -645,6 +656,37 @@ string canonicalKey(string const& path) {
     return ec ? path : full.string();
 }
 
+vector<string> metadataNamedFiles(string const& name)
+{
+    vector<string> files;
+    for (auto const& dir: PluginSearchDirs()) {
+        std::error_code ec;
+        fs::directory_iterator it(dir, ec);
+        if (ec) {
+            continue;
+        }
+        vector<fs::path> entries;
+        for (auto const& entry: it) {
+            if (entry.is_regular_file(ec)) {
+                entries.push_back(entry.path());
+            }
+        }
+        std::sort(entries.begin(), entries.end());
+        for (auto const& file: entries) {
+            if (file.extension() != radapter::detail::PluginLibrarySuffix()) {
+                continue;
+            }
+            radapter::PluginMeta meta;
+            if (!radapter::TryReadPluginMeta(file.string(), &meta)
+                || meta.name != name || meta.minor_version != radapter::VerMinor) {
+                continue;
+            }
+            files.push_back(file.string());
+        }
+    }
+    return files;
+}
+
 vector<string> candidateFiles(string const& path)
 {
     vector<string> candidates;
@@ -674,16 +716,31 @@ vector<string> candidateFiles(string const& path)
 
 void* radapter::OpenPluginLibrary(string const& name, string* error)
 {
+    if (auto const* plugin = detail::FindStaticPlugin(name)) {
+        return const_cast<detail::StaticPluginRecord*>(plugin);
+    }
 #ifdef RADAPTER_MUSL
     RegisterExeSymbols();
 #endif
     vector<string> errors;
-    for (auto const& file: candidateFiles(name)) {
-        string err;
-        if (auto* h = openLib(file, err)) {
+    auto tryFiles = [&](vector<string> const& files) -> void* {
+        for (auto const& file: files) {
+            string err;
+            if (auto* h = openLib(file, err)) {
+                return h;
+            }
+            errors.push_back(fmt::format("{} => {}", file, err));
+        }
+        return nullptr;
+    };
+    if (void* h = tryFiles(candidateFiles(name))) {
+        return h;
+    }
+    bool shortName = !name.empty() && name.find('/') == string::npos && name.find('\\') == string::npos;
+    if (shortName) {
+        if (void* h = tryFiles(metadataNamedFiles(name))) {
             return h;
         }
-        errors.push_back(fmt::format("{} => {}", file, err));
     }
     if (error) {
         *error = fmt::format("{}", fmt::join(errors, "\n"));
@@ -693,7 +750,13 @@ void* radapter::OpenPluginLibrary(string const& name, string* error)
 
 void* radapter::PluginLibrarySymbol(void* handle, char const* name)
 {
-    return handle ? libSymbol(handle, name) : nullptr;
+    if (!handle || !name) {
+        return nullptr;
+    }
+    if (void* symbol = detail::FindStaticPluginSymbolByHandle(handle, name)) {
+        return symbol;
+    }
+    return libSymbol(handle, name);
 }
 
 int builtin::api::LoadPlugin(lua_State *L)
@@ -706,6 +769,10 @@ int builtin::api::LoadPlugin(lua_State *L)
     string path(_path, len);
     auto args = help::toArgs(L, 2);
     auto* self = Instance::FromLua(L);
+    if (auto const* plugin = detail::FindStaticPlugin(path)) {
+        self->Debug("plugin", "load_plugin('{}')", path);
+        return loadStaticPlugin(self, path, plugin, args);
+    }
     auto* d = self->_GetPrivate();
     vector<string> candidates;
     bool shortName = !path.empty() && path.find('/') == string::npos && path.find('\\') == string::npos;
@@ -722,52 +789,60 @@ int builtin::api::LoadPlugin(lua_State *L)
     struct Attempt {
         string file;
         string shown;
-        string error;
     };
-    vector<Attempt> attempts;
-    for (auto const& candidate: candidates) {
-        Attempt att{candidate, candidate, {}};
-        fs::path p(candidate);
-        if (p.filename().string().find('.') == string::npos) {
-            att.file = (p.parent_path() / (string(libPrefix) + p.filename().string() + libSuffix)).string();
+    auto makeAttempts = [](vector<string> const& names) {
+        vector<Attempt> attempts;
+        for (auto const& candidate: names) {
+            Attempt att{candidate, candidate};
+            fs::path p(candidate);
+            if (p.filename().string().find('.') == string::npos) {
+                att.file = (p.parent_path() / (string(libPrefix) + p.filename().string() + libSuffix)).string();
+            }
+            attempts.push_back(att);
         }
-        attempts.push_back(att);
-    }
-    // a plugin is already loaded when any of its file names resolves to a loaded one
-    for (auto const& att: attempts) {
-        if (d->loadedPlugins.count(canonicalKey(att.file))) {
-            Raise("Plugin: {} already loaded", att.shown);
-        }
-    }
+        return attempts;
+    };
     void* handle = nullptr;
     string loaded;
     string key;
     vector<string> errors;
-    for (auto& att: attempts) {
-        std::error_code ec;
-        if (fs::is_regular_file(att.file, ec)) {
-            radapter::PluginMeta meta;
-            string metaErr;
-            if (!TryReadPluginMeta(att.file, &meta, &metaErr)) {
-                Raise("Could not load {} => {}", att.shown, metaErr);
-            }
-            if (meta.minor_version != self->PluginCompatabilityVersion()) {
-                Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
-                    att.shown, meta.name, meta.category,
-                    meta.minor_version, self->PluginCompatabilityVersion());
+    auto tryAttempts = [&](vector<Attempt> const& attempts) {
+        // a plugin is already loaded when any of its file names resolves to a loaded one
+        for (auto const& att: attempts) {
+            if (d->loadedPlugins.count(canonicalKey(att.file))) {
+                Raise("Plugin: {} already loaded", att.shown);
             }
         }
-        string err;
-        handle = openLib(att.file, err);
-        if (!handle) {
-            self->Debug("plugin", "  {}: {}", att.file, err);
-            errors.push_back(fmt::format("{} => {}", att.shown, err));
-            continue;
+        for (auto const& att: attempts) {
+            std::error_code ec;
+            if (fs::is_regular_file(att.file, ec)) {
+                radapter::PluginMeta meta;
+                string metaErr;
+                if (!TryReadPluginMeta(att.file, &meta, &metaErr)) {
+                    Raise("Could not load {} => {}", path, metaErr);
+                }
+                if (meta.minor_version != self->PluginCompatabilityVersion()) {
+                    Raise("Could not load {} => plugin '{}' (category '{}') is built for radapter ABI minor {}, runtime is {}",
+                        path, meta.name, meta.category,
+                        meta.minor_version, self->PluginCompatabilityVersion());
+                }
+            }
+            string err;
+            handle = openLib(att.file, err);
+            if (!handle) {
+                self->Debug("plugin", "  {}: {}", att.file, err);
+                errors.push_back(fmt::format("{} => {}", att.shown, err));
+                continue;
+            }
+            self->Debug("plugin", "  {}: loaded", att.file);
+            loaded = att.shown;
+            key = canonicalKey(att.file);
+            break;
         }
-        self->Debug("plugin", "  {}: loaded", att.file);
-        loaded = att.shown;
-        key = canonicalKey(att.file);
-        break;
+    };
+    tryAttempts(makeAttempts(candidates));
+    if (!handle && shortName) {
+        tryAttempts(makeAttempts(metadataNamedFiles(path)));
     }
     if (!handle) {
         Raise("Could not load {} => {}", path, fmt::join(errors, "\n"));
@@ -840,12 +915,12 @@ int builtin::api::FindPlugin(lua_State* L)
 int builtin::api::PluginInfo(lua_State* L)
 {
     auto path = string(help::toSV(L, 1));
-#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
-    auto const* plugin = detail::FindStaticPlugin(path);
-    if (!plugin) {
-        Raise("plugin_meta: no plugin named '{}' is linked into this executable", path);
+    if (auto const* plugin = detail::FindStaticPlugin(path)) {
+        pushPluginMeta(L, plugin->meta);
+        return 1;
     }
-    pushPluginMeta(L, plugin->meta);
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
+    Raise("plugin_meta: no plugin named '{}' is linked into this executable", path);
 #else
     auto meta = ReadPluginMeta(path);
     pushPluginMeta(L, meta);

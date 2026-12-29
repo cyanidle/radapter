@@ -202,8 +202,8 @@ private:
     ",\"minor_version\":" RADAPTER_VER_MINOR_STR "}"
 
 #if defined(RADAPTER_STATIC_PLUGIN)
-// Compiled into the executable (RADAPTER_STATIC): several plugins share the one
-// binary, so there are no `radapter_plugin_meta`/`radapter_plugin_entry`
+// Compiled into the executable (RADAPTER_STATIC_PLUGINS): several plugins share
+// the one binary, so there are no `radapter_plugin_meta`/`radapter_plugin_entry`
 // symbols — a static registration object puts the plugin in the SDK registry.
 #define RADAPTER_PLUGIN_CATEGORY(plugin, name, category) \
     static void plugin##_radapterPluginInit(radapter::Instance* radapter, std::vector<radapter::Value> const& args); \
@@ -230,8 +230,9 @@ private:
     static void plugin##_radapterPluginInit(radapter::Instance* radapter, [[maybe_unused]] std::vector<radapter::Value> const& args)
 #endif
 
-// The stock radapter plugins (they register workers/backends) use the default
-// `radapter` category; other plugin kinds name their category explicitly.
+// Generic worker plugins (the stock ros/test plugins, custom ones) use the
+// default `radapter` category; the GUI plugin and SQL backends name `gui` and
+// `sql` through RADAPTER_PLUGIN_CATEGORY.
 #define RADAPTER_PLUGIN(plugin, name) RADAPTER_PLUGIN_CATEGORY(plugin, name, "radapter")
 
 // A plugin linked into the SDK and initialized during Instance construction.

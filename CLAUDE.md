@@ -122,19 +122,23 @@ built and staged as a separate artifact, never packaged into the DEB.
 - `RADAPTER_STATIC` — build the SDK static; **disables runtime plugins** (in the
   `RADAPTER_MUSL` build solo loads them anyway; other static builds can compile
   plugins in with `RADAPTER_STATIC_PLUGINS`, see below).
-- `RADAPTER_STATIC_PLUGINS` (`RADAPTER_STATIC=ON`, not `RADAPTER_MUSL`, not
-  `RADAPTER_SDK_ONLY`) — semicolon list of plugins compiled into the executable:
-  `pq`, `gui`, `ros`, `test` (the reference plugin, `plugins/test.cpp`). The plugin
-  target becomes an OBJECT library built with `RADAPTER_STATIC_PLUGIN`; its
-  `RADAPTER_PLUGIN` emits a `StaticPluginRegistration` instead of the exported
-  `radapter_plugin_meta`/`radapter_plugin_entry` symbols (several plugins share one
-  binary) and the objects are linked into `radapter`. The SDK registry
-  (`src/plugin/static_plugins.cpp`) then serves `load_plugin`/`find_plugin`/
+- `RADAPTER_STATIC_PLUGINS` (not `RADAPTER_MUSL`, not `RADAPTER_SDK_ONLY`) —
+  semicolon list of plugins compiled into the executable: `pq`, `gui`, `ros`, `test`
+  (the reference plugin, `plugins/test.cpp`). **Default `pq;gui;test`** — every stock
+  plugin except ros (`pq` when `RADAPTER_PQ=ON`, `gui` when the GUI build is on, `test`);
+  it applies to normal shared-SDK builds (`RADAPTER_STATIC=OFF`) as well as static ones,
+  so runtime plugins keep loading beside the compiled-in ones, the static registry
+  consulted first. The plugin target becomes an OBJECT library built with
+  `RADAPTER_STATIC_PLUGIN`; its `RADAPTER_PLUGIN` emits a `StaticPluginRegistration`
+  instead of the exported `radapter_plugin_meta`/`radapter_plugin_entry` symbols
+  (several plugins share one binary) and the objects are linked into `radapter`. The
+  SDK registry (`src/plugin/static_plugins.cpp`) then serves `load_plugin`/`find_plugin`/
   `plugin_meta` by metadata name and `OpenPluginLibrary`/`PluginLibrarySymbol`
-  (the `radapter_gui_driver` symbol is registered by the gui plugin). Unknown or
-  duplicate names and incompatible options fail the configure; selecting `gui`
-  forces `RADAPTER_GUI=ON` (missing Qt fails the configure), `ros` forces
-  `RADAPTER_ROS2=ON`.
+  (the `radapter_gui_driver` symbol is registered by the gui plugin). The shared test
+  plugin target stays (`radapter_test_plugin` for `plugin_search`/`examples`); the
+  compiled-in copy is `radapter_test_plugin_static`. Unknown or duplicate names and
+  incompatible options fail the configure; selecting `gui` needs the GUI build (missing
+  Qt fails the configure), `ros` forces `RADAPTER_ROS2=ON`.
 - `RADAPTER_MUSL` (Clang + lld, Linux, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, `RADAPTER_JIT`,
   no `pq`, no
   `RADAPTER_ROS2`, `RADAPTER_STATIC=ON`; every link uses lld — the SDK-sections linker
@@ -185,8 +189,9 @@ built and staged as a separate artifact, never packaged into the DEB.
   `RADAPTER_SDK_ONLY=ON` against a glibc SDK.
 - `RADAPTER_ROS2` — also build the out-of-tree ROS2 plugin under `plugins/ros/`.
 - `RADAPTER_PQ` (default `ON`, `OFF` under `RADAPTER_SDK_ONLY` unless passed; forced
-  `OFF` for `RADAPTER_STATIC`/`RADAPTER_MUSL`) — build the libpq SQL plugin
-  (`plugins/pq/`).
+  `OFF` for `RADAPTER_MUSL`, and for `RADAPTER_STATIC` unless `pq` is in
+  `RADAPTER_STATIC_PLUGINS`) — build the libpq SQL plugin (`plugins/pq/`), compiled
+  into the executable by default, a runtime plugin otherwise.
 - `RADAPTER_SDK_ONLY` — build only `radapter-sdk` plus the plugins selected by
   `RADAPTER_PQ`/`RADAPTER_ROS2`/`RADAPTER_GUI` (embedding / external plugin dev; also
   as a submodule — `create_radapter_plugin` links against the `radapter-sdk` target).
@@ -614,32 +619,43 @@ construction: a source under `src/plugin/<sql|can>/<name>/` defined with
 compiled. External plugins register backends the same way from their
 `RADAPTER_PLUGIN` initializer.
 
-In a plugin, use the `RADAPTER_PLUGIN(plugin, name, type)` macro (`worker.hpp`); its body
+In a plugin, use the `RADAPTER_PLUGIN(plugin, name)` macro (`worker.hpp`; the category —
+the plugin type — defaults to `radapter`, `RADAPTER_PLUGIN_CATEGORY(plugin, name, type)`
+names `gui`/`sql`); its body
 is the `Initialize(Instance*, vector<Value> args)` implementation where you call
 `RegisterWorker`/etc. The macro exports the C-ABI entry `radapter_plugin_entry(Instance*,
 Value const*, size_t)` with `RADAPTER_PLUGIN_EXPORT` (dllexport on Win32 — `RADAPTER_API`
 would be dllimport there) and checks `Instance::PluginCompatabilityVersion()` (the minor
 version) against `radapter::VerMinor`. It also defines the plugin descriptor
-(`radapter_plugin_meta`, a `radapter::PluginMeta` with name/type/minor_version — see
+(`radapter_plugin_meta`, a `radapter::PluginMeta` with name/category/minor_version — see
 `plugin_meta.hpp`), readable from the file bytes without loading the library:
 `plugin_meta(path)` and `find_plugin(type [, name])` in Lua, `TryReadPluginMeta` /
-`FindPlugin` in C++. The minor version is the ABI contract; `load_plugin` rejects a
-mismatch before opening the library. Lua loads it with `load_plugin("path/to/lib")`:
-`dlopen`/`LoadLibrary` over a candidate list (short name: `RADAPTER_PLUGIN_DIR`,
-`;`-separated `RADAPTER_PLUGIN_DIRS`, exe dir, exe dir/plugins,
-`/usr/lib/radapter/plugins`, then the bare name via the loader's own paths; with the
-platform `lib<name>.so`/`<name>.dll` form when the name has no extension). Handles are
-never `dlclose`d — the loader may hand back an already-loaded library of the same soname.
-`radapter --plugin-dirs` prints the directories; resolution attempts are debug-logged
-under the `plugin` category.
+`FindPlugin` in C++. The **category is the plugin type**: `gui` for the GUI plugin, `sql`
+for SQL backends (`radapter_pq`), `radapter` for the generic worker plugins
+(`radapter_ros`, `radapter_test_plugin`, custom ones) — `RADAPTER_PLUGIN_CATEGORY` names
+it, `RADAPTER_PLUGIN` defaults to `radapter`. Discovery walks plugin files with the
+library extension, reads their metadata and matches type (`--gui` resolves the first
+`gui` plugin through `FindPlugin("gui")` + `OpenPluginLibrary`) or name (most lookups;
+`find_plugin(type, name)` matches both). The minor version is the ABI contract;
+`load_plugin` rejects a mismatch before opening the library. Lua loads it with
+`load_plugin("path/to/lib")`: `dlopen`/`LoadLibrary` over a candidate list (short name:
+compiled-in plugins by metadata name, then plugin files in the search dirs whose metadata
+carries that name, then `RADAPTER_PLUGIN_DIR`, `;`-separated `RADAPTER_PLUGIN_DIRS`, exe
+dir, exe dir/plugins, `/usr/lib/radapter/plugins`, then the bare name via the loader's
+own paths; with the platform `lib<name>.so`/`<name>.dll` form when the name has no
+extension). Handles are never `dlclose`d — the loader may hand back an already-loaded
+library of the same soname. `radapter --plugin-dirs` prints the directories; resolution
+attempts are debug-logged under the `plugin` category.
 
-In a static build with `RADAPTER_STATIC_PLUGINS` the plugin is compiled into the
-executable instead: `RADAPTER_PLUGIN` emits a `StaticPluginRegistration` under
-`RADAPTER_STATIC_PLUGIN` (no exported meta/entry symbols, several plugins share the
-binary), the SDK registry (`src/plugin/static_plugins.cpp`) serves `load_plugin`,
-`find_plugin` (returns the plugin name) and `plugin_meta(name)` in memory, and
-`OpenPluginLibrary`/`PluginLibrarySymbol` resolve named symbols registered with
-`RegisterStaticPluginSymbol` (the gui plugin registers `radapter_gui_driver`).
+With `RADAPTER_STATIC_PLUGINS` the plugin is compiled into the executable as well (the
+default list is `pq;gui;test` in every glibc build, shared SDK or not):
+`RADAPTER_PLUGIN` emits a `StaticPluginRegistration` under `RADAPTER_STATIC_PLUGIN` (no
+exported meta/entry symbols, several plugins share the binary), the SDK registry
+(`src/plugin/static_plugins.cpp`) serves `load_plugin`, `find_plugin` (returns the plugin
+name) and `plugin_meta(name)` in memory, and `OpenPluginLibrary`/`PluginLibrarySymbol`
+resolve named symbols registered with `RegisterStaticPluginSymbol` (the gui plugin
+registers `radapter_gui_driver`). The registry is consulted before runtime files, so a
+shared-SDK build loads external `.so` plugins exactly as before.
 
 ### HTTP: HttpServer, Lua routes and QML pages
 

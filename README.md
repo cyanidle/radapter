@@ -123,9 +123,10 @@ which ones to include with semicolon-separated lists:
 - `-D RADAPTER_CAN_PLUGINS="virtualcan;socketcan"` (default: all)
 
 Excluded plugins are not compiled and their dependencies (sqlite3) are not required.
-libpq is a separate runtime plugin (`plugins/pq`, built with `-D RADAPTER_PQ=ON` on a
-normal glibc build, and as `radapter-libpq` by the packaging scripts). Runtime
-(`load_plugin`) plugins can register extra backends with
+libpq is its own plugin (`plugins/pq`, `-D RADAPTER_PQ=ON` — the default): compiled into
+the executable with the other stock plugins, a runtime plugin when `pq` is left out of
+`RADAPTER_STATIC_PLUGINS`, and as `radapter-libpq` by the packaging scripts.
+Runtime (`load_plugin`) plugins can register extra backends with
 `radapter::RegisterSqlBackend` / `radapter::RegisterCanBackend`
 (`include/radapter/sql.hpp`, `include/radapter/can.hpp`).
 
@@ -249,15 +250,22 @@ Config structs are plain C++ structs annotated with `RAD_DESCRIBE`/`RAD_MEMBER`.
 ### Native Plugin Lookup
 
 `load_plugin("gaz_nav")` can load `libgaz_nav.so` without a hard-coded path.
-Short names (no directory separators) are tried in this order:
+Short names (no directory separators) are resolved in this order:
 
-1. `RADAPTER_PLUGIN_DIR` (a single directory, highest priority).
-2. `RADAPTER_PLUGIN_DIRS` (`;`-separated list, in order).
-3. The executable directory.
-4. The executable's `plugins` subdirectory.
-5. `/usr/lib/radapter/plugins`.
-6. The bare file name, resolved by the dynamic loader's own search paths as a
+1. A plugin compiled into the executable (`RADAPTER_STATIC_PLUGINS`) whose
+   metadata name is the requested one.
+2. `RADAPTER_PLUGIN_DIR` (a single directory, highest priority).
+3. `RADAPTER_PLUGIN_DIRS` (`;`-separated list, in order).
+4. The executable directory.
+5. The executable's `plugins` subdirectory.
+6. `/usr/lib/radapter/plugins`.
+7. The bare file name, resolved by the dynamic loader's own search paths as a
    last resort.
+
+Steps 2–7 try `lib<name>.so` (`<name>.dll`) first; when no plugin file of that
+name is found, the plugin libraries (`.so`/`.dll`) in those directories are
+inspected for the metadata name instead, so a plugin file with a different file
+name still loads by its metadata name.
 
 The platform library prefix and suffix are added when the name has no extension;
 `gaz_nav` and `libgaz_nav.so` both work on Linux. Local paths win over
@@ -271,36 +279,47 @@ per-candidate resolution attempts are logged at debug level (category `plugin`).
 
 ### Plugin metadata
 
-Every plugin embeds a fixed-size `radapter::PluginMeta` block (`radapter_plugin_meta`
-symbol, section `.radapter_plugin`): its name, its type (`gui`, `sql`, `ros`, ...) and
-the SDK minor version it was built for. The minor version is the ABI contract — the
-rest of the radapter build configuration does not affect plugin compatibility.
+Every plugin embeds a `radapter::PluginMeta` JSON block (`RADAPTER_PLUGIN_META:`
+marker in the `.radapter_plugin` section): its name, its category — the plugin
+type — and the SDK minor version it was built for. The category is `gui` for a
+GUI plugin, `sql` for SQL backends (`radapter_pq`), and `radapter` for the
+generic worker plugins (`radapter_ros`, `radapter_test_plugin`, custom ones).
+The minor version is the ABI contract — the rest of the radapter build
+configuration does not affect plugin compatibility.
 
-The block is read straight from the plugin file without loading it, so a plugin can be
-inspected (`plugin_meta(path)` -> `{name, type, minor_version}`), and found first by
-type with an optional name filter (`find_plugin(type [, name])`, skipping plugins built
-for a different ABI minor version). `load_plugin` checks the metadata before opening
-the library and rejects a mismatch with the runtime's minor version.
+The block is read straight from the plugin file without loading it, so a plugin
+can be inspected (`plugin_meta(path)` -> `{name, category, minor_version}`), and
+found by type and/or name (`find_plugin(type [, name])`, skipping plugins built
+for a different ABI minor version; plugins compiled into the executable are
+considered first, then the plugin files in the search directories). `--gui`
+looks for the first plugin of type `gui`. `load_plugin("name")` matches a
+compiled-in plugin by its metadata name, then scans the plugin files in the
+search directories for that metadata name, then tries the file name
+`lib<name>.so`. `load_plugin` checks the metadata before opening the library
+and rejects a mismatch with the runtime's minor version.
 
-### Static plugins
+### Plugins compiled into the executable
 
-A static build (`RADAPTER_STATIC=ON`, without `RADAPTER_MUSL`) has no runtime
-loading: the plugins named in `RADAPTER_STATIC_PLUGINS` (`pq`, `gui`, `ros`,
-`test`) are compiled into the executable instead. Each one registers itself at
-startup from a static initializer (the `RADAPTER_PLUGIN` macro emits a
+The stock plugins are compiled into the executable in every glibc build: the
+default `RADAPTER_STATIC_PLUGINS` is `pq;gui;test` (`pq` when `RADAPTER_PQ=ON`,
+`gui` when the GUI build is on, `test`; `ros` is a distribution of its own and
+is never compiled in by default). Each one registers itself at startup from a
+static initializer (the `RADAPTER_PLUGIN` macro emits a
 `StaticPluginRegistration` under `RADAPTER_STATIC_PLUGIN`), and `load_plugin`
-calls its entry point directly. `find_plugin` returns the plugin's metadata
-name instead of a file path and `plugin_meta(name)` reads the in-memory
-metadata, so the usual Lua sequence works unchanged:
+calls its entry point directly. The SDK stays shared, so runtime plugins still
+load beside them — the compiled-in registry is consulted first. `find_plugin`
+returns the plugin's metadata name instead of a file path and `plugin_meta(name)`
+reads the in-memory metadata:
 
 ```lua
-local pq = find_plugin("radapter", "radapter_pq")
+local pq = find_plugin("sql", "radapter_pq")
 load_plugin(pq)
 ```
 
-`--gui` finds a static `gui` plugin the same way (its driver symbol is
-registered through `RegisterStaticPluginSymbol`). A plugin that is not listed
-in `RADAPTER_STATIC_PLUGINS` cannot be loaded by such a binary.
+`--gui` finds a compiled-in `gui` plugin by its type (its driver symbol is
+registered through `RegisterStaticPluginSymbol`). With `RADAPTER_STATIC=ON`
+(without `RADAPTER_MUSL`) there is no runtime loading at all, and only the
+plugins listed in `RADAPTER_STATIC_PLUGINS` can be loaded by such a binary.
 
 For a headless Debian deployment, build with `RADAPTER_GUI=OFF` and
 `RADAPTER_STATIC=OFF` (or `RADAPTER_STATIC=ON` with the plugins compiled in, see

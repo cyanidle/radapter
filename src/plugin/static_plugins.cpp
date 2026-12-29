@@ -79,3 +79,16 @@ void* radapter::detail::FindStaticPluginSymbol(string_view plugin, char const* s
     auto found = table->second.find(symbol);
     return found == table->second.end() ? nullptr : found->second;
 }
+
+void* radapter::detail::FindStaticPluginSymbolByHandle(void* handle, char const* symbol)
+{
+    if (!handle || !symbol) {
+        return nullptr;
+    }
+    for (auto const& plugin: registry().plugins) {
+        if (&plugin == handle) {
+            return FindStaticPluginSymbol(plugin.meta.name, symbol);
+        }
+    }
+    return nullptr;
+}

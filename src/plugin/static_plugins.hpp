@@ -10,6 +10,16 @@ class Value;
 
 namespace detail {
 
+/// File-name suffix of a plugin library on this platform.
+inline string_view PluginLibrarySuffix()
+{
+#if defined(_WIN32)
+    return ".dll";
+#else
+    return ".so";
+#endif
+}
+
 struct StaticPluginRecord {
     PluginMeta meta;
     PluginEntry entry;
@@ -24,6 +34,10 @@ StaticPluginRecord const* FindStaticPluginByCategory(string_view category, strin
 
 /// A named symbol of a static plugin, nullptr when none.
 void* FindStaticPluginSymbol(string_view plugin, char const* symbol);
+
+/// Resolve a named symbol through a handle returned by OpenPluginLibrary()
+/// when that handle is a static plugin; nullptr otherwise.
+void* FindStaticPluginSymbolByHandle(void* handle, char const* symbol);
 
 }
 

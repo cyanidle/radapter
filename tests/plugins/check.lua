@@ -1,6 +1,18 @@
 local mode, name, exe_dir, resolved = unpack(args)
 
-if mode == "load" then
+if mode == "meta" then
+    local found = find_plugin("radapter", name)
+    assert(found, "find_plugin by type and name")
+    local foundMeta = plugin_meta(found)
+    assert(foundMeta.name == name and foundMeta.category == "radapter")
+    assert(Bench == nil, "Bench is already registered")
+    load_plugin(name)
+    assert(Bench ~= nil, "loaded plugin did not register its worker: " .. name)
+    local ok, err = pcall(load_plugin, found)
+    assert(not ok and err:find("already loaded", 1, true), tostring(err))
+    print("plugin-search check OK")
+    shutdown()
+elseif mode == "load" then
     load_plugin(name, 42, { greeting = "hello" })
     assert(test_plugin_args[1] == 42)
     assert(test_plugin_args[2].greeting == "hello")
