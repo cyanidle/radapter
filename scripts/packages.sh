@@ -7,7 +7,9 @@
 #   out/<arch>/libradapter_ros_jazzy.so    ROS 2 Jazzy plugin (glibc, via solo)
 # with <arch> = amd64 | aarch64 ($PLATFORMS: amd64 arm64), plus one `radapter` DEB
 # per architecture (out/radapter_<version>_<deb-arch>.deb) bundling the executable
-# and all plugins under their deploy names.
+# and the gui/libpq plugins under their deploy names. The ROS 2 plugin is shipped
+# separately (a project of its own, pulling in the ROS runtime): it is built and
+# staged, never packaged.
 # Every plugin is built against a shared SDK (RADAPTER_SDK_ONLY) on the glibc
 # platform it will run on; only the core is static.
 set -euo pipefail
@@ -74,12 +76,12 @@ for arch in $PLATFORMS; do
     mkdir -p "$PKG/usr/bin" "$PKG/usr/lib/radapter/plugins"
     cp "$OUT/$ARCH_DIR/radapter" "$PKG/usr/bin/radapter"
     cp "$OUT/$ARCH_DIR/libradapter_gui.so" "$OUT/$ARCH_DIR/libradapter_pq.so" \
-        "$OUT/$ARCH_DIR/libradapter_ros_jazzy.so" "$PKG/usr/lib/radapter/plugins/"
+        "$PKG/usr/lib/radapter/plugins/"
     "$ROOT/scripts/make-deb.sh" "$OUT" "$PKG" radapter "$VERSION" "$DEB_ARCH" \
-        "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtcore, qml6-module-qt-labs-settings, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtcharts, libpq5, ros-jazzy-rclcpp, ros-jazzy-rosidl-typesupport-introspection-cpp" \
-        "Fully static radapter runtime with the Qt GUI, libpq SQL and ROS 2 plugins" \
-        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless, radapter-libpq, radapter-ros" \
-        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless, radapter-libpq, radapter-ros"
+        "libqt6core6t64, libqt6gui6t64, libqt6qml6, libqt6quick6, libqt6widgets6t64, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtcore, qml6-module-qt-labs-settings, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-window, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtcharts, libpq5" \
+        "Fully static radapter runtime with the Qt GUI and libpq SQL plugins" \
+        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless, radapter-libpq" \
+        "radapter-gui, radapter-headless, radapter-jit-gui, radapter-jit-headless, radapter-libpq"
 done
 
 echo "=== done ==="

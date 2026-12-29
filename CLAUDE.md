@@ -80,7 +80,9 @@ Distribution artifacts are assembled in Docker by `scripts/packages.sh` (per arc
 `out/<arch>/` (`amd64`, `aarch64`; only the Alpine sysroot lives beside it):
 `radapter`, `libradapter_gui.so`, `libradapter_pq.so`, `libradapter_ros_jazzy.so`, plus
 one `radapter` DEB per architecture (`out/radapter_<version>_<deb-arch>.deb`) bundling
-the executable and all plugins under `/usr/lib/radapter/plugins/` with the same names.
+the executable and the gui/libpq plugins under `/usr/lib/radapter/plugins/` with the same
+names. The ROS 2 plugin is a project of its own (it pulls in the ROS runtime): it is
+built and staged as a separate artifact, never packaged into the DEB.
 `scripts/make-deb.sh` turns a staged root into a DEB.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
@@ -91,7 +93,8 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
 - `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
   the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
   fetched from source (focal's OpenSSL 1.1 is too old for it).
-- `scripts/Dockerfile.ros` — `plugins/ros` built on ros:jazzy.
+- `scripts/Dockerfile.ros` — `plugins/ros` built on ros:jazzy (separate artifact; the
+  plugin target is `EXCLUDE_FROM_ALL`, someone builds it on demand).
   Each plugin image builds the shared SDK (`-DRADAPTER_SDK_ONLY=ON` plus the plugin's
   own option) and links its plugin against it like any glibc DSO: libstdc++/libgcc/libc
   load from the host, SDK symbols resolve from the static exe through solo, and solo's
@@ -207,18 +210,20 @@ the executable and all plugins under `/usr/lib/radapter/plugins/` with the same 
 
 ### Adding CLI flags
 
-`app/main.cpp` parses the CLI with the C `cofyc/argparse` library (`argparse.h` + a small
-`argparse.c` built as the static `argparse` target, the `options[]` table in `main()`):
-repeatable string options use a callback
-(`OnEval`, `OnWatchDir`), booleans are `OPT_BOOLEAN` and the remaining positional tokens
-come back from `argparse_parse` as `file` followed by the script `args`. `--schema` is a
-flag; its worker names are the positional arguments.
+`app/main.cpp` parses the CLI with `p-ranav/argparse` 3.2 (header-only, `deps/CMakeLists.txt`).
+`ParseCli` builds the whole table and returns a `Cli` struct; argparse owns `--help`,
+`--version` and the option syntax. Adding a flag means one `program.add_argument(...)`
+entry there plus a read of the value afterwards (`program.present<T>(...)`,
+`program.get<T>(...)`, `program.is_used(...)`; repeatable options use `append()` and
+`get<std::vector<std::string>>`). `--schema` takes its worker names from the positional
+`file` and `args` values.
 
-`app/main.cpp` does a **pre-scan** of raw `argv` before argparse runs. This is necessary
-**only for the GUI-enabling flags** (`--gui`, and `--gui-no-auto-quit` which also implies it),
-because `QGuiApplication` must be constructed before argparse touches `argc/argv`. All
-other flags must be added to the `options[]` table and read after `argparse_parse` —
-do not add new flags to the pre-scan loop.
+Qt is created from the *parsed* flags (`cli.gui || cli.guiNoAutoQuit || record || replay`),
+never from a raw-`argv` scan: a `--gui` that appears as an option value is data, not the
+flag. `app/main.cpp` captures raw `argv` in `g_argv` at the very start of `main()` only so
+`--reload-exec` can re-exec with exactly what the user passed. argparse has no `--`
+terminator, so `ParseCli` splits the tokens at the first `--` itself: everything after it
+stays positional (the script, then its arguments).
 
 `get_arg(name_or_index, ...)` (in `src/scripts/builtins.lua`) is how scripts read the
 CLI. The engine splits the raw tokens in C++ before any user code — `BuildCliArgs`
@@ -431,20 +436,21 @@ QML { url = "...", properties = { persistUi = false, ... } }
 
 ### Layers
 
-- `app/main.cpp` → the `radapter` executable. Owns CLI parsing (cofyc/argparse) and the
+- `app/main.cpp` → the `radapter` executable. Owns CLI parsing (`p-ranav/argparse`) and the
   `--watch-dir` hot-reload loop (which destroys the `Instance` and builds a fresh one on
-  file change). The headless build links no Qt: it drives the instance's own libuv loop
-  (`Loop::Run()`), SIGINT/SIGTERM go through `Loop::StartSignal`, and efsw posts file
-  events into that loop. The executable links no Qt in either build — `--gui` loads the
+  file change). The executable links no Qt in either build: without `--gui` it drives the
+  instance's own libuv loop on the main thread (`Loop::Run()`, SIGINT/SIGTERM through
+  `Loop::StartSignal`, efsw posting file events into that loop). `--gui` loads the
   `radapter_gui` plugin and uses its `GuiDriver` (`include/radapter/gui_driver.hpp`):
-  `initApplication` starts a process-wide Qt thread (the plugin constructs `QApplication`
-  there — widget-capable, QtCharts renders through QtWidgets' `QGraphicsScene` — and runs
-  `exec()`), `initInstance` binds a fresh instance to it, and the executable
-  runs the *same* reload loop on the main thread — the uv loop is never pumped from the
-  Qt event loop. The driver also carries `onLastWindowClosed`/`onAboutToQuit`,
-  `startRecording` and `replayFile`; the Qt application is torn down by `destroyApplication`
-  (also registered with `atexit`, so an `exit()` from anywhere still stops the Qt thread
-  before static destruction).
+  `initApplication` creates the `QApplication` on the **main thread** (Qt requires that on
+  macOS; widget-capable, QtCharts renders through QtWidgets' `QGraphicsScene`) and
+  `startLoop` runs `QCoreApplication::exec()` there, while the whole engine — the same
+  reload loop, its `Instance`, Lua, fibers — runs on its own `std::thread` and asks the Qt
+  loop to quit through `exit(code)` once it is done. `initInstance` binds a fresh instance
+  to the Qt side. The driver also carries `hasApplication`, `onLastWindowClosed`/
+  `onAboutToQuit`, `startRecording` and `replayFile`; the Qt application is torn down by
+  `destroyApplication` (also registered with `atexit`, so an `exit()` from anywhere still
+  destroys it before static destruction).
   `--pre-reload "<cmd>"` runs a shell command (e.g. `cmake --build build`) before each
   reload and skips the reload — keeping the current instance live — if the command fails.
   `--reload-exec` makes reload `execv` the (rebuilt) binary instead of rebuilding the
@@ -513,13 +519,23 @@ in the tree** (the root node's path is empty → flat messages):
   a nested component is addressed correctly without a manual prefix. `radapter.model.send` /
   `radapter.model.received` (root node) are the flat/global form. (It's `send`, not `emit` —
   `emit` is a reserved Qt macro and can't be a method name.)
-- **Functions** — a Lua function in a message value or in a `QML{}` global property arrives
-  in QML as a plain JS function returning a `Promise`: it posts the call to the instance
-  loop, runs the Lua closure on a fiber (`LuaFunction::Call`) and resolves with the JSON
-  round-trip of the result, or rejects with the Lua error. The closure stays on the
-  instance side (`RegisterLuaCall`/`InvokeLuaCall` in `plugins/gui/bridge.cpp`); the token
-  is released when the JS function is collected (`LuaCallGuard`, a JavaScript-owned
-  QObject) or when the instance dies.
+- **Functions** — callables cross the bridge in both directions, always as
+  promise-returning callables:
+  - **Lua → QML**: a Lua function in a message value or in a `QML{}` global property
+    arrives in QML as a plain JS function returning a `Promise`: it posts the call to the
+    instance loop, runs the Lua closure on a fiber (`LuaFunction::Call`) and resolves with
+    the JSON round-trip of the result, or rejects with the Lua error. The closure stays on
+    the instance side (`RegisterLuaCall`/`InvokeLuaCall` in `plugins/gui/bridge.cpp`); the
+    token is released when the JS function is collected (`LuaCallGuard`, a JavaScript-owned
+    QObject) or when the instance dies.
+  - **QML → Lua**: a JS function in any QML value handed to Lua (`model.send`, a property
+    write) crosses as a `JsFnToken` (`PlainVariant` registers the QJSValue on the Qt
+    thread) and becomes a Lua callable (`MakeQtCallable` in `bridge.cpp`, built with
+    `PushFunction` + `MakeLuaPromiseOn`): calling it runs the JS function on the Qt thread
+    — the result may be a value or a promise — and returns an awaitable promise, so the
+    Lua side writes `local res, err = fn(x):await()`. The token is released when the Lua
+    callable becomes garbage; the JS glue and the pending calls are `UiSession::InvokeJsCall`
+    over `JsCallProxy` (`gui_state.cpp`).
 
 A two-way control (CheckBox/TextField/Slider) bound to external state must use a `Binding`
 element (or imperative set on change) for its display, because a user interaction
@@ -749,21 +765,22 @@ nested described structs all compose recursively.
   every entry parked and unwinds the ones that outlast the budget. `radapter::RunOnLoop`
   (`include/radapter/async_helpers.hpp`) runs `op` on the instance's loop thread through the
   event loop; from a fiber the caller parks until the op completes. Nothing in the tree uses
-  it any more: QML lives on the GUI plugin's own Qt thread, so a Lua-facing method that
-  touches Qt goes through `CallQtSync`, which runs the op on that thread (V4's stack check is
-  satisfied there) and parks the fiber until the answer is posted back.
-- **The GUI plugin does not live in the engine's process thread**: `QApplication` and every
-  QQuickWindow run on a process-wide Qt thread, the `Instance`'s uv loop stays on the main
-  thread, and the two talk only through messages (`plugins/gui/bridge.{hpp,cpp}`). From Lua
-  a Qt call looks synchronous: `CallQtSync` posts the task to the Qt thread with
-  `QMetaObject::invokeMethod` and parks the fiber on a `fut::Promise`; the Qt thread
-  fulfils it and the continuation comes back through `Loop::Executor()` (a `fut::Executor`
-  backed by `Loop::Post`), so the fiber always resumes on the loop thread. Nothing
-  Lua-backed may cross the boundary: values are converted to plain `QVariant` data on the
-  instance thread (`ToQVariant`) and back (`FromQVariant`), and a Lua *function* crosses as
-  a `LuaFnToken` that the Qt side materializes into a JS function returning a promise
-  (the callable itself stays in a session registry and is released when the JS function is
-  garbage-collected or the instance dies).
+  it any more: Qt lives on the main thread, so a Lua-facing method that touches Qt goes
+  through `CallQtSync`, which runs the op on that thread (V4's stack check is satisfied
+  there) and parks the fiber until the answer is posted back.
+- **Qt runs on the main thread, the engine on its own**: in `--gui` mode `QApplication`
+  and every QQuickWindow own the main thread while the `Instance`'s uv loop (Lua, fibers,
+  workers, the reload loop) has a `std::thread` of its own; without `--gui` there is no
+  Qt and the uv loop stays on the main thread. The two talk only through messages
+  (`plugins/gui/bridge.{hpp,cpp}`). From Lua a Qt call looks synchronous: `CallQtSync`
+  posts the task to the Qt thread with `PostQt` (`QMetaObject::invokeMethod`, queued) and
+  parks the fiber on a `fut::Promise`; the Qt thread fulfils it and the continuation comes
+  back through `Loop::Executor()` (a `fut::Executor` backed by `Loop::Post`), so the fiber
+  always resumes on the loop thread. Nothing Lua-backed may cross the boundary: values are
+  converted to plain `QVariant` data on the instance thread (`ToQVariant`) and back
+  (`FromQVariant`), and a callable crosses as a token — `LuaFnToken` (Lua → QML) or
+  `JsFnToken` (QML → Lua) — which the other side resolves against a per-session registry
+  and releases when the resulting function is garbage-collected.
 - **Loop** (`include/radapter/loop.hpp`, `src/loop.cpp`): the instance's libuv loop.
   Timers, polls, signal handlers and posted callbacks are addressed by id; libuv stays
   behind the pimpl (`LoopAccess`/`UvLoop` in `src/uv.hpp` for engine code, and

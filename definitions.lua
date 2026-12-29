@@ -612,6 +612,8 @@ function TcpModbusServer(params) end
 function RtuModbusServer(params) end
 
 ---@class QMLWorker: Worker
+---A JS function in a message sent from QML (`radapter.model.send`) arrives in Lua as a
+---callable returning a promise: `local res, err = fn(x):await()`.
 QMLWorker = {}
 
 ---@return string

@@ -26,6 +26,7 @@ class GuiInstanceProxy;
 class TagsProxy;
 class RecordFilter;
 class LuaCallProxy;
+class JsCallProxy;
 
 // One QML{} worker's Qt-side objects; created and destroyed on the Qt thread.
 struct QmlView {
@@ -61,6 +62,7 @@ struct UiSession {
     SessionPtr session;
     std::shared_ptr<QQmlEngine> engine;
     LuaCallProxy* luaCalls = nullptr;
+    JsCallProxy* jsCalls = nullptr;
     std::unordered_map<uint64_t, std::unique_ptr<QmlView>> views;
     std::unordered_map<uint64_t, std::unique_ptr<TesterState>> testers;
     // non-window QQuickItem roots from QML{} workers with an Item-rooted QML
@@ -70,6 +72,10 @@ struct UiSession {
     QString recordingPath;
     bool recordingSaved = false;
     QJSValue _fnFactory;
+    QJSValue _jsInvoker;
+    // the JS functions Lua may call, keyed by the token a JsFnToken carries
+    std::unordered_map<uint64_t, QJSValue> jsFns;
+    uint64_t _nextJsFn = 1;
     std::vector<QMetaObject::Connection> connections;
 
     explicit UiSession(SessionPtr s);
@@ -81,6 +87,15 @@ struct UiSession {
     // Qt thread: the JS function that calls the Lua callable behind `token`
     QJSValue MakeFunction(uint64_t token);
 
+    // Qt thread: keep a JS callable for Lua and return its token
+    uint64_t RegisterJsCall(QJSValue const& fn);
+    // Qt thread: drop the callable behind `token`
+    void ReleaseJsCall(uint64_t token);
+    // Qt thread: call the JS function behind `token` with the JSON-encoded argument
+    // array; `done` receives the JSON-encoded result or an error message
+    void InvokeJsCall(uint64_t token, QString const& argsJson,
+                      fut::MoveFunc<void(string, string)> done);
+
     void StartRecording(QString const& path);
     void StartRecordFilter();
     QVariantList StopRecordFilter();
@@ -88,7 +103,10 @@ struct UiSession {
     void RecordNote(QVariant const& data);
 };
 
-QVariant PlainVariant(QVariant const& v);
+// Qt thread: a value from QML reduced to plain data. A JS callable cannot be reduced,
+// so it is registered with `ui` and crosses as a JsFnToken instead (null `ui` rejects
+// it: there is then nothing to own it).
+QVariant PlainVariant(QVariant const& v, UiSession* ui);
 
 // Qt thread: replace Lua callable tokens with JS functions of this session's engine
 QVariant MaterializeForQml(QVariant const& v, UiSession& ui);

@@ -621,7 +621,7 @@ public:
     QVariant prop(QString name, std::optional<QString> sub) {
         return RunQt([name, sub](UiSession& ui, TesterState& ts) {
             QVariant res = sub ? itemProperty(ui, ts, name, *sub) : itemProperty(ts, name);
-            return PlainVariant(res);
+            return PlainVariant(res, &ui);
         });
     }
 

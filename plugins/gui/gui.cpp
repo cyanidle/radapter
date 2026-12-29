@@ -277,13 +277,13 @@ QVariant GuiModel::wrapPath(QVariant payload) const {
 
 QVariant GuiModel::updateValue(const QString& key, const QVariant& input) {
     QVariantMap leaf;
-    leaf.insert(key, PlainVariant(input));
+    leaf.insert(key, PlainVariant(input, FindUi(_session->Id())));
     emitModelChange(wrapPath(leaf));
     return input;
 }
 
 void GuiModel::send(QVariant const& msg) {
-    emitModelChange(wrapPath(PlainVariant(unwrapQmlVar(msg))));
+    emitModelChange(wrapPath(PlainVariant(unwrapQmlVar(msg), FindUi(_session->Id()))));
 }
 
 void GuiModel::emitModelChange(QVariant payload) {

@@ -46,6 +46,16 @@ struct LuaFnToken {
     uint64_t id = 0;
 };
 
+// A QML/JS callable handed to Lua: symmetrically, the function stays on the Qt thread
+// and the instance side carries this token, resolving it to a Lua callable
+struct JsFnToken {
+    uint64_t id = 0;
+};
+
+// loop thread: the Lua callable behind a JsFnToken — calling it runs the JS function
+// on the Qt thread and returns a promise settling with its JSON round-trip
+Value MakeQtCallable(lua_State* L, uint64_t token);
+
 // loop thread: keep `fn` alive for QML and return its token
 LuaFnToken RegisterLuaCall(Value const& fn);
 
@@ -103,16 +113,15 @@ auto CallQtSync(SessionPtr session, Fn&& fn) -> decltype(fn()) {
     }
 }
 
-// Qt thread lifecycle (implemented in bridge.cpp)
+// Qt application lifecycle (implemented in bridge.cpp). The application lives on the
+// main thread; the instance and its loop live on the engine thread.
 void InitQtApplication(int& argc, char**& argv);
-vector<string> QtArguments();
 bool HasQtApplication();
-void StartQtLoop();
-int WaitQtLoop();
+int StartQtLoop();
 void ExitQtLoop(int code);
 void DestroyQtApplication();
-bool OnQtThread();
 
 }
 
 Q_DECLARE_METATYPE(radapter::gui::LuaFnToken)
+Q_DECLARE_METATYPE(radapter::gui::JsFnToken)

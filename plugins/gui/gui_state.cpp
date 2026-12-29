@@ -17,7 +17,7 @@
 
 namespace radapter::gui {
 
-QVariant PlainVariant(QVariant const& v) {
+QVariant PlainVariant(QVariant const& v, UiSession* ui) {
     if (!v.isValid()) {
         return {};
     }
@@ -26,14 +26,14 @@ QVariant PlainVariant(QVariant const& v) {
         QVariantMap out;
         auto map = v.toMap();
         for (auto it = map.keyValueBegin(); it != map.keyValueEnd(); ++it) {
-            out.insert(it->first, PlainVariant(it->second));
+            out.insert(it->first, PlainVariant(it->second, ui));
         }
         return out;
     }
     if (id == QMetaType::QVariantList) {
         QVariantList out;
         for (auto const& item : v.toList()) {
-            out.push_back(PlainVariant(item));
+            out.push_back(PlainVariant(item, ui));
         }
         return out;
     }
@@ -42,11 +42,17 @@ QVariant PlainVariant(QVariant const& v) {
         if (js.isNull() || js.isUndefined()) {
             return {};
         }
+        if (js.isCallable()) {
+            if (!ui) {
+                Raise("Cannot pass a JS function to Lua: the GUI session is gone");
+            }
+            return QVariant::fromValue(JsFnToken{ui->RegisterJsCall(js)});
+        }
         auto conv = js.toVariant();
         if (conv.metaType() == v.metaType()) {
-            return {};
+            Raise("Cannot pass a QJSValue from QML to Lua");
         }
-        return PlainVariant(conv);
+        return PlainVariant(conv, ui);
     }
     switch (id) {
     case QMetaType::Bool:
@@ -66,8 +72,8 @@ QVariant PlainVariant(QVariant const& v) {
     case QMetaType::QStringList:
         return v;
     default:
-        // a QML value that cannot be plain data (a JS function, a QObject) must not
-        // silently become nil on the Lua side
+        // anything else (a QObject, a non-plain QJSValue) must not silently become nil
+        // on the Lua side
         Raise("Cannot pass a {} from QML to Lua", v.metaType().name());
     }
 }
@@ -260,6 +266,39 @@ private:
 
 UiSession::UiSession(SessionPtr s) : id(s->Id()), session(std::move(s)) {}
 
+// The Qt-side half of a QML callable handed to Lua: the JS glue calls back here with
+// the (possibly promised) result, which then travels to the instance loop.
+class JsCallProxy : public QObject {
+    Q_OBJECT
+public:
+    ~JsCallProxy() override {
+        for (auto& pending : _pending) {
+            pending.second(string{}, "QML session is gone");
+        }
+        _pending.clear();
+    }
+
+    uint64_t Begin(fut::MoveFunc<void(string, string)> done) {
+        auto callId = _next++;
+        _pending.emplace(callId, std::move(done));
+        return callId;
+    }
+
+    Q_INVOKABLE void done(qulonglong callId, QString json, QString error) {
+        auto it = _pending.find(uint64_t(callId));
+        if (it == _pending.end()) {
+            return;
+        }
+        auto cb = std::move(it->second);
+        _pending.erase(it);
+        cb(QStringToStd(json), QStringToStd(error));
+    }
+
+private:
+    std::unordered_map<uint64_t, fut::MoveFunc<void(string, string)>> _pending;
+    uint64_t _next = 1;
+};
+
 UiSession::~UiSession() {
     for (auto& c : connections) {
         QObject::disconnect(c);
@@ -271,10 +310,14 @@ UiSession::~UiSession() {
     items.clear();
     // JS handles die with their engine
     _fnFactory = QJSValue();
+    _jsInvoker = QJSValue();
+    jsFns.clear();
     engine.reset();
-    // after the engine: nothing can call into the proxy once the JS heap is gone
+    // after the engine: nothing can call into a proxy once the JS heap is gone
     delete luaCalls;
     luaCalls = nullptr;
+    delete jsCalls;
+    jsCalls = nullptr;
 }
 
 // One materialized function: JavaScript owns this object, so the token is released
@@ -325,6 +368,54 @@ QJSValue UiSession::MakeFunction(uint64_t token) {
     auto* guard = new LuaCallGuard(session, luaCalls, token);
     QQmlEngine::setObjectOwnership(guard, QQmlEngine::JavaScriptOwnership);
     return _fnFactory.call({eng->newQObject(guard)});
+}
+
+uint64_t UiSession::RegisterJsCall(QJSValue const& fn) {
+    auto token = _nextJsFn++;
+    jsFns.emplace(token, fn);
+    return token;
+}
+
+void UiSession::ReleaseJsCall(uint64_t token) {
+    jsFns.erase(token);
+}
+
+void UiSession::InvokeJsCall(uint64_t token, QString const& argsJson,
+                             fut::MoveFunc<void(string, string)> done) {
+    auto it = jsFns.find(token);
+    if (it == jsFns.end()) {
+        done(string{}, "QML function is gone");
+        return;
+    }
+    if (!_jsInvoker.isCallable()) {
+        auto* eng = Engine();
+        jsCalls = new JsCallProxy;
+        QQmlEngine::setObjectOwnership(jsCalls, QQmlEngine::CppOwnership);
+        auto factory = eng->evaluate(QStringLiteral(
+            "(function(proxy) {"
+            "  return function(fn, argsJson, callId) {"
+            "    function ok(value) {"
+            "      try {"
+            "        var json = JSON.stringify(value === undefined ? null : value);"
+            "        proxy.done(callId, json === undefined ? 'null' : json, '');"
+            "      } catch (err) { fail(err); }"
+            "    }"
+            "    function fail(err) {"
+            "      proxy.done(callId, '', String((err && err.message) || err));"
+            "    }"
+            "    try {"
+            "      Promise.resolve(fn.apply(null, JSON.parse(argsJson))).then(ok, fail);"
+            "    } catch (err) { fail(err); }"
+            "  };"
+            "})"), QStringLiteral("radapter-js-call.js"));
+        _jsInvoker = factory.call({eng->newQObject(jsCalls)});
+        if (!_jsInvoker.isCallable()) {
+            done(string{}, QStringToStd(_jsInvoker.toString()));
+            return;
+        }
+    }
+    auto callId = jsCalls->Begin(std::move(done));
+    _jsInvoker.call({it->second, QJSValue(argsJson), QJSValue(double(callId))});
 }
 
 QVariant MaterializeForQml(QVariant const& v, UiSession& ui) {
@@ -427,7 +518,7 @@ void UiSession::SaveRecording() {
 
 void UiSession::RecordNote(QVariant const& data) {
     if (recordFilter && recordFilter->active) {
-        recordFilter->addNote(PlainVariant(data));
+        recordFilter->addNote(PlainVariant(data, this));
     }
 }
 

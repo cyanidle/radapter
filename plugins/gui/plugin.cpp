@@ -20,10 +20,6 @@ std::atomic<unsigned> g_nextConnection{1};
 // Qt thread only
 std::unordered_map<unsigned, QMetaObject::Connection> g_connections;
 
-vector<string> arguments() {
-    return QtArguments();
-}
-
 bool hasApplication() {
     return HasQtApplication();
 }
@@ -103,10 +99,8 @@ void replayFile(Instance* inst, string const& path, double speed,
 
 GuiDriver const driver = {
     &InitQtApplication,
-    &arguments,
     &hasApplication,
     &StartQtLoop,
-    &WaitQtLoop,
     &ExitQtLoop,
     &DestroyQtApplication,
     &initInstance,

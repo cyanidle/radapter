@@ -7,22 +7,20 @@
 #include <QGuiApplication>
 #include <QMetaObject>
 #include <QObject>
-#include <condition_variable>
 #include <cstdlib>
 #include <fmt/format.h>
 #include <iterator>
-#include <thread>
 #include <unordered_map>
 
 namespace radapter::gui {
 
 namespace {
 
-// instance thread only
+// engine thread only
 std::unordered_map<Instance*, SessionPtr> g_sessions;
 std::atomic<uint64_t> g_nextSessionId{1};
 
-// instance thread only: Lua callables QML may invoke, keyed by a globally unique token
+// engine thread only: Lua callables QML may invoke, keyed by a globally unique token
 struct LuaCallEntry {
     uint64_t sessionId = 0;
     LuaFunction fn;
@@ -30,72 +28,59 @@ struct LuaCallEntry {
 std::unordered_map<uint64_t, LuaCallEntry> g_luaCalls;
 std::atomic<uint64_t> g_nextLuaCall{1};
 
-std::mutex g_qtMx;
-std::condition_variable g_qtCv;
-std::thread g_qtThread;
-QApplication* g_app = nullptr;
+// the application lives on the main thread; g_dispatcher is the object its event
+// loop delivers posted tasks to
+std::atomic<QApplication*> g_app{nullptr};
+std::mutex g_appMx;
 QObject* g_dispatcher = nullptr;
-std::thread::id g_qtThreadId;
-vector<string> g_arguments;
-bool g_appReady = false;
-bool g_startRequested = false;
-bool g_stopRequested = false;
-bool g_loopDone = false;
-int g_loopExitCode = 0;
 
-void qtThreadMain(int& argc, char**& argv) {
-    auto* app = new QApplication(argc, argv);
-    app->setQuitOnLastWindowClosed(false);
-    // QtQuick.Dialogs' fallback file dialog persists its state via QSettings, which
-    // warns unless the application identity is set
-    QCoreApplication::setOrganizationName("radapter");
-    QCoreApplication::setOrganizationDomain("radapter.local");
-    QCoreApplication::setApplicationName("radapter");
-    auto* dispatcher = new QObject;
-    vector<string> args;
-    for (auto const& a : app->arguments()) {
-        args.push_back(QStringToStd(a));
-    }
-    {
-        std::lock_guard lk(g_qtMx);
-        g_app = app;
-        g_dispatcher = dispatcher;
-        g_qtThreadId = std::this_thread::get_id();
-        g_arguments = std::move(args);
-        g_appReady = true;
-    }
-    g_qtCv.notify_all();
-    bool start = false;
-    {
-        std::unique_lock lk(g_qtMx);
-        g_qtCv.wait(lk, []{ return g_startRequested || g_stopRequested; });
-        start = g_startRequested;
-    }
-    int rc = 0;
-    if (start) {
-        rc = app->exec();
-        // teardown messages posted before the quit task still have to run while
-        // the application is alive (destroying windows, flushing deferred deletes)
-        for (int i = 0; i < 3; ++i) {
-            QCoreApplication::sendPostedEvents();
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+// loop thread only: QML calls in flight. The promise belongs to the loop — the Qt side
+// only posts an outcome back — so it is settled, and destroyed, where Lua lives.
+struct QtCall {
+    uint64_t sessionId = 0;
+    fut::Promise<Value> prom;
+};
+std::unordered_map<uint64_t, QtCall> g_qtCalls;
+std::atomic<uint64_t> g_nextQtCall{1};
+
+void FailQtCalls(uint64_t sessionId, string const& error)
+{
+    std::vector<fut::Promise<Value>> doomed;
+    for (auto it = g_qtCalls.begin(); it != g_qtCalls.end();) {
+        if (it->second.sessionId == sessionId) {
+            doomed.push_back(std::move(it->second.prom));
+            it = g_qtCalls.erase(it);
+        } else {
+            ++it;
         }
     }
-    {
-        std::lock_guard lk(g_qtMx);
-        g_loopExitCode = rc;
-        g_loopDone = true;
+    auto exc = std::make_exception_ptr(std::runtime_error(error));
+    for (auto& prom : doomed) {
+        prom(exc);
     }
-    g_qtCv.notify_all();
-    {
-        std::lock_guard lk(g_qtMx);
-        g_dispatcher = nullptr;
-        g_app = nullptr;
-    }
-    delete dispatcher;
-    delete app;
-    std::lock_guard lk(g_qtMx);
-    g_qtThreadId = {};
+}
+
+// any thread: hand a QML call's outcome to the loop that waits for it
+void PostQtCallResult(SessionPtr const& session, uint64_t callId, string json, string error)
+{
+    session->Post([session, callId, json = std::move(json),
+                   error = std::move(error)]() mutable {
+        auto it = g_qtCalls.find(callId);
+        if (it == g_qtCalls.end()) {
+            return;
+        }
+        auto prom = std::move(it->second.prom);
+        g_qtCalls.erase(it);
+        if (error.empty()) {
+            try {
+                prom(ParseJson(session->Inst()->LuaState(), json));
+                return;
+            } catch (std::exception& e) {
+                error = e.what();
+            }
+        }
+        prom(std::make_exception_ptr(std::runtime_error(error)));
+    });
 }
 
 }
@@ -126,7 +111,7 @@ bool PostQt(fut::MoveFunc<void()> fn) {
         return false;
     }
     auto task = std::make_shared<fut::MoveFunc<void()>>(std::move(fn));
-    std::lock_guard lk(g_qtMx);
+    std::lock_guard lk(g_appMx);
     if (!g_dispatcher) {
         return false;
     }
@@ -165,10 +150,12 @@ SessionPtr GetSession(Instance* inst) {
         auto s = it->second;
         g_sessions.erase(it);
         s->Kill();
-        // the Lua functions die with the state they belong to
+        // the Lua callables die with the state they belong to, and a call that will
+        // never be answered has to fail while Lua is still alive
         for (auto c = g_luaCalls.begin(); c != g_luaCalls.end();) {
             c = c->second.sessionId == s->Id() ? g_luaCalls.erase(c) : std::next(c);
         }
+        FailQtCalls(s->Id(), "QML function call aborted: the instance is shutting down");
         PostQt([s]{
             SaveRecordingFor(s);
             DestroyUi(s->Id());
@@ -223,88 +210,130 @@ void InvokeLuaCall(SessionPtr const& session, uint64_t token, string argsJson,
     });
 }
 
+namespace {
+
+// The JS function behind a JsFnToken lives in the Qt-side session; the Lua callable
+// owns this guard, so the token is released when that callable becomes garbage.
+struct JsCallRelease {
+    SessionPtr session;
+    uint64_t token = 0;
+
+    JsCallRelease(SessionPtr s, uint64_t t) : session(std::move(s)), token(t) {}
+    JsCallRelease(JsCallRelease const&) = delete;
+    JsCallRelease& operator=(JsCallRelease const&) = delete;
+
+    ~JsCallRelease() {
+        auto id = session->Id();
+        PostQt([id, token = token]{
+            if (auto* ui = FindUi(id)) {
+                ui->ReleaseJsCall(token);
+            }
+        });
+    }
+};
+
+}
+
+Value MakeQtCallable(lua_State* L, uint64_t token)
+{
+    auto* inst = Instance::FromLua(L);
+    if (!inst) {
+        Raise("Cannot resolve a QML function: it does not belong to an instance");
+    }
+    auto session = GetSession(inst);
+    auto release = std::make_shared<JsCallRelease>(session, token);
+    PushFunction(L, ExtraFunction([session, token, release](Instance* in, vector<Value> const& args) {
+        auto list = Value::List(in->LuaState());
+        for (auto const& arg : args) {
+            list.Append(arg);
+        }
+        fut::Promise<Value> prom;
+        auto future = prom.GetFuture();
+        auto callId = g_nextQtCall.fetch_add(1, std::memory_order_relaxed);
+        auto s = session;
+        g_qtCalls.emplace(callId, QtCall{s->Id(), std::move(prom)});
+        if (!PostQt([s, token, callId, argsJson = JsonOf(list)]() mutable {
+                auto* ui = FindOrCreateUi(s);
+                if (!ui) {
+                    PostQtCallResult(s, callId, string{}, "QML session is gone");
+                    return;
+                }
+                ui->InvokeJsCall(token, QStringFromUtf8(argsJson),
+                    [s, callId](string json, string error) {
+                        PostQtCallResult(s, callId, std::move(json), std::move(error));
+                    });
+            })) {
+            g_qtCalls.erase(callId);
+            Raise("Qt event loop is not running (start radapter with --gui)");
+        }
+        return MakeLuaPromise(in, future);
+    }));
+    return Value(L, ConsumeTop);
+}
+
 void InitQtApplication(int& argc, char**& argv)
 {
-    {
-        std::lock_guard lk(g_qtMx);
-        if (g_qtThread.joinable()) {
-            Raise("Qt application is already running");
-        }
+    if (g_app.load()) {
+        Raise("Qt application is already running");
     }
-    g_qtThread = std::thread([&argc, &argv]{ qtThreadMain(argc, argv); });
+    auto* app = new QApplication(argc, argv);
+    app->setQuitOnLastWindowClosed(false);
+    // QtQuick.Dialogs' fallback file dialog persists its state via QSettings, which
+    // warns unless the application identity is set
+    QCoreApplication::setOrganizationName("radapter");
+    QCoreApplication::setOrganizationDomain("radapter.local");
+    QCoreApplication::setApplicationName("radapter");
+    auto* dispatcher = new QObject;
     {
-        std::unique_lock lk(g_qtMx);
-        g_qtCv.wait(lk, []{ return g_appReady; });
+        std::lock_guard lk(g_appMx);
+        g_dispatcher = dispatcher;
     }
-    // exit() from anywhere (argparse exits on a bad option) must still stop the Qt
-    // thread before static destruction: a joinable std::thread terminates the process
+    g_app = app;
+    // an exit() from anywhere must not leave the application half torn down behind
+    // static destruction
     std::atexit([]{ DestroyQtApplication(); });
 }
 
-vector<string> QtArguments() {
-    std::lock_guard lk(g_qtMx);
-    return g_arguments;
+bool HasQtApplication()
+{
+    return g_app.load() != nullptr;
 }
 
-bool HasQtApplication() {
-    std::lock_guard lk(g_qtMx);
-    return g_app != nullptr;
-}
-
-void StartQtLoop() {
-    {
-        std::lock_guard lk(g_qtMx);
-        g_startRequested = true;
+int StartQtLoop()
+{
+    auto* app = g_app.load();
+    if (!app) {
+        Raise("Qt application is not running");
     }
-    g_qtCv.notify_all();
+    int rc = app->exec();
+    // teardown messages posted before the quit task still have to run while the
+    // application is alive (destroying windows, flushing deferred deletes)
+    for (int i = 0; i < 3; ++i) {
+        QCoreApplication::sendPostedEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    return rc;
 }
 
-int WaitQtLoop() {
-    std::unique_lock lk(g_qtMx);
-    g_qtCv.wait(lk, []{ return g_loopDone; });
-    return g_loopExitCode;
-}
-
-void ExitQtLoop(int code) {
+void ExitQtLoop(int code)
+{
     PostQt([code]{
         QCoreApplication::exit(code);
     });
 }
 
-void DestroyQtApplication() {
-    bool needWait = false;
+void DestroyQtApplication()
+{
+    QObject* dispatcher = nullptr;
     {
-        std::lock_guard lk(g_qtMx);
-        needWait = g_app && g_startRequested && !g_loopDone;
+        std::lock_guard lk(g_appMx);
+        dispatcher = std::exchange(g_dispatcher, nullptr);
     }
-    if (needWait) {
-        ExitQtLoop(0);
-        std::unique_lock lk(g_qtMx);
-        g_qtCv.wait(lk, []{ return g_loopDone; });
+    if (dispatcher) {
+        QCoreApplication::sendPostedEvents(dispatcher);
+        delete dispatcher;
     }
-    {
-        std::lock_guard lk(g_qtMx);
-        g_stopRequested = true;
-    }
-    g_qtCv.notify_all();
-    if (g_qtThread.joinable()) {
-        g_qtThread.join();
-    }
-    std::lock_guard lk(g_qtMx);
-    g_appReady = false;
-    g_startRequested = false;
-    g_stopRequested = false;
-    g_loopDone = false;
-    g_loopExitCode = 0;
-    g_arguments.clear();
-    g_app = nullptr;
-    g_dispatcher = nullptr;
-    g_qtThreadId = {};
-}
-
-bool OnQtThread() {
-    std::lock_guard lk(g_qtMx);
-    return g_qtThreadId == std::this_thread::get_id();
+    delete g_app.exchange(nullptr);
 }
 
 }

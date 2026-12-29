@@ -5,30 +5,25 @@ namespace radapter {
 
 class Instance;
 
-// Main-loop hooks implemented by the radapter_gui plugin. The executable has no
-// Qt dependency: in --gui mode it opens the plugin, which runs the Qt event loop
-// on its own thread while the Instance (its libuv loop, Lua and fibers) stays on
-// the main thread. All communication between the two loops is message passing:
-// calls to Qt are tasks posted to the Qt thread that resolve futures (the
-// awaiting fiber resumes on the uv loop), and Qt callbacks post back onto the
-// instance loop. The plugin also registers the QML / QML_Tester workers on each
-// Instance.
+// Main-loop hooks implemented by the radapter_gui plugin. The executable has no Qt
+// dependency: in --gui mode it opens the plugin, which creates the QApplication on
+// the main thread and runs `QCoreApplication::exec()` there, while the Instance
+// (its libuv loop, Lua and fibers) runs on its own thread. All communication
+// between the two is message passing: a call to Qt is a task posted to the main
+// thread that resolves a future (the awaiting fiber resumes on the uv loop), and a
+// Qt callback posts back onto the instance loop. The plugin also registers the
+// QML / QML_Tester workers on each Instance.
 struct GuiDriver {
-    // starts the Qt thread, creates the QApplication there and returns once the
-    // application is ready. Qt keeps references to argc/argv, so these must be
-    // the caller's main() variables, not copies.
+    // main thread: creates the QApplication there (Qt keeps references to argc/argv,
+    // so these must be the caller's main() variables, not copies)
     void (*initApplication)(int& argc, char**& argv);
-    // arguments as Qt sees them (Qt-specific options consumed)
-    vector<string> (*arguments)();
-    // true when a QGuiApplication was created (i.e. --gui mode)
+    // true when a QApplication was created (i.e. --gui mode)
     bool (*hasApplication)();
-    // enter QCoreApplication::exec() on the Qt thread (non-blocking)
-    void (*startLoop)();
-    // wait until the Qt event loop has exited; returns the application exit code
-    int (*waitLoop)();
-    // thread-safe: ask the Qt loop to exit with `code` once queued messages ran
+    // main thread: run QCoreApplication::exec() until exit(); returns its exit code
+    int (*startLoop)();
+    // any thread: ask the Qt loop to exit with `code` once queued messages ran
     void (*exit)(int code);
-    // stop the Qt thread if needed, join it and destroy the application
+    // main thread, after startLoop returned: destroy the application
     void (*destroyApplication)();
     // registers the QML / QML_Tester workers and RADAPTER_GUI on a fresh Instance
     void (*initInstance)(Instance* inst);

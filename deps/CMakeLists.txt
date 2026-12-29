@@ -4,16 +4,12 @@ CPMAddPackage("gh:fmtlib/fmt#11.0.2")
 
 # argparse and efsw are only used by the executable (CLI parsing and file watching).
 if (NOT RADAPTER_SDK_ONLY)
-CPMAddPackage(NAME argparse
-  URL https://github.com/cofyc/argparse/archive/refs/tags/v1.1.0.tar.gz
-  URL_HASH SHA256=aa9eb4def92b2a162255d3c1feaeb599c1101991da4da4035f528154b2415293
-  DOWNLOAD_ONLY YES
-)
-add_library(argparse STATIC ${argparse_SOURCE_DIR}/argparse.c)
-target_include_directories(argparse PUBLIC ${argparse_SOURCE_DIR})
+# header-only; the shorthand form also marks it SYSTEM and EXCLUDE_FROM_ALL
+CPMAddPackage("gh:p-ranav/argparse@3.2")
 CPMAddPackage(NAME efsw
   GITHUB_REPOSITORY SpartanJ/efsw
   GIT_TAG 0c70ed2
+  EXCLUDE_FROM_ALL YES
   PATCHES
     ./efsw-char32.patch
     ./efsw-musl.patch
@@ -64,6 +60,7 @@ CPMAddPackage(NAME Boost
     VERSION 1.92.0
     URL https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.7z
     URL_HASH SHA256=158852d45a7ce23de167a3dc2e57b04490829b233f06e835d5c81a65547ef68b
+    EXCLUDE_FROM_ALL YES
 )
 # Boost's in-tree targets export their include dirs as plain -I; passing the same dirs
 # as SYSTEM (GCC/Clang then ignore the -I) keeps Boost's own headers out of our warnings.
@@ -80,6 +77,7 @@ CPMAddPackage(NAME hiredis
     "ENABLE_SSL ON"
     "ENABLE_NUGET OFF"
     "BUILD_SHARED_LIBS OFF"
+  EXCLUDE_FROM_ALL YES
   PATCHES
     ./hiredis-cert_null.patch
 )
@@ -307,6 +305,7 @@ else()
         OPTIONS
             "LIBUV_BUILD_TESTS OFF"
             "LIBUV_BUILD_BENCHMARK OFF"
+        EXCLUDE_FROM_ALL YES
     )
     if (TARGET uv_a)
         radapter_alias(uv uv_a)
@@ -335,6 +334,7 @@ if (NOT TARGET radapter::pcre2)
             "PCRE2_BUILD_PCRE2GREP OFF"
             "PCRE2_BUILD_TESTS OFF"
             "BUILD_SHARED_LIBS OFF"
+        EXCLUDE_FROM_ALL YES
     )
     radapter_alias(pcre2 pcre2-8)
     message(STATUS "radapter: pcre2 <- fetched")
@@ -351,6 +351,7 @@ else()
         GIT_SHALLOW YES
         OPTIONS
             "ZLIB_BUILD_EXAMPLES OFF"
+        EXCLUDE_FROM_ALL YES
     )
     radapter_alias(zlib zlibstatic)
     message(STATUS "radapter: zlib <- fetched")
@@ -379,6 +380,7 @@ if (NOT TARGET radapter::lz4)
             "LZ4_BUILD_CLI OFF"
             "LZ4_BUILD_LEGACY_LZ4C OFF"
             "BUILD_SHARED_LIBS OFF"
+        EXCLUDE_FROM_ALL YES
     )
     radapter_alias(lz4 lz4)
     message(STATUS "radapter: lz4 <- fetched")
@@ -397,6 +399,7 @@ if (NOT TARGET radapter::zstd)
             "ZSTD_BUILD_SHARED OFF"
             "ZSTD_BUILD_STATIC ON"
             "ZSTD_BUILD_CONTRIB OFF"
+        EXCLUDE_FROM_ALL YES
     )
     radapter_alias(zstd libzstd_static)
     message(STATUS "radapter: zstd <- fetched")
@@ -466,6 +469,7 @@ if (NOT TARGET radapter::curl)
         GIT_TAG curl-8_24_0
         GIT_SHALLOW YES
         OPTIONS ${_curl_options}
+        EXCLUDE_FROM_ALL YES
     )
     if (TARGET libcurl_static)
         radapter_alias(curl libcurl_static)
@@ -577,6 +581,7 @@ if (NOT TARGET radapter::websockets)
         GITHUB_REPOSITORY warmcat/libwebsockets
         GIT_TAG v4.5.8
         GIT_SHALLOW YES
+        EXCLUDE_FROM_ALL YES
     )
     radapter_alias(websockets websockets)
     message(STATUS "radapter: websockets <- fetched")

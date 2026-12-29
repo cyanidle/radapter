@@ -134,6 +134,10 @@ static Value toLua(lua_State* L, QVariant const& v) {
         return out;
     }
     default:
+        if (v.metaType() == QMetaType::fromType<gui::JsFnToken>()) {
+            // a JS callable becomes a Lua callable returning a promise
+            return gui::MakeQtCallable(L, v.value<gui::JsFnToken>().id);
+        }
         if (auto f = v.value<LuaFunction>()) {
             return Value(f);
         }

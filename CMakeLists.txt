@@ -397,7 +397,7 @@ elseif ("test" IN_LIST RADAPTER_STATIC_PLUGINS)
 endif()
 
 if (NOT RADAPTER_SDK_ONLY)
-    set(RADAPTER_EXE_LIBS argparse efsw-static radapter-sdk)
+    set(RADAPTER_EXE_LIBS argparse::argparse efsw-static radapter-sdk)
     if (RADAPTER_MIMALLOC)
         list(APPEND RADAPTER_EXE_LIBS radapter::mimalloc)
     endif()
@@ -473,7 +473,9 @@ endif()
 configure_file(cmake/radapter_info.hpp.in ${CMAKE_BINARY_DIR}/_info/radapter_info.hpp)
 
 if (RADAPTER_ROS2)
-    add_subdirectory(plugins/ros)
+    # a separate distribution: built on demand (--target radapter_ros), never by the
+    # default build, and not part of the DEB
+    add_subdirectory(plugins/ros EXCLUDE_FROM_ALL)
 endif()
 
 if (RADAPTER_STATIC_PLUGIN_TARGETS)
@@ -615,6 +617,15 @@ foreach(test_file ${RADAPTER_TESTS})
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
     )
     set_tests_properties("${test_name}" PROPERTIES TIMEOUT 10)
+    if(test_name STREQUAL "cli_args")
+        # the same contract when the script is introduced by the "--" terminator
+        add_test(
+            NAME cli_args_dash
+            COMMAND radapter -- "${test_file}" ${test_tail}
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        )
+        set_tests_properties(cli_args_dash PROPERTIES TIMEOUT 10)
+    endif()
     if(test_name MATCHES "^can")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
     endif()
