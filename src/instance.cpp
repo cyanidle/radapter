@@ -340,6 +340,16 @@ void detail::doRaise(fmt::string_view fmt, fmt::format_args args)
     throw doErr(fmt, args);
 }
 
+void Instance::SetLogLevel(LogLevel lvl)
+{
+    d->globalLevel = lvl;
+}
+
+void Instance::SetLogLevel(string_view category, LogLevel lvl)
+{
+    d->perCat[string{category}] = lvl;
+}
+
 void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::format_args args) try
 {
     if (d->globalLevel > lvl) return;

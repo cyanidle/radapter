@@ -36,16 +36,20 @@ int radapter::Instance::Impl::log_level(lua_State *L) {
     auto inst = Instance::FromLua(L);
     if (count == 1) {
         auto lvl = builtin::help::toSV(L, 1);
-        if (!describe::name_to_enum(lvl, inst->d->globalLevel)) {
+        LogLevel parsed;
+        if (!describe::name_to_enum(lvl, parsed)) {
             Raise("Invalid log_level passed: {}, avail: [{}]", lvl, fmt::join(describe::enum_names<LogLevel>(), ", "));
         }
+        inst->SetLogLevel(parsed);
     } else {
         luaL_checktype(L, 2, LUA_TSTRING);
         auto cat = builtin::help::toSV(L, 1);
         auto lvl = builtin::help::toSV(L, 2);
-        if (!describe::name_to_enum(lvl, inst->d->perCat[string{cat}])) {
+        LogLevel parsed;
+        if (!describe::name_to_enum(lvl, parsed)) {
             Raise("Invalid log_level passed: {}, avail: [{}]", lvl, fmt::join(describe::enum_names<LogLevel>(), ", "));
         }
+        inst->SetLogLevel(cat, parsed);
     }
     return 0;
 }

@@ -84,6 +84,19 @@ expect_ok("pre-script" --pre-script "${tmp}/pre.lua" -e "assert(PRE == 7) shutdo
 expect_fail("pre-script-missing" "Error loading file" --pre-script "${tmp}/nope.lua" -e "shutdown()")
 expect_ok("tags-flag" --tags -e "assert(type(tags) == 'table') shutdown()")
 
+# --log-level filters like log.set_level and rejects the other names
+expect_ok("log-level-error" --log-level E -e "log.info('hidden info line') shutdown()")
+string(FIND "${LAST_ERR}" "hidden info line" hfound)
+if (NOT hfound EQUAL -1)
+    message(FATAL_ERROR "log-level-error leaked an info line: ${LAST_ERR}")
+endif()
+expect_ok("log-level-debug" --log-level D -e "log.debug('shown debug line') shutdown()")
+string(FIND "${LAST_ERR}" "shown debug line" dshown)
+if (dshown EQUAL -1)
+    message(FATAL_ERROR "log-level-debug dropped a debug line: ${LAST_ERR}")
+endif()
+expect_fail("bad-log-level" "--log-level expects one of" --log-level nope -e "shutdown()")
+
 # the GUI flags exist in headless builds too and must say why they refuse
 if (GUI_BUILD)
     expect_ok("gui-eval" --gui -e "shutdown()")

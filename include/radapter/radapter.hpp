@@ -119,6 +119,8 @@ public:
     Worker* GetWorker(string_view name);
 
     void Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::format_args args);
+    void SetLogLevel(LogLevel lvl);
+    void SetLogLevel(string_view category, LogLevel lvl);
     template<typename...Args>
     void Debug(const char* cat, fmt::format_string<Args...> fmt, Args&&...a) {
         Log(debug, cat, fmt, fmt::make_format_args(a...));

@@ -138,6 +138,7 @@ struct Cli {
     std::string preScript;
     std::string debugHost = "127.0.0.1";
     int debugPort = 8172;
+    std::optional<radapter::LogLevel> logLevel;
 
     Strings eval;
     Strings watchDirs;
@@ -195,6 +196,9 @@ public:
 
     AppState(const AppConfig* _config) : config(_config), listener(_config->listener) {
         inst = std::make_unique<radapter::Instance>();
+        if (config->cli.logLevel) {
+            inst->SetLogLevel(*config->cli.logLevel);
+        }
         auto* loop = inst->GetLoop();
         inst->sigShutdownDone.connect([this]{
             inst->GetLoop()->Stop();
@@ -410,6 +414,8 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
               "(passed as positional arguments), then exit");
     program.add_argument("--tags").store_into(cli.tags)
         .help("enable the tag registry (tags.subscribe/get/source/changed)");
+    program.add_argument("--log-level").metavar("<level>")
+        .help("log level: D, I, W or E (the names log.set_level takes)");
     program.add_argument("--debug").store_into(cli.debug)
         .help("enable the debugger (Mobdebug)");
     program.add_argument("--debug-vscode").store_into(cli.debugVscode)
@@ -449,6 +455,15 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
         fmt::print(stderr, "error: --debug-port expects a value in 0..65535, got {}\n",
                    cli.debugPort);
         return std::nullopt;
+    }
+    if (auto lvl = program.present<std::string>("--log-level")) {
+        radapter::LogLevel parsed;
+        if (!describe::name_to_enum(*lvl, parsed)) {
+            fmt::print(stderr, "error: --log-level expects one of [{}], got '{}'\n",
+                       fmt::join(describe::enum_names<radapter::LogLevel>(), ", "), *lvl);
+            return std::nullopt;
+        }
+        cli.logLevel = parsed;
     }
     for (auto& t : tail) {
         if (cli.file.empty()) {

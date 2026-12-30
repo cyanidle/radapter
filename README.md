@@ -255,6 +255,10 @@ that detection, `CLICOLOR_FORCE` taking precedence over `NO_COLOR`:
   stderr is redirected to a file or a pipe;
 - `NO_COLOR` — any non-empty value disables colors.
 
+`--log-level <D|I|W|E>` sets the level for the whole run before any script code
+runs — the same names `log.set_level` takes in Lua, which a script can still use
+to override it per category.
+
 ## Architecture
 
 radapter is a C++/Qt6 engine with a public SDK (`include/radapter/`). Three ways to extend it:
