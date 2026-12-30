@@ -809,7 +809,7 @@ accept — verified by loading one file in `qmlscene` and serving the same file 
 `tests/qml_ui.lua` in the GUI repo compiles the shared `ui/` tree through `QmlPage` and
 checks the components, the delegate factory and the anchor markers.
 
-### MQTT: `MqttClient`
+### MQTT: `MqttClient` and `MqttServer`
 
 `MqttClient` (`src/workers/mqtt/mqtt.cpp`) wraps libmosquitto, built from the mosquitto
 sources as a minimal static `radapter::mqtt` target in `deps/CMakeLists.txt` (the broker
@@ -820,8 +820,29 @@ threads: the mosquitto socket is watched with `Loop::StartPoll`, `mosquitto_loop
 reconnects arm `Backoff` timers. MQTT 3.1.1 and 5 are both supported (`version`). Messages
 are topic-keyed like the ROS2 plugin: publish `{ [topic] = payload }` to a worker, inbound
 is `{ [topic] = payload }` with an optional per-filter `handler(payload)`; payload codec
-is per worker/filter/topic (`json` | `text` | `bytes`, json via `wire.hpp`). A broker for
-tests lives in `tests/mocks/mqtt_broker.py`.
+is per worker/filter/topic (`json` | `text` | `bytes`, json via `wire.hpp`); `Publish`/
+`Subscribe`/`Unsubscribe` return promises (or take a callback).
+
+`MqttServer` (`src/workers/mqtt/mqtt_server.cpp`) is a broker for the same message model:
+the sans-I/O MQTT state machine of the header-only **async_mqtt** package
+(`rv_connection<role::server>` with `protocol_version::undetermined`, so 3.1.1 and 5 are
+negotiated from CONNECT) driven over its own libuv TCP listener — `recv(std::istream&)`
+feeds the bytes read from the socket, event::send buffers the reply, timer events drive
+the keep-alive timer via `Loop::StartTimer`. It routes SUBSCRIBE/PUBLISH/UNSUBSCRIBE with
+`+`/`#` matching (`mosquitto_topic_matches_sub`), keeps retained messages per topic (an
+empty payload clears one), delivers the will on an aborted connection, takes over a
+duplicate client id, and checks the optional `users` map and `max_clients`. The same
+`common.hpp` holds the payload codecs and `PubConfig` shared by both workers.
+`async_mqtt` is fetched header-only from CPM in `deps/CMakeLists.txt` (Boost 1.0); the
+Boost include glob covers `libs/numeric/*/include` as well because async_mqtt uses
+`boost/numeric/conversion`.
+
+Tests: `tests/mqtt.lua` runs `MqttClient` against the system **mosquitto** daemon
+(`tests/mocks/mqtt_broker.py` writes its config and prints READY; skipped when mosquitto
+is not installed), `tests/mqtt_server.lua` runs `MqttServer` in loopback against
+`MqttClient` (3.1.1 and 5), and `tests/mqtt_server_cli.lua` runs `MqttServer` against
+the mosquitto command-line clients (`mosquitto_pub`/`mosquitto_sub`; skipped when they are
+not installed). The CI `test` job installs `mosquitto` and `mosquitto-clients`.
 
 ### Config / schema system (`include/radapter/config.hpp`)
 

@@ -47,9 +47,10 @@ endif()
 # --definitions prints the Lua API stub embedded at build time
 expect_ok("definitions" --definitions)
 string(FIND "${LAST_OUT}" "function MqttClient(params)" defs_mqtt)
+string(FIND "${LAST_OUT}" "function MqttServer(params)" defs_mqtts)
 string(FIND "${LAST_OUT}" "function WebsocketClient(params)" defs_ws)
 string(FIND "${LAST_OUT}" "--@class WorkerConfig" defs_cfg)
-if (defs_mqtt EQUAL -1 OR defs_ws EQUAL -1 OR defs_cfg EQUAL -1)
+if (defs_mqtt EQUAL -1 OR defs_mqtts EQUAL -1 OR defs_ws EQUAL -1 OR defs_cfg EQUAL -1)
     message(FATAL_ERROR "definitions output is missing expected API entries")
 endif()
 

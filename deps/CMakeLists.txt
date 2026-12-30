@@ -64,7 +64,9 @@ CPMAddPackage(NAME Boost
 )
 # Boost's in-tree targets export their include dirs as plain -I; passing the same dirs
 # as SYSTEM (GCC/Clang then ignore the -I) keeps Boost's own headers out of our warnings.
-file(GLOB RADAPTER_BOOST_INCLUDE_DIRS LIST_DIRECTORIES true "${Boost_SOURCE_DIR}/libs/*/include")
+file(GLOB RADAPTER_BOOST_INCLUDE_DIRS LIST_DIRECTORIES true
+    "${Boost_SOURCE_DIR}/libs/*/include"
+    "${Boost_SOURCE_DIR}/libs/numeric/*/include")
 set(RADAPTER_BOOST_INCLUDE_DIRS ${RADAPTER_BOOST_INCLUDE_DIRS} PARENT_SCOPE)
 
 CPMAddPackage(NAME hiredis
@@ -703,6 +705,19 @@ if (NOT TARGET radapter::mqtt)
     radapter_alias(mqtt radapter_mosquitto)
     message(STATUS "radapter: mqtt <- fetched (mosquitto 2.1.4)")
 endif()
+
+# MQTT broker: async_mqtt is a sans-I/O protocol state machine (header-only,
+# asio buffers only — no sockets, no timers), driven from the MqttServer worker.
+CPMAddPackage(NAME async_mqtt
+    GITHUB_REPOSITORY redboltz/async_mqtt
+    GIT_TAG 10.3.1
+    GIT_SHALLOW YES
+    DOWNLOAD_ONLY YES
+)
+add_library(async_mqtt_iface INTERFACE)
+target_include_directories(async_mqtt_iface SYSTEM INTERFACE "${async_mqtt_SOURCE_DIR}/include")
+radapter_alias(async_mqtt async_mqtt_iface)
+message(STATUS "radapter: async_mqtt <- fetched (10.3.1)")
 
 # The fetched third-party code is ~60% of the build's CPU time, and at -O3 its
 # big C units dominate the wall time (sqlite3.c ~11 s, aws-lc's bcm.c ~8 s).

@@ -1,21 +1,30 @@
--- MqttClient against tests/mocks/mqtt_broker.py, a minimal in-memory MQTT
--- 3.1.1 + 5.0 broker: connect and publish/subscribe both ways, json/text/bytes
--- payloads with per-topic overrides, wildcard filters and subscription
--- handlers, QoS 0/1/2, retained messages, will delivery on an aborted
--- connection, resubscribe after a reconnect, the promise/callback method forms
--- and the config/argument error paths. Self-checking; no broker needed.
+-- MqttClient against tests/mocks/mqtt_broker.py, a mosquitto daemon on a
+-- generated config (anonymous access allowed, a user "ok" so a wrong user is
+-- refused): connect and publish/subscribe both ways, json/text/bytes payloads
+-- with per-topic overrides, wildcard filters and subscription handlers, QoS
+-- 0/1/2, retained messages, will delivery on an aborted connection, resubscribe
+-- after a broker restart, the promise/callback method forms and the
+-- config/argument error paths. Self-checking; skipped when mosquitto is not
+-- installed.
 
 local os = require "os"
+
+local PY = require("mocks.tools").python_with({ "mosquitto", "mosquitto_passwd" })
+if not PY then
+    log.info("mqtt SKIPPED (mosquitto is not installed)")
+    shutdown()
+    return
+end
 
 local PORT = 18830
 local mock = SCRIPT_DIR .. "/mocks/mqtt_broker.py"
 local URL = "tcp://127.0.0.1:" .. PORT
 
-local server = Process { program = "python3", arguments = { mock, tostring(PORT) } }
+local server = Process { program = PY, arguments = { mock, tostring(PORT) } }
 local ready = match_msg(server, function(m)
     return m.stdout and m.stdout:find("READY", 1, true)
 end):await()
-assert(ready, "the mock mqtt broker did not start")
+assert(ready, "the mqtt broker did not start")
 
 local function wait_for(what, fn, ms)
     for _ = 1, math.floor((ms or 4000) / 20) do
@@ -92,7 +101,7 @@ local rs = got_raw:await()
 assert(type(rs["raw/str"]) == "userdata", "Publish format override: " .. tostring(rs["raw/str"]))
 
 -- retained message delivered to a late subscriber
-local pub = MqttClient { url = URL, format = "json" }
+local pub = MqttClient { url = URL, format = "json", reconnect_timeout = 100 }
 connected(pub)
 assert(pub:Publish("ret/one", { v = 7 }, { qos = 1, retain = true }):await() == true)
 local late = MqttClient { url = URL, format = "json", subs = { ["ret/#"] = { qos = 1 } } }
@@ -131,10 +140,13 @@ local sub_cb
 dyn:Subscribe("dyn/sub", 1, function(granted) sub_cb = granted end)
 wait_for("subscribe callback", function() return sub_cb == 1 end)
 
--- will: the broker publishes it when the connection drops without DISCONNECT
+-- will: the broker publishes it when a connection dies without DISCONNECT.
+-- keep_alive=2 makes mosquitto drop a silent client after 3 s, so block the
+-- event loop (no PINGREQ) and let the broker publish the will.
 local dead = MqttClient {
     url = URL,
     format = "json",
+    keep_alive = 2,
     reconnect_timeout = 60000,
     will = { topic = "status/dead", payload = "offline", qos = 1 },
 }
@@ -143,11 +155,12 @@ local watcher = MqttClient { url = URL, format = "text" }
 connected(watcher)
 local got_will = match_msg(watcher, function(m) return m["status/dead"] ~= nil end)
 assert(watcher:Subscribe("status/dead", 1):await() == 1)
-dead { ["__test/close"] = { drop = true } }
+local t0 = os.clock()
+while os.clock() - t0 < 4.5 do end
 local wm = got_will:await()
 assert(wm["status/dead"] == "offline", "will: " .. tostring(wm["status/dead"]))
 
--- reconnect after a dropped connection, and the subscriptions come back
+-- reconnect after the broker restarts, and the subscriptions come back
 local rc = MqttClient { url = URL, format = "json", reconnect_timeout = 100,
     subs = { ["re/#"] = { qos = 1 } } }
 local rc_msgs = {}
@@ -155,8 +168,13 @@ pipe(rc, function(m) rc_msgs[#rc_msgs + 1] = m end)
 connected(rc)
 local down = match_msg(rc.events, function(e) return e.state == "UnconnectedState" end)
 local up = match_msg(rc.events, function(e) return e.state == "ConnectedState" end)
-rc { ["__test/close"] = { drop = true } }
+server:Terminate()
 down:await()
+server = Process { program = PY, arguments = { mock, tostring(PORT) } }
+ready = match_msg(server, function(m)
+    return m.stdout and m.stdout:find("READY", 1, true)
+end):await()
+assert(ready, "the mqtt broker did not restart")
 up:await()
 wait_for("resubscribe after reconnect", function()
     pub { ["re/x"] = { alive = true } }

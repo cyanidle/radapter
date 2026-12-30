@@ -990,6 +990,41 @@ function MqttClientWorker:Unsubscribe(filter, callback) end
 ---@return MqttClientWorker
 function MqttClient(params) end
 
+---@class MqttServerConfig : WorkerConfig
+---@field port integer? -- TCP port to listen on (default 1883)
+---@field host string? -- address to bind (default "0.0.0.0")
+---@field users table<string, string>? -- username -> password; when set, clients must authenticate
+---@field max_clients integer? -- refuse connections beyond this many clients (0 = unlimited, default 0)
+---@field format ("json"|"text"|"bytes")? -- payload codec (default "json")
+---@field pubs table<string, MqttPublishOptions>? -- publish topic -> default options
+
+---MQTT broker (3.1.1 and 5, async_mqtt on the libuv socket). Publish to the
+---connected clients by sending { [topic] = payload } or with Publish(); client
+---publishes arrive in the same shape on the data channel. Events:
+---{ connected = client_id } / { disconnected = client_id }.
+---@class MqttServerWorker : Worker
+MqttServerWorker = {}
+
+---@param topic string
+---@param payload any
+---@param opts MqttPublishOptions?
+---@return promise<boolean>
+function MqttServerWorker:Publish(topic, payload, opts) end
+
+---@param topic string
+---@param payload any
+---@param opts MqttPublishOptions?
+---@param callback fun(ok: boolean, err: string?)
+---@return nil
+function MqttServerWorker:Publish(topic, payload, opts, callback) end
+
+---@return string[] -- client ids currently connected
+function MqttServerWorker:Clients() end
+
+---@param params MqttServerConfig
+---@return MqttServerWorker
+function MqttServer(params) end
+
 ---Fields common to every worker config.
 ---@class WorkerConfig
 ---@field name string? -- explicit worker name (else one is generated)

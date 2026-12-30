@@ -388,6 +388,7 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::ssl
     radapter::crypto
     radapter::mqtt
+    radapter::async_mqtt
     ${RADAPTER_PLUGIN_LIBS}
     radapter::lightmodbus
     radapter::url
@@ -632,7 +633,7 @@ file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.
 set(_radapter_slow_tests
     redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
     builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
-    websocket_edge mqtt)
+    websocket_edge mqtt mqtt_server mqtt_server_cli)
 
 foreach(test_file ${RADAPTER_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)

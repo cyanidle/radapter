@@ -5,7 +5,7 @@
 #include "radapter/utils.hpp"
 #include "builtin.hpp"
 #include "lua.hpp"
-#include "../wire.hpp"
+#include "common.hpp"
 #include <mosquitto.h>
 #include <openssl/ssl.h>
 #include <cctype>
@@ -13,17 +13,6 @@
 
 namespace radapter::mqtt {
 
-enum PayloadFormat {
-    fmt_json,
-    fmt_text,
-    fmt_bytes,
-};
-
-RAD_DESCRIBE(PayloadFormat) {
-    MEMBER("json", fmt_json);
-    MEMBER("text", fmt_text);
-    MEMBER("bytes", fmt_bytes);
-}
 
 enum ProtocolVersion {
     protocol_3_1_1,
@@ -79,18 +68,6 @@ RAD_DESCRIBE(SubConfig) {
     RAD_MEMBER(handler);
 }
 
-struct PubConfig {
-    WithDefault<int> qos = 0;
-    WithDefault<bool> retain = false;
-    optional<PayloadFormat> format;
-};
-
-RAD_DESCRIBE(PubConfig) {
-    RAD_MEMBER(qos);
-    RAD_MEMBER(retain);
-    RAD_MEMBER(format);
-}
-
 struct ClientConfig : WorkerConfig {
     string url;
     optional<string> client_id;
@@ -129,50 +106,6 @@ static string lower(string s) {
         c = char(std::tolower(static_cast<unsigned char>(c)));
     }
     return s;
-}
-
-static bool qosValid(int qos) {
-    return qos >= 0 && qos <= 2;
-}
-
-static vector<uint8_t> encodePayload(PayloadFormat format, Value const& v) {
-    switch (format) {
-    case fmt_json:
-        return wire::Encode(wire::json, std::nullopt, v);
-    case fmt_text: {
-        if (!v.IsString()) {
-            Raise("payload must be a string for format 'text', got a {}", v.TypeName());
-        }
-        auto sv = v.get<string_view>();
-        return vector<uint8_t>(sv.begin(), sv.end());
-    }
-    case fmt_bytes: {
-        if (v.IsBytes()) {
-            return v.get<Bytes>().bytes;
-        }
-        if (v.IsString()) {
-            auto sv = v.get<string_view>();
-            return vector<uint8_t>(sv.begin(), sv.end());
-        }
-        Raise("payload must be bytes or a string for format 'bytes', got a {}", v.TypeName());
-    }
-    }
-    Raise("unknown payload format");
-}
-
-static std::optional<Value> decodePayload(lua_State* L, PayloadFormat format, string const& data, string& err) {
-    switch (format) {
-    case fmt_json: {
-        vector<uint8_t> bytes(data.begin(), data.end());
-        return wire::Decode(L, wire::json, std::nullopt, bytes,
-                            [&err](string_view e) { err = string(e); });
-    }
-    case fmt_text:
-        return Value::From(L, string_view(data));
-    case fmt_bytes:
-        return Value::From(L, Bytes(data.data(), data.size()));
-    }
-    Raise("unknown payload format");
 }
 
 class Client : public Worker {
@@ -773,42 +706,19 @@ public:
     }
 
     Value Publish(vector<Value> const& args) {
-        if (args.size() < 2) {
-            Raise("Publish(topic, payload[, opts][, callback]): expected at least 2 arguments");
-        }
-        auto topic = args[0].get<string>();
-        if (mosquitto_pub_topic_check(topic.c_str()) != MOSQ_ERR_SUCCESS) {
-            Raise("invalid publish topic '{}'", topic);
-        }
+        auto call = parsePublishCall(args);
         int qos = 0;
         bool retain = false;
-        publishDefaults(topic, qos, retain);
-        std::optional<PayloadFormat> format;
-        LuaFunction cb;
-        bool hasCb = false;
-        for (size_t i = 2; i < args.size(); ++i) {
-            if (args[i].IsFunction()) {
-                cb = LuaFunction(args[i]);
-                hasCb = true;
-            } else if (args[i].IsMap()) {
-                for (auto const& opt: args[i].Fields()) {
-                    if (opt.first == "qos") {
-                        qos = opt.second.get<int>();
-                    } else if (opt.first == "retain") {
-                        retain = opt.second.get<bool>();
-                    } else if (opt.first == "format") {
-                        format = ParseAs<PayloadFormat>(opt.second);
-                    } else {
-                        Raise("Publish(...): unknown option '{}'", opt.first);
-                    }
-                }
-            } else {
-                Raise("Publish(...): opts (arg #{}) must be a table or a function", i + 1);
-            }
+        publishDefaults(call.topic, qos, retain);
+        if (call.qos) {
+            qos = *call.qos;
         }
-        auto future = publishInternal(topic, args[1], qos, retain, format);
-        if (hasCb) {
-            ResolveLuaCallback(this, future, cb);
+        if (call.retain) {
+            retain = *call.retain;
+        }
+        auto future = publishInternal(call.topic, call.payload, qos, retain, call.format);
+        if (call.callback) {
+            ResolveLuaCallback(this, future, *call.callback);
             return {};
         }
         return MakeLuaPromise(this, future);
@@ -868,6 +778,7 @@ public:
 }
 
 void radapter::builtin::workers::mqtt(radapter::Instance* inst) {
+    mqtt::RegisterMqttServer(inst);
     inst->RegisterWorker<mqtt::Client>("MqttClient", {
         {"Publish", AsExtraMethod<&mqtt::Client::Publish>},
         {"Subscribe", AsExtraMethod<&mqtt::Client::Subscribe>},
