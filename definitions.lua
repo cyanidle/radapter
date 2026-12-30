@@ -565,11 +565,17 @@ function SqlWorker:Exec(statement, params) end
 function Sql (params) end
 
 
+---An RTU device also takes `port` (the serial device path), `baud`, `data_bits`,
+---`parity`, `stop_bits` and `byte_order`.
 ---@class ModbusMasterDevice
 ---@field reconnect_timeout_ms integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 1000)
+---@field exclusive boolean? (default true) -- RTU only: refuse a port another process already holds open
 
+---An RTU device also takes `port` (the serial device path), `baud`, `data_bits`,
+---`parity`, `stop_bits` and `byte_order`.
 ---@class ModbusSlaveDevice
 ---@field reconnect_timeout_ms integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 1000)
+---@field exclusive boolean? (default true) -- RTU only: refuse a port another process already holds open
 
 ---@class WorkerBaseParams
 ---@field name string? explicit unique worker name (auto-generated if omitted)
@@ -1188,7 +1194,7 @@ function app_info() end
 ---@field stop_bits "1"|"1.5"|"2"? (default "1")
 ---@field flow_control "no"|"hardware"|"software"? (default "no")
 ---@field open_mode "read"|"r"|"write"|"w"|"read_write"|"rw"? (default "read_write")
----@field exclusive boolean? -- refuse a port another process already holds open (default true)
+---@field exclusive boolean? (default true) -- refuse a port another process already holds open
 
 
 ---@class SerialWorker : Worker

@@ -346,9 +346,8 @@ int openSerial(SerialPort::Options const& opts) {
         Raise("could not open '{}': {}", opts.path, std::strerror(errno));
     }
     if (opts.exclusive && ::flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        int err = errno;
         ::close(fd);
-        Raise("{} is already in use by another process ({})", opts.path, std::strerror(err));
+        Raise("{} is already in use by another process", opts.path);
     }
     struct termios tty{};
     if (tcgetattr(fd, &tty) != 0) {
