@@ -175,25 +175,28 @@ after(2000, function() error("no closed event") end)
     log.info("stdio /dev/null OK")
 end
 
--- 6. stdin and stdout closed: both sides are disabled with a debug note
+-- 6. stdin and stdout closed: the descriptors are reopened to /dev/null so libuv's
+--    internal fds never land on 0..2; the worker sees EOF on input and discards output
 do
     local child = root .. "/fds.lua"
     local err = root .. "/fds.err"
     write(child, [[
-log.set_level("D")
 local s = STDIO{framing="line", protocol="text"}
 s "dropped"
-after(200, shutdown)
+pipe(s.events, function(ev)
+    if ev.closed then after(100, shutdown) end
+end)
+after(2000, function() error("no closed event") end)
 ]])
     local cmd = string.format("%q %q 0<&- 1>&- 2> %q", EXE, child, err)
     local _, out, code = run_sh(cmd)
     wait_for("closed fds child exit", function() return code() ~= nil end)
-    assert(code() == 0, "closed fds child failed: " .. out())
+    assert(code() == 0, string.format("closed fds child failed (exit %s): %s%s",
+        tostring(code()), out(), read(err)))
     local text = read(err)
-    assert(text:find("stdin is not a stream or file", 1, true),
-        "expected stdin disabled note in: " .. text)
-    assert(text:find("stdout is not a stream or file", 1, true),
-        "expected stdout disabled note in: " .. text)
+    assert(text:find("stdin closed", 1, true), "expected stdin closed in: " .. text)
+    assert(not text:find("stdout write error", 1, true),
+        "unexpected stdout write error in: " .. text)
     log.info("stdio closed descriptors OK")
 end
 

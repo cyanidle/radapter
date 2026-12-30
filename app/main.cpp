@@ -6,6 +6,7 @@
 #include <argparse/argparse.hpp>
 #include <fmt/ranges.h>
 
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -383,22 +385,22 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
         "radapter_gui plugin; without it they fail at startup.");
 
     Cli cli;
-    program.add_argument("-e", "--eval").append().metavar("<lua>")
+    program.add_argument("-e", "--eval").append().metavar("<lua>").store_into(cli.eval)
         .help("execute expressions from cli (may be repeated)");
     program.add_argument("--gui").store_into(cli.gui)
         .help("enable native gui mode (quits when the last GUI window is closed)");
     program.add_argument("--gui-no-auto-quit").store_into(cli.guiNoAutoQuit)
         .help("like --gui, but keep running after the last GUI window is closed");
-    program.add_argument("--gui-record").metavar("<path>")
+    program.add_argument("--gui-record").metavar("<path>").store_into(cli.guiRecord)
         .help("implies --gui; record all GUI interactions to a JSON file for later replay");
-    program.add_argument("--gui-replay").metavar("<path>")
+    program.add_argument("--gui-replay").metavar("<path>").store_into(cli.guiReplay)
         .help("implies --gui; replay a recorded JSON file of GUI interactions, then exit");
-    program.add_argument("-w", "--watch-dir").append().metavar("<dir>")
+    program.add_argument("-w", "--watch-dir").append().metavar("<dir>").store_into(cli.watchDirs)
         .help("reload on modified files in <dir> (may be repeated)");
-    program.add_argument("--pre-reload").metavar("<cmd>")
+    program.add_argument("--pre-reload").metavar("<cmd>").store_into(cli.preReload)
         .help("shell command to run before each hot reload (e.g. a rebuild); the reload "
               "is skipped if it exits non-zero");
-    program.add_argument("--pre-script").metavar("<file>")
+    program.add_argument("--pre-script").metavar("<file>").store_into(cli.preScript)
         .help("Lua file (local filesystem) to run before the main script, on every reload");
     program.add_argument("-r", "--reload-exec").store_into(cli.reloadExec)
         .help("on hot reload, re-exec the (rebuilt) binary instead of rebuilding the "
@@ -415,11 +417,14 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
     program.add_argument("--debug-vscode").store_into(cli.debugVscode)
         .help("debugger vscode implementation (json-based Mobdebug extension)");
     program.add_argument("--debug-host").default_value(std::string("127.0.0.1"))
-        .metavar("<host>").help("debugger listen host (default 127.0.0.1)");
-    program.add_argument("--debug-port").scan<'i', int>().default_value(8172)
-        .metavar("<port>").help("debugger listen port (default 8172)");
-    program.add_argument("file").nargs(0, 1).help("script to execute");
-    program.add_argument("args").remaining()
+        .metavar("<host>").store_into(cli.debugHost)
+        .help("debugger listen host (default 127.0.0.1)");
+    program.add_argument("--debug-port").default_value(8172)
+        .metavar("<port>").store_into(cli.debugPort)
+        .help("debugger listen port (default 8172)");
+    program.add_argument("file").nargs(0, 1).store_into(cli.file)
+        .help("script to execute");
+    program.add_argument("args").remaining().store_into(cli.luaArgs)
         .help("arguments for the script (key=value becomes args.key)");
 
     // argparse has no "--" terminator: split it out here, so everything after it
@@ -442,36 +447,10 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
         fmt::print(stderr, "error: {}\n\n{}", e.what(), program.help().str());
         return std::nullopt;
     }
-    if (auto v = program.present<std::string>("--gui-record")) {
-        cli.guiRecord = *v;
-    }
-    if (auto v = program.present<std::string>("--gui-replay")) {
-        cli.guiReplay = *v;
-    }
-    if (auto v = program.present<std::string>("--pre-reload")) {
-        cli.preReload = *v;
-    }
-    if (auto v = program.present<std::string>("--pre-script")) {
-        cli.preScript = *v;
-    }
-    cli.debugHost = program.get<std::string>("--debug-host");
-    cli.debugPort = program.get<int>("--debug-port");
     if (cli.debugPort < 0 || cli.debugPort > 65535) {
         fmt::print(stderr, "error: --debug-port expects a value in 0..65535, got {}\n",
                    cli.debugPort);
         return std::nullopt;
-    }
-    if (program.is_used("-e")) {
-        cli.eval = program.get<std::vector<std::string>>("-e");
-    }
-    if (program.is_used("-w")) {
-        cli.watchDirs = program.get<std::vector<std::string>>("-w");
-    }
-    if (auto f = program.present<std::string>("file")) {
-        cli.file = *f;
-    }
-    if (program.is_used("args")) {
-        cli.luaArgs = program.get<std::vector<std::string>>("args");
     }
     for (auto& t : tail) {
         if (cli.file.empty()) {
@@ -483,7 +462,30 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
     return cli;
 }
 
+// libuv allocates its internal descriptors (epoll, io_uring, inotify) with plain
+// open() and asserts none of them lands on 0..2, so a parent that closed a standard
+// descriptor would abort the process at loop teardown.
+static void ensureStdDescriptors()
+{
+#ifndef _WIN32
+    for (int fd = 0; fd <= 2; ++fd) {
+        if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
+            continue;
+        }
+        int nfd = ::open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY);
+        if (nfd < 0) {
+            continue;
+        }
+        if (nfd != fd) {
+            dup2(nfd, fd);
+            close(nfd);
+        }
+    }
+#endif
+}
+
 int main (int argc, char **argv) try {
+    ensureStdDescriptors();
     g_argv.assign(argv, argv + argc);
     auto parsed = ParseCli(argc, argv);
     if (!parsed) {
