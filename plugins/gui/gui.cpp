@@ -6,6 +6,7 @@
 #include "radapter/async_helpers.hpp"
 #include "bridge.hpp"
 #include "qt_bridge.hpp"
+#include "qt_compat.hpp"
 #include "gui_state.hpp"
 #include <QQmlEngine>
 #include <QQmlComponent>
@@ -43,13 +44,6 @@ static QMLConfig baseConfig(vector<Value> const& args) {
     return c;
 }
 
-static QVariant unwrapQmlVar(QVariant const& var) {
-    if (var.metaType() == QMetaType::fromType<QJSValue>()) {
-        return var.value<QJSValue>().toVariant();
-    }
-    return var;
-}
-
 // A reactive node in the GUI data model, mirroring the radapter message tree:
 // each nested map is a child GuiModel reached via branch(). State writes from QML
 // go through updateValue() and auto-emit the change; writes from C++ (insert via
@@ -77,7 +71,7 @@ public:
         if (!contains(key)) QQmlPropertyMap::insert(key, QVariant{});
     }
 
-    Q_INVOKABLE void send(QVariant const& msg);
+    Q_INVOKABLE void send(QJSValue const& msg);
 
     void applyIncoming(QVariant const& msg);
 
@@ -160,8 +154,8 @@ public slots:
             if (auto* inst = s->Inst()) inst->Shutdown(timeout);
         });
     }
-    void note(QVariant const& data) {
-        if (_ui) _ui->RecordNote(data);
+    void note(QJSValue const& data) {
+        if (_ui) _ui->RecordNote(PlainVariant(data, _ui));
     }
 };
 
@@ -207,7 +201,7 @@ static void CreateQmlView(ViewInit init) {
     // Remote QML (http/https) loads asynchronously; block the Qt thread until the
     // component resolves before creating it. Local files and inline data are
     // already synchronous.
-    if (view->creator->isLoading()) {
+    if (view->creator->status() == QQmlComponent::Loading) {
         QEventLoop loop;
         QObject::connect(view->creator, &QQmlComponent::statusChanged, &loop, &QEventLoop::quit);
         QTimer timeout;
@@ -215,7 +209,7 @@ static void CreateQmlView(ViewInit init) {
         QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
         timeout.start(30000);
         loop.exec();
-        if (view->creator->isLoading()) {
+        if (view->creator->status() == QQmlComponent::Loading) {
             Raise("Timed out loading remote QML: {}",
                   init.url.isValid() ? init.url.toString() : init.path);
         }
@@ -282,8 +276,8 @@ QVariant GuiModel::updateValue(const QString& key, const QVariant& input) {
     return input;
 }
 
-void GuiModel::send(QVariant const& msg) {
-    emitModelChange(wrapPath(PlainVariant(unwrapQmlVar(msg), FindUi(_session->Id()))));
+void GuiModel::send(QJSValue const& msg) {
+    emitModelChange(wrapPath(PlainVariant(msg, FindUi(_session->Id()))));
 }
 
 void GuiModel::emitModelChange(QVariant payload) {
@@ -298,7 +292,7 @@ void GuiModel::emitModelChange(QVariant payload) {
 void GuiModel::applyIncoming(QVariant const& msg) {
     auto map = msg.toMap();
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
-        if (it.value().metaType().id() == QMetaType::QVariantMap) {
+        if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
             // fill the child first, then publish it: a QML binding on this key
             // must not see a half-filled node and latch onto an empty one
             auto* child = childNode(it.key());

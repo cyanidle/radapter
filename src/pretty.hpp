@@ -20,6 +20,11 @@ RADAPTER_API fmt::text_style MetadataStyle(bool color);
 // Style for the one-letter level tag, tinted by severity. Empty when colors are off.
 RADAPTER_API fmt::text_style LevelStyle(LogLevel lvl, bool color);
 
+// The standard log line (`timestamp|level|category| message`) written to stderr
+// and flushed; `category` is padded to `categoryWidth`.
+RADAPTER_API void PrintLogLine(LogLevel lvl, std::string_view category,
+    std::string_view message, unsigned categoryWidth);
+
 // If `msg` carries a Lua stack traceback, lays it out for a human: source paths are
 // shortened relative to the cwd, frames get a consistent indent and (when `color`)
 // locations are highlighted. Returns nullopt for messages without a traceback.

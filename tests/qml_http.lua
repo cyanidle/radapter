@@ -15,7 +15,7 @@ assert(lfs.mkdir(dir), "cannot mkdir " .. dir)
 local path = dir .. "/Page.qml"
 local f = assert(io.open(path, "w"))
 f:write([[
-import QtQuick;
+import QtQuick 2.15;
 
 Item {
     id: root;

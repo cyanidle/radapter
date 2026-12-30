@@ -923,7 +923,8 @@ int builtin::api::FindPlugin(lua_State* L)
     if (lua_gettop(L) >= 2 && !lua_isnil(L, 2)) {
         name = help::toSV(L, 2);
     }
-    auto path = radapter::FindPlugin(category, name, Instance::FromLua(L));
+    auto* inst = Instance::FromLua(L);
+    auto path = radapter::FindPlugin(radapter::PluginLogToInstance(inst), category, name);
     if (path.empty()) {
         lua_pushnil(L);
     } else {

@@ -11,10 +11,12 @@
 function load_plugin(path, ...) end
 
 ---Find the first compatible plugin (matching ABI minor version) by plugin type
----(the metadata category: "gui" for a GUI plugin, "sql" for SQL backends,
+---(the metadata category: "gui" for the Qt GUI plugins radapter_qt5/radapter_qt6,
+---"sql" for SQL backends,
 ---"radapter" for the generic worker plugins), optionally restricted to a plugin
 ---name. Plugins compiled into the executable are considered first, then the
----plugin files in the search directories. Returns the plugin's metadata name
+---plugin files in the search directories (later file names first, so
+---radapter_qt6 precedes radapter_qt5). Returns the plugin's metadata name
 ---(for a compiled-in plugin) or its file path, or nil; both are accepted by
 ---plugin_meta() and load_plugin().
 ---@param category string
@@ -23,7 +25,7 @@ function load_plugin(path, ...) end
 function find_plugin(category, name) end
 
 ---Read a plugin's metadata without loading it. `category` is the plugin type:
----"gui" (GUI plugin), "sql" (SQL backends) or "radapter" (generic worker
+---"gui" (Qt GUI plugins radapter_qt5/radapter_qt6), "sql" (SQL backends) or "radapter" (generic worker
 ---plugins, most custom ones), `arch` the architecture it was built for. A
 ---compiled-in plugin is addressed by its metadata name, a runtime plugin by
 ---its file path.

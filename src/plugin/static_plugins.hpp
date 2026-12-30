@@ -32,6 +32,11 @@ StaticPluginRecord const* FindStaticPlugin(string_view name);
 /// built for the SDK minor version `minor`, nullptr when none.
 StaticPluginRecord const* FindStaticPluginByCategory(string_view category, string_view name, int minor);
 
+/// Every registered static plugin of `category` (and `name` when non-empty)
+/// built for the SDK minor version `minor`, in registration order.
+vector<StaticPluginRecord const*> FindStaticPluginsByCategory(string_view category,
+    string_view name, int minor);
+
 /// A named symbol of a static plugin, nullptr when none.
 void* FindStaticPluginSymbol(string_view plugin, char const* symbol);
 

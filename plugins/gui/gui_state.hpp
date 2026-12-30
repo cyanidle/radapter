@@ -2,6 +2,7 @@
 #include "bridge.hpp"
 #include <QJSValue>
 #include <QMetaObject>
+#include <QPointF>
 #include <QPointer>
 #include <QString>
 #include <QVariant>
@@ -48,6 +49,8 @@ struct QmlView {
 struct TesterState {
     QPointer<QQuickWindow> curWindow;
     QPointer<QQuickItem> curItem;
+    Qt::MouseButtons buttons = Qt::NoButton;
+    QPointF hoverPos;
 };
 
 struct TagSnapshot {
@@ -107,6 +110,7 @@ struct UiSession {
 // so it is registered with `ui` and crosses as a JsFnToken instead (null `ui` rejects
 // it: there is then nothing to own it).
 QVariant PlainVariant(QVariant const& v, UiSession* ui);
+QVariant PlainVariant(QJSValue const& js, UiSession* ui, int depth = 0);
 
 // Qt thread: replace Lua callable tokens with JS functions of this session's engine
 QVariant MaterializeForQml(QVariant const& v, UiSession& ui);

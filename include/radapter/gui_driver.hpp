@@ -5,7 +5,7 @@ namespace radapter {
 
 class Instance;
 
-// Main-loop hooks implemented by the radapter_gui plugin. The executable has no Qt
+// Main-loop hooks implemented by the Qt GUI plugins (radapter_qt5, radapter_qt6). The executable has no Qt
 // dependency: in --gui mode it opens the plugin, which creates the QApplication on
 // the main thread and runs `QCoreApplication::exec()` there, while the Instance
 // (its libuv loop, Lua and fibers) runs on its own thread. All communication

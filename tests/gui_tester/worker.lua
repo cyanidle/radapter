@@ -69,9 +69,15 @@ assert(qt:prop("probe", "presses") >= 1, "press")
 qt:release(50, 60, "right")
 assert(qt:prop("probe", "releases") >= 1, "release")
 qt:move(70, 80)
-assert(qt:prop("probe", "moves") > 0, "move")
-assert(math.abs(qt:prop("probe", "mx") - 70) < 2 and math.abs(qt:prop("probe", "my") - 80) < 2,
-    "move position: " .. tostring(qt:prop("probe", "mx")) .. "," .. tostring(qt:prop("probe", "my")))
+assert(qt:prop("area", "containsMouse"), "move enters the area")
+assert(math.abs(qt:prop("area", "mouseX") - 70) < 2 and math.abs(qt:prop("area", "mouseY") - 80) < 2,
+    "hover move position: " .. tostring(qt:prop("area", "mouseX")) .. "," .. tostring(qt:prop("area", "mouseY")))
+qt:press(70, 80)
+qt:move(90, 100)
+assert(qt:prop("probe", "moves") > 0, "drag move")
+assert(math.abs(qt:prop("probe", "mx") - 90) < 2 and math.abs(qt:prop("probe", "my") - 100) < 2,
+    "drag move position: " .. tostring(qt:prop("probe", "mx")) .. "," .. tostring(qt:prop("probe", "my")))
+qt:release(90, 100)
 qt:wheel(100, 100, 120)
 assert(qt:prop("probe", "wheel") == 120, "wheel: " .. tostring(qt:prop("probe", "wheel")))
 local clicks_before = qt:prop("probe", "clicks")
@@ -184,7 +190,8 @@ expect_err("no window matching", function() qt:set_window("nothing like this") e
 
 -- inline QML source
 local inline = QML [[
-import QtQuick
+import QtQuick 2.15
+import QtQuick.Window 2.15
 
 Window {
     visible: true

@@ -134,6 +134,7 @@ struct Cli {
     bool debugVscode = false;
     std::string guiRecord;
     std::string guiReplay;
+    std::string guiPlugin;
     std::string preReload;
     std::string preScript;
     std::string debugHost = "127.0.0.1";
@@ -196,9 +197,7 @@ public:
 
     AppState(const AppConfig* _config) : config(_config), listener(_config->listener) {
         inst = std::make_unique<radapter::Instance>();
-        if (config->cli.logLevel) {
-            inst->SetLogLevel(*config->cli.logLevel);
-        }
+        inst->SetLogLevel(config->cli.logLevel.value_or(radapter::DefaultLogLevel));
         auto* loop = inst->GetLoop();
         inst->sigShutdownDone.connect([this]{
             inst->GetLoop()->Stop();
@@ -384,7 +383,8 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
         "  CLICOLOR_FORCE=<any>   Force ANSI colors in log output even when stderr is\n"
         "                         not a terminal; takes precedence over NO_COLOR\n"
         "\nThe --gui, --gui-no-auto-quit, --gui-record and --gui-replay flags load the\n"
-        "radapter_gui plugin; without it they fail at startup.");
+        "first working Qt GUI plugin (radapter_qt5 or radapter_qt6); --gui-plugin\n"
+        "<name> selects one by name. Without a GUI plugin they fail at startup.");
 
     Cli cli;
     program.add_argument("-e", "--eval").append().metavar("<lua>").store_into(cli.eval)
@@ -393,6 +393,9 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
         .help("enable native gui mode (quits when the last GUI window is closed)");
     program.add_argument("--gui-no-auto-quit").store_into(cli.guiNoAutoQuit)
         .help("like --gui, but keep running after the last GUI window is closed");
+    program.add_argument("--gui-plugin").metavar("<name>").store_into(cli.guiPlugin)
+        .help("implies --gui; load the named gui plugin (for example radapter_qt5 or "
+              "radapter_qt6) instead of the first one that loads");
     program.add_argument("--gui-record").metavar("<path>").store_into(cli.guiRecord)
         .help("implies --gui; record all GUI interactions to a JSON file for later replay");
     program.add_argument("--gui-replay").metavar("<path>").store_into(cli.guiReplay)
@@ -415,7 +418,8 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
     program.add_argument("--tags").store_into(cli.tags)
         .help("enable the tag registry (tags.subscribe/get/source/changed)");
     program.add_argument("--log-level").metavar("<level>")
-        .help("log level: D, I, W or E (the names log.set_level takes)");
+        .help("log level: D/I/W/E or debug/info/warn/error (the names log.set_level takes); "
+              "default info");
     program.add_argument("--debug").store_into(cli.debug)
         .help("enable the debugger (Mobdebug)");
     program.add_argument("--debug-vscode").store_into(cli.debugVscode)
@@ -490,25 +494,44 @@ int main (int argc, char **argv) try {
     }
     QtGuard qtGuard;
     radapter::GuiDriver const* gui = nullptr;
-    if (cli.gui || cli.guiNoAutoQuit || !cli.guiRecord.empty() || !cli.guiReplay.empty()) {
-        auto found = radapter::FindPlugin("gui");
-        if (found.empty()) {
-            fmt::print(stderr, "Error: --gui is unavailable: no radapter plugin of type 'gui' was found "
-                "(compiled-in plugins and {})\n", fmt::join(radapter::PluginSearchDirs(), ", "));
-            return 1;
-        }
-        string err;
-        auto* handle = radapter::OpenPluginLibrary(found, &err);
-        if (!handle) {
-            fmt::print(stderr, "Error: --gui is unavailable: could not load the gui plugin {}:\n{}\n",
-                found, err);
+    if (cli.gui || cli.guiNoAutoQuit || !cli.guiPlugin.empty()
+        || !cli.guiRecord.empty() || !cli.guiReplay.empty()) {
+        auto log = radapter::PluginLogToStderr(cli.logLevel.value_or(radapter::DefaultLogLevel));
+        auto candidates = radapter::FindPlugins(log, "gui", cli.guiPlugin);
+        if (candidates.empty()) {
+            if (!cli.guiPlugin.empty()) {
+                fmt::print(stderr, "Error: --gui is unavailable: no radapter plugin of type 'gui' "
+                    "is named '{}' (compiled-in plugins and {})\n",
+                    cli.guiPlugin, fmt::join(radapter::PluginSearchDirs(), ", "));
+            } else {
+                fmt::print(stderr, "Error: --gui is unavailable: no radapter plugin of type 'gui' was found "
+                    "(compiled-in plugins and {})\n", fmt::join(radapter::PluginSearchDirs(), ", "));
+            }
             return 1;
         }
         using GetDriver = radapter::GuiDriver const*(*)();
-        auto getDriver = reinterpret_cast<GetDriver>(
-            radapter::PluginLibrarySymbol(handle, "radapter_gui_driver"));
-        if (!getDriver || !(gui = getDriver())) {
-            fmt::print(stderr, "Error: the gui plugin {} does not export radapter_gui_driver\n", found);
+        vector<string> failures;
+        for (auto const& candidate: candidates) {
+            string err;
+            auto* handle = radapter::OpenPluginLibrary(candidate, &err);
+            if (!handle) {
+                log(radapter::debug, fmt::format("  {}: {}", candidate, err));
+                failures.push_back(fmt::format("{}:\n{}", candidate, err));
+                continue;
+            }
+            auto getDriver = reinterpret_cast<GetDriver>(
+                radapter::PluginLibrarySymbol(handle, "radapter_gui_driver"));
+            if (!getDriver || !(gui = getDriver())) {
+                log(radapter::debug, fmt::format("  {}: no radapter_gui_driver", candidate));
+                failures.push_back(fmt::format("{}: does not export radapter_gui_driver", candidate));
+                continue;
+            }
+            log(radapter::debug, fmt::format("  {}: gui driver loaded", candidate));
+            break;
+        }
+        if (!gui) {
+            fmt::print(stderr, "Error: --gui is unavailable: could not load a gui plugin:\n{}\n",
+                fmt::join(failures, "\n"));
             return 1;
         }
         gui->initApplication(argc, argv);

@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
-# radapter_gui: the Qt GUI plugin as an ordinary glibc DSO on ubuntu:24.04,
-# the Qt the DEB depends on, built against the shared SDK (RADAPTER_SDK_ONLY).
+# radapter_qt6 and radapter_qt5: the Qt GUI plugins as ordinary glibc DSOs on
+# ubuntu:24.04, built against the shared SDK (RADAPTER_SDK_ONLY). Both are
+# built here — a second configure with Qt6 disabled picks Qt5 — so systems
+# with either Qt can load the matching plugin (--gui first-fitting, or
+# --gui-plugin radapter_qt5 / radapter_qt6).
 # arm64 is a cross build on the build platform against an arm64
 # Qt/libstdc++/LuaJIT sysroot unpacked from ports debs (no emulation); the
 # target's moc and rcc are replaced by the host ones (codegen only).
@@ -31,13 +34,16 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         ca-certificates \
         build-essential g++-aarch64-linux-gnu cmake ninja-build make patch git pkg-config dpkg-dev file \
         libluajit2-5.1-dev libssl-dev libgl-dev libegl-dev \
-        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools; \
+        qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools \
+        qtbase5-dev qtbase5-dev-tools qtdeclarative5-dev qtdeclarative5-dev-tools; \
     if [ "$TARGETARCH" = arm64 ]; then \
         mkdir -p /arm64debs /sysroot; \
         retry apt-get install -y --no-install-recommends --download-only \
             -o Dir::Cache::archives=/arm64debs \
             libc6:arm64 libc6-dev:arm64 libstdc++-13-dev:arm64 libluajit2-5.1-dev:arm64 libssl-dev:arm64 \
-            qt6-base-dev:arm64 qt6-declarative-dev:arm64 libgl-dev:arm64 libegl-dev:arm64; \
+            qt6-base-dev:arm64 qt6-declarative-dev:arm64 \
+            qtbase5-dev:arm64 qtdeclarative5-dev:arm64 \
+            libgl-dev:arm64 libegl-dev:arm64; \
         for deb in /arm64debs/*.deb; do \
             case "$deb" in *_amd64.deb) continue ;; esac; \
             dpkg-deb -x "$deb" /sysroot; \
@@ -45,6 +51,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         rm -rf /arm64debs; \
         rm -rf /sysroot/usr/lib/qt6/bin /sysroot/usr/lib/qt6/libexec; \
         cp -a /usr/lib/qt6/bin /usr/lib/qt6/libexec /sysroot/usr/lib/qt6/; \
+        rm -rf /sysroot/usr/lib/qt5/bin; \
+        cp -a /usr/lib/qt5/bin /sysroot/usr/lib/qt5/; \
         ln -s ../../aarch64-linux-gnu/c++/13 /sysroot/usr/include/c++/13/aarch64-linux-gnu; \
         ln -s usr/lib /sysroot/lib; \
         ln -s usr/lib64 /sysroot/lib64; \
@@ -69,8 +77,10 @@ RUN --mount=type=cache,target=/cpm \
             -DQt6_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt6 \
             -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu \
             -DRADAPTER_EMBED_TOOL=/host/bin/radapter-embed"; \
+        CROSS_QT5="-DQt5_DIR=/sysroot/usr/lib/aarch64-linux-gnu/cmake/Qt5"; \
     else \
         CROSS=""; \
+        CROSS_QT5=""; \
     fi; \
     cmake -G Ninja -B /build -S /src \
         -DCMAKE_BUILD_TYPE=Release \
@@ -78,10 +88,19 @@ RUN --mount=type=cache,target=/cpm \
         -DRADAPTER_GUI=ON \
         -DRADAPTER_JIT=ON \
         $CROSS; \
-    cmake --build /build -j"$BUILD_JOBS" --target radapter_gui; \
+    cmake --build /build -j"$BUILD_JOBS" --target radapter_qt6; \
+    cmake -G Ninja -B /build-qt5 -S /src \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DRADAPTER_SDK_ONLY=ON \
+        -DRADAPTER_GUI=ON \
+        -DRADAPTER_JIT=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON \
+        $CROSS $CROSS_QT5; \
+    cmake --build /build-qt5 -j"$BUILD_JOBS" --target radapter_qt5; \
     if [ "$TARGETARCH" = arm64 ]; then NAME=linux-aarch64; else NAME=linux-x86_64; fi; \
     mkdir -p /out; \
-    cp /build/bin/libradapter_gui.so "/out/libradapter_gui-$NAME.so"
+    cp /build/bin/libradapter_qt6.so "/out/libradapter_qt6-$NAME.so"; \
+    cp /build-qt5/bin/libradapter_qt5.so "/out/libradapter_qt5-$NAME.so"
 
 FROM scratch AS pkg
 COPY --from=builder /out/ /

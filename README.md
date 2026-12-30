@@ -81,9 +81,10 @@ local view = QML[[ Window { visible: true; ... } ]]
 # (skip it with -DRADAPTER_PQ=OFF)
 sudo apt install cmake ninja-build build-essential pkg-config libpq-dev
 
-# for the GUI build (RADAPTER_GUI) also:
+# for the GUI build (RADAPTER_GUI) also — Qt6 or Qt5, the first complete one wins:
 sudo apt install qt6-base-dev qt6-declarative-dev qt6-charts-dev \
     qml6-module-qtquick-controls
+# or: sudo apt install qtbase5-dev qtdeclarative5-dev
 
 cmake -B build -G Ninja
 cmake --build build -j $(nproc)
@@ -112,17 +113,21 @@ missing library still falls back to the fetched copy. Pass
 `-D RADAPTER_PREFER_SYSTEM_LIBS=OFF` to always build the dependencies from source.
 
 GUI support is detected, not assumed: `RADAPTER_GUI` defaults to `AUTO`, and the plain
-configure above builds with GUI when `qt6-base-dev` / `qt6-declarative-dev` are installed
-and headless otherwise. Every configure reports the outcome, e.g.
+configure above builds with GUI when a complete Qt GUI development installation is found
+(Qt6 first, then Qt5) and headless otherwise. The plugin is named after the Qt it was
+built against — `radapter_qt6` or `radapter_qt5` — and both share the `gui` category, so
+they can be installed side by side and `--gui` loads the first one that works
+(`--gui-plugin <name>` picks one explicitly). Every configure reports the outcome, e.g.
 
 ```
--- radapter: RADAPTER_GUI=AUTO -> GUI build (Qt GUI components found: Gui Qml Quick Widgets)
--- radapter: RADAPTER_GUI=AUTO -> headless build (Qt GUI components found: Gui, missing: Qml Quick Widgets)
+-- radapter: RADAPTER_GUI=AUTO -> GUI build (radapter_qt6; Qt6: found)
+-- radapter: RADAPTER_GUI=AUTO -> headless build (Qt6: missing Gui Qml Quick Widgets, Qt5: missing ...)
 ```
 
 `-D RADAPTER_GUI=ON` requires the Qt GUI packages and fails the configure naming the
 missing components; `-D RADAPTER_GUI=OFF` forces a headless build even when they are
-present.
+present. To build the plugin against Qt5 on a machine that also has Qt6, pass
+`-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON`.
 
 `scripts/packages.sh static-native` builds the fully static executables
 (linux-x86_64, linux-aarch64) into `out/{amd64,aarch64}/radapter` — see
@@ -142,8 +147,8 @@ Runtime (`load_plugin`) plugins can register extra backends with
 `radapter::RegisterSqlBackend` / `radapter::RegisterCanBackend`
 (`include/radapter/sql.hpp`, `include/radapter/can.hpp`).
 
-The `--gui`, `--gui-no-auto-quit`, `--gui-record`, and `--gui-replay` flags are accepted
-by every build, but a headless one rejects them with an error saying so.
+The `--gui`, `--gui-no-auto-quit`, `--gui-plugin`, `--gui-record` and `--gui-replay` flags
+are accepted by every build, but a headless one rejects them with an error saying so.
 
 ## Distributions
 
@@ -164,7 +169,7 @@ directly under their release names, unstripped:
 | Artifact | Contents | Build environment |
 |---|---|---|
 | `radapter-linux-x86_64`, `radapter-linux-aarch64` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie, mimalloc) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
-| `libradapter_gui-linux-x86_64.so`, `libradapter_gui-linux-aarch64.so` | Qt GUI runtime plugin | `scripts/Dockerfile.gui` (ubuntu:24.04) |
+| `libradapter_qt6-linux-x86_64.so`, `libradapter_qt6-linux-aarch64.so`, `libradapter_qt5-linux-x86_64.so`, `libradapter_qt5-linux-aarch64.so` | Qt GUI runtime plugins (Qt6 and Qt5) | `scripts/Dockerfile.gui` (ubuntu:24.04) |
 | `libradapter_pq-linux-x86_64.so`, `libradapter_pq-linux-aarch64.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
 
 Plugins are found by the metadata embedded in their file (type, name,
@@ -255,9 +260,10 @@ that detection, `CLICOLOR_FORCE` taking precedence over `NO_COLOR`:
   stderr is redirected to a file or a pipe;
 - `NO_COLOR` — any non-empty value disables colors.
 
-`--log-level <D|I|W|E>` sets the level for the whole run before any script code
-runs — the same names `log.set_level` takes in Lua, which a script can still use
-to override it per category.
+`--log-level <D|I|W|E>` (or the long `debug`/`info`/`warn`/`error` names) sets the
+level for the whole run before any script code runs; the default is `info`. These are
+the same names `log.set_level` takes in Lua, which a script can still use to override
+it per category.
 
 ## Architecture
 
@@ -316,7 +322,10 @@ can be inspected (`plugin_meta(path)` -> `{name, category, arch, minor_version}`
 found by type and/or name (`find_plugin(type [, name])`, skipping plugins built
 for a different ABI minor version; plugins compiled into the executable are
 considered first, then the plugin files in the search directories). `--gui`
-looks for the first plugin of type `gui`. `load_plugin("name")` matches a
+tries every plugin of type `gui` in turn until one loads and exports the driver
+(first-fitting: a broken or dependency-less `radapter_qt6` falls through to
+`radapter_qt5`); `--gui-plugin <name>` implies `--gui` and restricts the choice
+to that plugin name. `load_plugin("name")` matches a
 compiled-in plugin by its metadata name, then scans the plugin files in the
 search directories for that metadata name, then tries the file name
 `lib<name>.so`. `load_plugin` checks the metadata before opening the library
@@ -324,10 +333,13 @@ and rejects a mismatch with the runtime's minor version.
 
 ### Plugins compiled into the executable
 
-The stock plugins are compiled into the executable in every glibc build: the
-default `RADAPTER_STATIC_PLUGINS` is `pq;gui;test` (`pq` when `RADAPTER_PQ=ON`,
-`gui` when the GUI build is on, `test`; `ros` is a distribution of its own and
-is never compiled in by default). Each one registers itself at startup from a
+The stock plugins are compiled into the executable: the default
+`RADAPTER_STATIC_PLUGINS` is `pq;test` in a shared-SDK build (the Qt GUI plugin
+stays a runtime plugin there, so the Qt6/Qt5 choice happens at startup), and
+`pq;gui;test` in a static build (`pq` when `RADAPTER_PQ=ON`, `gui` when the GUI
+build is on — the one Qt plugin the build picked, `qt6` by preference; `ros` is
+a distribution of its own and is never compiled in by default). Each one
+registers itself at startup from a
 static initializer (the `RADAPTER_PLUGIN` macro emits a
 `StaticPluginRegistration` under `RADAPTER_STATIC_PLUGIN`), and `load_plugin`
 calls its entry point directly. The SDK stays shared, so runtime plugins still

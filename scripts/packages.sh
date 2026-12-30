@@ -6,8 +6,10 @@
 #   scripts/packages.sh
 #   out/radapter-linux-x86_64              static executable (musl, static-pie, mimalloc)
 #   out/radapter-linux-aarch64
-#   out/libradapter_gui-linux-x86_64.so    Qt GUI plugin (glibc DSO, loaded through solo)
-#   out/libradapter_gui-linux-aarch64.so
+#   out/libradapter_qt6-linux-x86_64.so    Qt GUI plugins (glibc DSOs, loaded through solo)
+#   out/libradapter_qt6-linux-aarch64.so
+#   out/libradapter_qt5-linux-x86_64.so
+#   out/libradapter_qt5-linux-aarch64.so
 #   out/libradapter_pq-linux-x86_64.so     libpq SQL plugin (glibc DSO, loaded through solo)
 #   out/libradapter_pq-linux-aarch64.so
 # Unstripped. Every plugin is built against a shared SDK (RADAPTER_SDK_ONLY) on
@@ -153,20 +155,20 @@ dockerfile_of() {
     esac
 }
 
-# deploy name of <target>'s artifact for <name> (linux-x86_64 | linux-aarch64)
-deploy_name() {
+# deploy names of <target>'s artifacts for <name> (linux-x86_64 | linux-aarch64)
+deploy_names() {
     case "$1" in
         static) echo "radapter-$2" ;;
-        gui) echo "libradapter_gui-$2.so" ;;
+        gui) echo "libradapter_qt6-$2.so libradapter_qt5-$2.so" ;;
         libpq) echo "libradapter_pq-$2.so" ;;
     esac
 }
 
-# file name the image itself writes
+# file name the image itself writes for a deploy name
 artifact_name() {
     case "$1" in
         static) echo radapter ;;
-        *) deploy_name "$1" "$2" ;;
+        *) echo "$2" ;;
     esac
 }
 
@@ -207,16 +209,17 @@ stage() {
         local name
         name="$(linux_name "$arch")"
         local deploy
-        deploy="$(deploy_name "$target" "$name")"
-        local artifact
-        artifact="$(artifact_name "$target" "$name")"
-        local src
-        src="$(find "$STAGE/$target/$arch" -name "$artifact" -type f | head -n1)"
-        if [ -z "$src" ]; then
-            echo "missing build artifact $artifact ($target/$arch)" >&2
-            exit 1
-        fi
-        cp -f "$src" "$OUT/$deploy"
+        for deploy in $(deploy_names "$target" "$name"); do
+            local artifact
+            artifact="$(artifact_name "$target" "$deploy")"
+            local src
+            src="$(find "$STAGE/$target/$arch" -name "$artifact" -type f | head -n1)"
+            if [ -z "$src" ]; then
+                echo "missing build artifact $artifact ($target/$arch)" >&2
+                exit 1
+            fi
+            cp -f "$src" "$OUT/$deploy"
+        done
     done
 }
 

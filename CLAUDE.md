@@ -92,13 +92,14 @@ type=gha` with a scope per target/arch, which keeps the image layers and the CPM
 cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
 files land in `out/` under their release names, unstripped:
 `radapter-linux-{x86_64,aarch64}` (static musl, mimalloc),
-`libradapter_gui-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
+`libradapter_qt{6,5}-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
 The ROS 2 plugin is a project of its own and not part of the distributions.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
   built on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
   (`scripts/alpine-sysroot.sh`); `scripts/packages.sh static-native` adds mimalloc.
-- `scripts/Dockerfile.gui` — the `radapter_gui` Qt plugin on ubuntu:24.04.
+- `scripts/Dockerfile.gui` — the Qt GUI plugins on ubuntu:24.04: `radapter_qt6` and,
+  in a second configure with `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON`, `radapter_qt5`.
 - `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
   the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
   fetched from source (focal's OpenSSL 1.1 is too old for it).
@@ -114,15 +115,26 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
 
 - `RADAPTER_JIT` / `RADAPTER_JIT_STATIC` — use LuaJit instead of PUC-Rio Lua 5.4. JIT mode
   is **Lua 5.1 only**; embedded scripts ship as source instead of precompiled bytecode.
-- `RADAPTER_GUI` (default `AUTO`) — builds the `radapter_gui` Qt plugin (Core/Gui/Qml/Quick/Widgets:
-  the `QML` worker, `QML_Tester`, recording/replay) loaded by `--gui`; the core/exe links no Qt; the headless build links and includes no Qt at all. `AUTO` enables GUI
-  when those dev packages are found at configure time and builds headless otherwise;
-  `ON` requires them and fails the configure (naming the missing components) without
-  them; `OFF` forces headless. Every configure prints the resolved build kind, the
-  setting, and the found/missing Qt GUI components. Distribution builds always pass
-  `ON`/`OFF` explicitly — `AUTO` would let the build host's Qt decide the variant. The
-  `RADAPTER_MUSL` build ignores it: that core links no Qt and the GUI plugin is built
-  separately with `RADAPTER_SDK_ONLY=ON`.
+- `RADAPTER_GUI` (default `AUTO`) — builds the Qt GUI plugin (Core/Gui/Qml/Quick/Widgets:
+  the `QML` worker, `QML_Tester`, recording/replay) loaded by `--gui`; the core/exe links
+  no Qt; the headless build links and includes no Qt at all. Qt itself is found only in
+  `plugins/gui/CMakeLists.txt`, which takes the first complete Qt — Qt6 before Qt5 — and
+  builds one plugin for it, `radapter_qt6` or `radapter_qt5`, from the same sources
+  (`RADAPTER_GUI_PLUGIN_NAME` is the target name; pass `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON`
+  to force the Qt5 build on a machine with both). Both plugins have category `gui`;
+  `--gui` loads the first candidate that works (`FindPlugins` returns later names first,
+  so `radapter_qt6` before `radapter_qt5`) and `--gui-plugin <name>` implies `--gui` and
+  restricts the choice to that plugin name. `AUTO` enables GUI when a complete Qt is
+  found at configure time and builds headless otherwise; `ON` requires one (fails the
+  configure naming the missing components) and `OFF` forces headless. Every configure
+  prints the resolved build kind and per-Qt found/missing components. Distribution
+  builds always pass `ON`/`OFF` explicitly — `AUTO` would let the build host's Qt decide
+  the variant. The `RADAPTER_MUSL` build ignores it: that core links no Qt and the GUI
+  plugin is built separately with `RADAPTER_SDK_ONLY=ON`. The plugin sources use
+  `plugins/gui/qt_compat.hpp` for the Qt5/Qt6 differences (variant type ids, mouse
+  position, UTF-8 decoding); QML files that run on both need versioned imports (Qt5
+  rejects unversioned ones) — `import QtQuick 2.15` plus `import QtQuick.Window 2.15` for
+  `Window`.
 - `RADAPTER_EMBED_TOOL` — path to a host-built `radapter-embed` (src/embed/embed_tool.cpp) for
   cross-compiles; the normal build builds and runs the tool itself. `scripts/host-embed-tool.sh`
   builds one for the build host.
@@ -131,21 +143,30 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   plugins in with `RADAPTER_STATIC_PLUGINS`, see below).
 - `RADAPTER_STATIC_PLUGINS` (not `RADAPTER_MUSL`, not `RADAPTER_SDK_ONLY`) —
   semicolon list of plugins compiled into the executable: `pq`, `gui`, `ros`, `test`
-  (the reference plugin, `plugins/test.cpp`). **Default `pq;gui;test`** — every stock
-  plugin except ros (`pq` when `RADAPTER_PQ=ON`, `gui` when the GUI build is on, `test`);
+  (the reference plugin, `plugins/test.cpp`). **Default `pq;test`** in a shared-SDK build
+  and `pq;test;gui` in a static build (`RADAPTER_STATIC=ON`; `plugins/gui` appends `gui`
+  to the default list; the Qt GUI plugin stays a
+  runtime plugin in a shared-SDK build so the Qt6/Qt5 first-fitting choice happens at
+  startup; `gui` when the GUI build is on, `pq` when `RADAPTER_PQ=ON`, `test`);
   it applies to normal shared-SDK builds (`RADAPTER_STATIC=OFF`) as well as static ones,
   so runtime plugins keep loading beside the compiled-in ones, the static registry
   consulted first. The plugin target becomes an OBJECT library built with
   `RADAPTER_STATIC_PLUGIN`; its `RADAPTER_PLUGIN` emits a `StaticPluginRegistration`
   instead of the exported `radapter_plugin_meta`/`radapter_plugin_entry` symbols
   (several plugins share one binary) and the objects are linked into `radapter`. The
+  `gui` entry is resolved by `plugins/gui` into the one Qt plugin this build picked
+  (`radapter_qt6` or `radapter_qt5`; `create_radapter_plugin(... STATIC)`).
+  `RADAPTER_PLUGIN_SYMBOL(plugin, symbol)` registers a function as a named symbol of a
+  compiled-in plugin (used for `radapter_gui_driver`; a no-op in a shared plugin).
+  The
   SDK registry (`src/plugin/static_plugins.cpp`) then serves `load_plugin`/`find_plugin`/
-  `plugin_meta` by metadata name and `OpenPluginLibrary`/`PluginLibrarySymbol`
-  (the `radapter_gui_driver` symbol is registered by the gui plugin). The shared test
+  `plugin_meta` by metadata name and `OpenPluginLibrary`/`PluginLibrarySymbol`.
+  The shared test
   plugin target stays (`radapter_test_plugin` for `plugin_search`/`examples`); the
   compiled-in copy is `radapter_test_plugin_static`. Unknown or duplicate names and
   incompatible options fail the configure; selecting `gui` needs the GUI build (missing
-  Qt fails the configure), `ros` forces `RADAPTER_ROS2=ON`.
+  Qt fails the configure; a static build with GUI on requires `gui` in the list),
+  `ros` forces `RADAPTER_ROS2=ON`.
 - `RADAPTER_MUSL` (Clang + lld, Linux, `RADAPTER_PREFER_SYSTEM_LIBS=OFF`, `RADAPTER_JIT`,
   no `pq`, no
   `RADAPTER_ROS2`, `RADAPTER_STATIC=ON`; every link uses lld — the SDK-sections linker
@@ -167,7 +188,11 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   `deps/musl-aarch64-mutex.patch` (aarch64 `pthread_mutex_t` padded to glibc's 48 bytes,
   so a `std::mutex`/`fut::Future` shared with a plugin keeps the same layout; x86_64 is
   40 on both). `deps/solo-aarch64-mutex-size.patch` lets the shim's size assertion
-  accept that 48. The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
+  accept that 48. `deps/solo-failed-load-cleanup.patch` (the fork has the same fix on
+  top of `RADAPTER_SOLO_COMMIT`) rolls back a failed dlopen: images mapped for it that
+  did not reach Ready are unmapped and forgotten, so a retry or another plugin needing
+  the same shared libraries loads cleanly instead of hitting a stale "a previous load
+  failed" entry (first-fitting the Qt plugins through solo). The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
   the initial compiler check and `StaticRuntime` restores `EXECUTABLE` once the sysroot
   exists. Cross-compiling is supported: the target triple follows
   `CMAKE_SYSTEM_PROCESSOR` (see `cmake/toolchain/musl_aarch64.cmake`); a cross build
@@ -459,8 +484,11 @@ QML { url = "...", properties = { persistUi = false, ... } }
   `--watch-dir` hot-reload loop (which destroys the `Instance` and builds a fresh one on
   file change). The executable links no Qt in either build: without `--gui` it drives the
   instance's own libuv loop on the main thread (`Loop::Run()`, SIGINT/SIGTERM through
-  `Loop::StartSignal`, efsw posting file events into that loop). `--gui` loads the
-  `radapter_gui` plugin and uses its `GuiDriver` (`include/radapter/gui_driver.hpp`):
+  `Loop::StartSignal`, efsw posting file events into that loop). `--gui` resolves the
+  `gui` plugin candidates through `FindPlugins(log, "gui")` (first-fitting: later names
+  first, so `radapter_qt6` before `radapter_qt5`; `--gui-plugin <name>` implies `--gui`
+  and filters by name), opens candidates until one loads and exports
+  `radapter_gui_driver`, and uses its `GuiDriver` (`include/radapter/gui_driver.hpp`):
   `initApplication` creates the `QApplication` on the **main thread** (Qt requires that on
   macOS; widget-capable, QtCharts renders through QtWidgets' `QGraphicsScene`) and
   `startLoop` runs `QCoreApplication::exec()` there, while the whole engine — the same
@@ -644,13 +672,22 @@ version) against `radapter::VerMinor`. It also defines the plugin descriptor
 (`radapter_plugin_meta`, a `radapter::PluginMeta` with name/category/arch/minor_version —
 see `plugin_meta.hpp`), readable from the file bytes without loading the library:
 `plugin_meta(path)` and `find_plugin(type [, name])` in Lua, `TryReadPluginMeta` /
-`FindPlugin` in C++. The **category is the plugin type**: `gui` for the GUI plugin, `sql`
+`FindPlugin`/`FindPlugins` in C++. The **category is the plugin type**: `gui` for the Qt
+GUI plugins (`radapter_qt5`, `radapter_qt6`), `sql`
 for SQL backends (`radapter_pq`), `radapter` for the generic worker plugins
 (`radapter_ros`, `radapter_test_plugin`, custom ones) — `RADAPTER_PLUGIN_CATEGORY` names
 it, `RADAPTER_PLUGIN` defaults to `radapter`. Discovery walks plugin files with the
-library extension, reads their metadata and matches type (`--gui` resolves the first
-`gui` plugin through `FindPlugin("gui")` + `OpenPluginLibrary`) or name (most lookups;
-`find_plugin(type, name)` matches both). The minor version and the architecture
+library extension, reads their metadata and matches type or name (most lookups;
+`find_plugin(type, name)` matches both): `FindPlugins(log, category, name)` returns every
+candidate — compiled-in ones first, then file paths sorted by file name descending — and
+`FindPlugin` is its first entry. The `PluginLog` callback is the logging contract: the
+lookup functions take it as their first, required argument; `PluginLogToInstance(inst)`
+routes through the instance's `plugins` category (filtered by its global/per-category
+levels) and `PluginLogToStderr(level)` writes the same log line format to stderr for
+callers without an Instance yet (the executable resolving the GUI plugin before any
+instance exists). Both filter the same way from `DefaultLogLevel` (`logs.hpp`), and
+`--log-level` configures the stderr logger and the Instance together. The minor version
+and the architecture
 (`Arch`/`RADAPTER_ARCH_STR` in the generated `_info/radapter_info.hpp`, from
 `CMAKE_SYSTEM_PROCESSOR`) are the ABI contract: `find_plugin` skips plugins of another arch
 or minor, `load_plugin` rejects them before opening the library. Lua loads it with
@@ -664,13 +701,13 @@ library of the same soname. `radapter --plugin-dirs` prints the directories; res
 attempts are debug-logged under the `plugin` category.
 
 With `RADAPTER_STATIC_PLUGINS` the plugin is compiled into the executable as well (the
-default list is `pq;gui;test` in every glibc build, shared SDK or not):
+default list is `pq;test` in a shared-SDK build and `pq;test;gui` in a static build):
 `RADAPTER_PLUGIN` emits a `StaticPluginRegistration` under `RADAPTER_STATIC_PLUGIN` (no
 exported meta/entry symbols, several plugins share the binary), the SDK registry
 (`src/plugin/static_plugins.cpp`) serves `load_plugin`, `find_plugin` (returns the plugin
 name) and `plugin_meta(name)` in memory, and `OpenPluginLibrary`/`PluginLibrarySymbol`
-resolve named symbols registered with `RegisterStaticPluginSymbol` (the gui plugin
-registers `radapter_gui_driver`). The registry is consulted before runtime files, so a
+resolve named symbols registered with `RegisterStaticPluginSymbol` (`RADAPTER_PLUGIN_SYMBOL`,
+used for `radapter_gui_driver`). The registry is consulted before runtime files, so a
 shared-SDK build loads external `.so` plugins exactly as before.
 
 ### HTTP: HttpServer, Lua routes and QML pages

@@ -18,6 +18,7 @@
 #include "radapter/radapter.hpp"
 #include "bridge.hpp"
 #include "qt_bridge.hpp"
+#include "qt_compat.hpp"
 #include "gui_state.hpp"
 
 namespace radapter {
@@ -79,7 +80,7 @@ static QHash<QString, int> makeKeyMap() {
 static const QHash<QString, int> keyMap = makeKeyMap();
 
 static int parseKey(QVariant const& arg) {
-    if (arg.metaType().id() == QMetaType::Int || arg.metaType().id() == QMetaType::LongLong)
+    if (gui::VariantTypeId(arg) == QMetaType::Int || gui::VariantTypeId(arg) == QMetaType::LongLong)
         return arg.toInt();
     auto it = keyMap.find(arg.toString().toLower());
     if (it != keyMap.end()) return *it;
@@ -101,7 +102,7 @@ static const QHash<QString, Qt::KeyboardModifier> modMap = makeModMap();
 static Qt::KeyboardModifiers parseMods(QVariantList const& args, int startIdx) {
     Qt::KeyboardModifiers mods = Qt::NoModifier;
     for (int i = startIdx; i < args.size(); i++) {
-        if (args[i].metaType().id() != QMetaType::QString) continue;
+        if (gui::VariantTypeId(args[i]) != QMetaType::QString) continue;
         auto it = modMap.find(args[i].toString().toLower());
         if (it != modMap.end())
             mods |= *it;
@@ -147,6 +148,13 @@ static bool grabWindowTo(QQuickWindow* win, QString const& path) {
     if (img.isNull()) return false;
     img.save(path);
     return true;
+}
+
+static void sendWheelEvent(QQuickWindow* win, QPointF const& localPos, QPointF const& globalPos,
+                           QPoint const& angleDelta) {
+    QWheelEvent e(localPos, globalPos, QPoint(), angleDelta,
+                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(win, &e);
 }
 
 static QVariantList parseEventsArray(QByteArray const& json, QString const& what) {
@@ -198,9 +206,7 @@ static void replayEventsOn(QQuickWindow* win, QVariantList const& events, double
         } else if (type == "wheel") {
             auto x = obj["x"].toDouble(), y = obj["y"].toDouble();
             int delta = obj["delta"].toInt();
-            QWheelEvent e(QPointF(x, y), toGlobal(x, y), QPoint(), QPoint(0, delta),
-                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-            QCoreApplication::sendEvent(win, &e);
+            sendWheelEvent(win, QPointF(x, y), toGlobal(x, y), QPoint(0, delta));
         } else if (type == "screenshot") {
             auto spath = obj["path"].toString();
             if (!spath.isEmpty()) grabWindowTo(win, spath);
@@ -349,7 +355,8 @@ static void mouseDblClick(gui::UiSession& ui, gui::TesterState& ts, qreal x, qre
 static void mousePress(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, QString const& btn) {
     auto* win = checkWindow(ui, ts);
     auto button = btnFromStr(btn);
-    QMouseEvent e(QEvent::MouseButtonPress, QPointF(x, y), toGlobal(win, x, y), button, button, Qt::NoModifier);
+    ts.buttons |= button;
+    QMouseEvent e(QEvent::MouseButtonPress, QPointF(x, y), toGlobal(win, x, y), button, ts.buttons, Qt::NoModifier);
     QCoreApplication::sendEvent(win, &e);
     processEvents();
 }
@@ -357,25 +364,31 @@ static void mousePress(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal 
 static void mouseRelease(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, QString const& btn) {
     auto* win = checkWindow(ui, ts);
     auto button = btnFromStr(btn);
-    QMouseEvent e(QEvent::MouseButtonRelease, QPointF(x, y), toGlobal(win, x, y), button, Qt::NoButton, Qt::NoModifier);
+    ts.buttons &= ~button;
+    QMouseEvent e(QEvent::MouseButtonRelease, QPointF(x, y), toGlobal(win, x, y), button, ts.buttons, Qt::NoModifier);
     QCoreApplication::sendEvent(win, &e);
     processEvents();
 }
 
 static void mouseMove(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y) {
     auto* win = checkWindow(ui, ts);
-    QMouseEvent e(QEvent::MouseMove, QPointF(x, y), toGlobal(win, x, y),
-                  Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    auto gp = toGlobal(win, x, y);
+    QMouseEvent e(QEvent::MouseMove, QPointF(x, y), gp, Qt::NoButton, ts.buttons, Qt::NoModifier);
     QCoreApplication::sendEvent(win, &e);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    // Qt5 delivers MouseArea hover state through hover events, not mouse moves
+    if (ts.buttons == Qt::NoButton) {
+        QHoverEvent hover(QEvent::HoverMove, QPointF(x, y), ts.hoverPos, Qt::NoModifier);
+        ts.hoverPos = QPointF(x, y);
+        QCoreApplication::sendEvent(win, &hover);
+    }
+#endif
 }
 
 static void mouseWheel(gui::UiSession& ui, gui::TesterState& ts, qreal x, qreal y, int delta) {
     auto* win = checkWindow(ui, ts);
     auto gp = toGlobal(win, x, y);
-    QPoint angleDelta(0, delta);
-    QWheelEvent e(QPointF(x, y), gp, QPoint(), angleDelta,
-                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-    QCoreApplication::sendEvent(win, &e);
+    sendWheelEvent(win, QPointF(x, y), gp, QPoint(0, delta));
     processEvents();
 }
 
@@ -571,7 +584,7 @@ public:
 
 public:
     void set_window(QVariant arg) {
-        if (arg.metaType().id() == QMetaType::Int || arg.metaType().id() == QMetaType::LongLong)
+        if (gui::VariantTypeId(arg) == QMetaType::Int || gui::VariantTypeId(arg) == QMetaType::LongLong)
             setWindowIndex(arg.toInt());
         else setWindowTitle(arg.toString());
     }
@@ -663,7 +676,7 @@ public:
     // (an extra method's QVariantList parameter only sees the first argument)
     static QVariantList variantArgs(vector<Value> const& args) {
         QVariantList out;
-        out.reserve(static_cast<qsizetype>(args.size()));
+        out.reserve(int(args.size()));
         for (auto const& v : args)
             out.push_back(ToQVariant(v));
         return out;

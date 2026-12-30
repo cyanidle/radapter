@@ -1,8 +1,11 @@
 #include "pretty.hpp"
 
+#include <fmt/chrono.h>
 #include <fmt/color.h>
 
 #include <cctype>
+#include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <cstdio>
 #include <cstdlib>
@@ -269,6 +272,27 @@ std::optional<std::string> PrettyTraceback(std::string_view msg, bool color)
     auto out = p.take();
     out.shrink_to_fit();
     return out;
+}
+
+void PrintLogLine(LogLevel lvl, std::string_view category, std::string_view message,
+                  unsigned categoryWidth)
+{
+    std::string_view name;
+    if (!describe::enum_to_name(lvl, name)) {
+        name = "<inval>";
+    }
+    auto now = std::chrono::system_clock::now();
+    auto tt = std::chrono::system_clock::to_time_t(now);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+    if (ms < 0) ms += 1000;
+    auto const color = ColorizeLogs();
+    auto stamp = fmt::format("{:%Y-%m-%dT%H:%M:%S}.{:03}", fmt::localtime(tt), ms);
+    fmt::print(stderr, "{}|{}|{:>{}}| {}\n",
+        fmt::styled(stamp, MetadataStyle(color)),
+        fmt::styled(name, LevelStyle(lvl, color)),
+        fmt::styled(category, MetadataStyle(color)),
+        categoryWidth, message);
+    ::fflush(stderr);
 }
 
 }

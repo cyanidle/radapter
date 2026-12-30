@@ -226,8 +226,8 @@ Instance::Instance() :
     // --gui mode, tags -> EnableTags via --tags) get an erroring stub so that using
     // them otherwise reports the cause instead of a bare "attempt to call/index a
     // nil value". The real value overwrites the stub when the feature is enabled.
-    registerUnavailable(L, "QML", "QML worker is unavailable: run with --gui (needs the radapter_gui plugin)");
-    registerUnavailable(L, "QML_Tester", "QML_Tester is unavailable: run with --gui (needs the radapter_gui plugin)");
+    registerUnavailable(L, "QML", "QML worker is unavailable: run with --gui (needs a Qt GUI plugin: radapter_qt5 or radapter_qt6)");
+    registerUnavailable(L, "QML_Tester", "QML_Tester is unavailable: run with --gui (needs a Qt GUI plugin: radapter_qt5 or radapter_qt6)");
     registerUnavailable(L, "tags", "tag API is unavailable: run with --tags");
 
     lua_pushboolean(L, false);
@@ -378,27 +378,8 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
         pretty = std::move(*styled);
         shown = pretty;
     }
-    char stampBuf[40];
     auto tt = std::chrono::system_clock::to_time_t(dt);
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(dt.time_since_epoch()).count() % 1000;
-    if (ms < 0) ms += 1000;
-    std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
-    std::snprintf(stampBuf, sizeof(stampBuf), "%04d-%02d-%02dT%02d:%02d:%02d.%03lld",
-        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
-        static_cast<long long>(ms));
-    string_view stamp = stampBuf;
-    fmt::print(stderr,
-        FMT_COMPILE("{}|{}|{:>{}}| {}\n"),
-        fmt::styled(stamp, MetadataStyle(color)),
-        fmt::styled(name, LevelStyle(lvl, color)),
-        fmt::styled(cat, MetadataStyle(color)),
-        d->logCatLen, shown);
-    ::fflush(stderr);
+    PrintLogLine(lvl, cat, shown, d->logCatLen);
 
     if (d->luaLogHandler != LUA_NOREF && !d->insideLogHandler) {
         auto L = _L;

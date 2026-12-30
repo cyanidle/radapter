@@ -1,16 +1,33 @@
 #include "radapter/radapter.hpp"
 #include "bridge.hpp"
 #include "qt_bridge.hpp"
+#include "qt_compat.hpp"
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QStringDecoder>
+#else
+#include <QTextCodec>
+#endif
 
 using namespace radapter;
 
 static QVariant toQVar(Value const& v);
 
-static QString decodeUtf8(string_view s) {
+static bool decodeUtf8(string_view s, QString* out) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QStringDecoder utf8("UTF-8");
-    QString res = utf8(QByteArrayView(s.data(), static_cast<qsizetype>(s.size())));
-    if (!utf8.hasError()) {
+    *out = utf8(QByteArrayView(s.data(), static_cast<qsizetype>(s.size())));
+    return !utf8.hasError();
+#else
+    QTextCodec* codec = QTextCodec::codecForName("UTF-8");
+    QTextCodec::ConverterState state;
+    *out = codec->toUnicode(s.data(), int(s.size()), &state);
+    return state.invalidChars == 0;
+#endif
+}
+
+static QString decodeUtf8(string_view s) {
+    QString res;
+    if (decodeUtf8(s, &res)) {
         return res;
     }
     return QString::fromLatin1(s.data(), int(s.size()));
@@ -34,9 +51,8 @@ static QVariant toQVar(Value const& v) {
     }
     case Value::Type::String: {
         auto s = v.get<string_view>();
-        QStringDecoder utf8("UTF-8");
-        QString res = utf8(QByteArrayView(s.data(), static_cast<qsizetype>(s.size())));
-        if (!utf8.hasError()) {
+        QString res;
+        if (decodeUtf8(s, &res)) {
             return res;
         }
         return QByteArray(s.data(), int(s.size()));
@@ -54,7 +70,7 @@ static QVariant toQVar(Value const& v) {
         return QVariant::fromValue(radapter::gui::RegisterLuaCall(v));
     case Value::Type::Bytes: {
         auto b = v.get<Bytes>();
-        return QByteArray(reinterpret_cast<char const*>(b.data()), qsizetype(b.size()));
+        return QByteArray(reinterpret_cast<char const*>(b.data()), static_cast<int>(b.size()));
     }
     case Value::Type::UserData:
         if (auto* w = WorkerFromLua(v)) {
@@ -79,7 +95,7 @@ static string toUtf8(QString const& s) {
 }
 
 static Value toLua(lua_State* L, QVariant const& v) {
-    switch (v.metaType().id()) {
+    switch (gui::VariantTypeId(v)) {
     case QMetaType::QVariantMap: {
         auto out = Value::Map(L);
         auto map = v.toMap();
@@ -134,15 +150,9 @@ static Value toLua(lua_State* L, QVariant const& v) {
         return out;
     }
     default:
-        if (v.metaType() == QMetaType::fromType<gui::JsFnToken>()) {
+        if (gui::VariantIs<gui::JsFnToken>(v)) {
             // a JS callable becomes a Lua callable returning a promise
             return gui::MakeQtCallable(L, v.value<gui::JsFnToken>().id);
-        }
-        if (auto f = v.value<LuaFunction>()) {
-            return Value(f);
-        }
-        if (auto lv = v.value<LuaValue>()) {
-            return lv;
         }
         if (auto w = v.value<Worker*>()) {
             return WorkerToLua(L, w);

@@ -21,11 +21,23 @@ enum LogLevel {
     disabled,
 };
 
+/// Global level a fresh Instance starts with and the pre-Instance stderr logger
+/// uses; `--log-level` overrides both.
+inline constexpr LogLevel DefaultLogLevel = info;
+
+/// Initial category column width of the standard log line; the Instance logger
+/// and the pre-Instance stderr logger both start from it.
+inline constexpr unsigned DefaultLogCategoryWidth = 12;
+
 DESCRIBE("radapter::LogLevel", LogLevel, void) {
     MEMBER("D", debug);
     MEMBER("I", info);
     MEMBER("W", warn);
     MEMBER("E", error);
+    MEMBER("debug", debug);
+    MEMBER("info", info);
+    MEMBER("warn", warn);
+    MEMBER("error", error);
 }
 
 namespace detail {

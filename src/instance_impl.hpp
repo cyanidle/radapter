@@ -29,7 +29,7 @@ struct radapter::Instance::Impl {
     std::set<Worker*> workers;
     std::set<string> loadedPlugins;
     std::shared_ptr<HttpAlive> httpAlive = std::make_shared<HttpAlive>();
-    LogLevel globalLevel = LogLevel::debug;
+    LogLevel globalLevel = DefaultLogLevel;
     std::map<string, LogLevel, std::less<>> perCat;
     std::map<string, ExtraSchema> schemas;
     FactoryRegistry<sql::SqlBackendFactory> sqlBackends{"Sql: backend"};
@@ -43,7 +43,7 @@ struct radapter::Instance::Impl {
     int debuggerActive = 0; // 1 normal, 2 vscode
     int insideLogHandler = false;
     int luaLogHandler = LUA_NOREF;
-    unsigned logCatLen = 12;
+    unsigned logCatLen = DefaultLogCategoryWidth;
     optional<fs::path> currentFile;
     // non-empty when the running script was loaded over HTTP; base URL that relative
     // `require` paths resolve against.

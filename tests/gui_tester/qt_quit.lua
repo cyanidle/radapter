@@ -9,7 +9,8 @@ after(10000, function()
 end)
 
 QML [[
-import QtQuick
+import QtQuick 2.15
+import QtQuick.Window 2.15
 
 Window {
     visible: true

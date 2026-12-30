@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # --gui --help must print the help without loading the GUI plugin: the same
-# command has to succeed where radapter_gui is not installed.
+# command has to succeed where no Qt GUI plugin is installed.
 execute_process(
     COMMAND "${RADAPTER}" --gui --help
     RESULT_VARIABLE result

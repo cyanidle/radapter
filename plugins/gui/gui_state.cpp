@@ -1,11 +1,13 @@
 #include "gui_state.hpp"
 #include "qt_bridge.hpp"
+#include "qt_compat.hpp"
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFile>
 #include <QJSValue>
 #include <QJsonDocument>
+#include <QJSValueIterator>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQuickWindow>
@@ -17,11 +19,63 @@
 
 namespace radapter::gui {
 
+QVariant PlainVariant(QJSValue const& js, UiSession* ui, int depth) {
+    if (depth > 64) {
+        Raise("Cannot pass a JS value from QML to Lua: nested too deep or cyclic");
+    }
+    if (js.isNull() || js.isUndefined()) {
+        return {};
+    }
+    if (js.isCallable()) {
+        if (!ui) {
+            Raise("Cannot pass a JS function to Lua: the GUI session is gone");
+        }
+        return QVariant::fromValue(JsFnToken{ui->RegisterJsCall(js)});
+    }
+    if (js.isQObject()) {
+        Raise("Cannot pass a QObject from QML to Lua");
+    }
+    if (js.isDate()) {
+        Raise("Cannot pass a JS Date from QML to Lua");
+    }
+    if (js.isRegExp()) {
+        Raise("Cannot pass a JS RegExp from QML to Lua");
+    }
+    if (js.isError()) {
+        Raise("Cannot pass a JS Error from QML to Lua");
+    }
+    if (js.isArray()) {
+        QVariantList out;
+        auto length = js.property(QStringLiteral("length")).toInt();
+        for (int i = 0; i < length; ++i) {
+            out.push_back(PlainVariant(js.property(quint32(i)), ui, depth + 1));
+        }
+        return out;
+    }
+    if (js.isObject()) {
+        QVariantMap out;
+        QJSValueIterator it(js);
+        while (it.hasNext()) {
+            it.next();
+            if (it.value().isUndefined()) {
+                continue;
+            }
+            out.insert(it.name(), PlainVariant(it.value(), ui, depth + 1));
+        }
+        return out;
+    }
+    auto conv = js.toVariant();
+    if (VariantTypeId(conv) == qMetaTypeId<QJSValue>()) {
+        Raise("Cannot pass a QJSValue from QML to Lua");
+    }
+    return PlainVariant(conv, ui);
+}
+
 QVariant PlainVariant(QVariant const& v, UiSession* ui) {
     if (!v.isValid()) {
         return {};
     }
-    auto id = v.metaType().id();
+    auto id = VariantTypeId(v);
     if (id == QMetaType::QVariantMap || id == QMetaType::QVariantHash) {
         QVariantMap out;
         auto map = v.toMap();
@@ -37,22 +91,8 @@ QVariant PlainVariant(QVariant const& v, UiSession* ui) {
         }
         return out;
     }
-    if (v.metaType() == QMetaType::fromType<QJSValue>()) {
-        auto js = v.value<QJSValue>();
-        if (js.isNull() || js.isUndefined()) {
-            return {};
-        }
-        if (js.isCallable()) {
-            if (!ui) {
-                Raise("Cannot pass a JS function to Lua: the GUI session is gone");
-            }
-            return QVariant::fromValue(JsFnToken{ui->RegisterJsCall(js)});
-        }
-        auto conv = js.toVariant();
-        if (conv.metaType() == v.metaType()) {
-            Raise("Cannot pass a QJSValue from QML to Lua");
-        }
-        return PlainVariant(conv, ui);
+    if (VariantIs<QJSValue>(v)) {
+        return PlainVariant(v.value<QJSValue>(), ui);
     }
     switch (id) {
     case QMetaType::Bool:
@@ -74,7 +114,7 @@ QVariant PlainVariant(QVariant const& v, UiSession* ui) {
     default:
         // anything else (a QObject, a non-plain QJSValue) must not silently become nil
         // on the Lua side
-        Raise("Cannot pass a {} from QML to Lua", v.metaType().name());
+        Raise("Cannot pass a {} from QML to Lua", VariantTypeName(v));
     }
 }
 
@@ -156,8 +196,8 @@ protected:
             QVariantMap rec;
             rec["t"] = qint64(elapsed);
             rec["type"] = QStringLiteral("mouseMove");
-            rec["x"] = me->position().x();
-            rec["y"] = me->position().y();
+            rec["x"] = EventLocalPos(me).x();
+            rec["y"] = EventLocalPos(me).y();
             pendingMove = rec;
             return false;
         }
@@ -172,8 +212,8 @@ protected:
             rec["type"] = t == QEvent::MouseButtonPress
                 ? QStringLiteral("mousePress")
                 : QStringLiteral("mouseRelease");
-            rec["x"] = me->position().x();
-            rec["y"] = me->position().y();
+            rec["x"] = EventLocalPos(me).x();
+            rec["y"] = EventLocalPos(me).y();
             rec["btn"] = btnToStr(me->button());
             events.append(rec);
             break;
@@ -197,8 +237,8 @@ protected:
             QVariantMap rec;
             rec["t"] = qint64(elapsed);
             rec["type"] = QStringLiteral("wheel");
-            rec["x"] = we->position().x();
-            rec["y"] = we->position().y();
+            rec["x"] = WheelEventPos(we).x();
+            rec["y"] = WheelEventPos(we).y();
             rec["delta"] = we->angleDelta().y();
             events.append(rec);
             break;
@@ -419,7 +459,7 @@ void UiSession::InvokeJsCall(uint64_t token, QString const& argsJson,
 }
 
 QVariant MaterializeForQml(QVariant const& v, UiSession& ui) {
-    switch (v.metaType().id()) {
+    switch (VariantTypeId(v)) {
     case QMetaType::QVariantMap: {
         auto map = v.toMap();
         for (auto it = map.begin(); it != map.end(); ++it) {
@@ -437,7 +477,7 @@ QVariant MaterializeForQml(QVariant const& v, UiSession& ui) {
     default:
         break;
     }
-    if (v.metaType() == QMetaType::fromType<LuaFnToken>()) {
+    if (VariantIs<LuaFnToken>(v)) {
         return QVariant::fromValue(ui.MakeFunction(v.value<LuaFnToken>().id));
     }
     return v;

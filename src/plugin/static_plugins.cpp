@@ -57,6 +57,14 @@ radapter::detail::StaticPluginRecord const* radapter::detail::FindStaticPlugin(s
 radapter::detail::StaticPluginRecord const* radapter::detail::FindStaticPluginByCategory(
     string_view category, string_view name, int minor)
 {
+    auto matches = FindStaticPluginsByCategory(category, name, minor);
+    return matches.empty() ? nullptr : matches.front();
+}
+
+std::vector<radapter::detail::StaticPluginRecord const*>
+radapter::detail::FindStaticPluginsByCategory(string_view category, string_view name, int minor)
+{
+    vector<StaticPluginRecord const*> matches;
     for (auto const& plugin: registry().plugins) {
         if (plugin.meta.category != category || plugin.meta.arch != Arch
             || plugin.meta.minor_version != minor) {
@@ -65,9 +73,9 @@ radapter::detail::StaticPluginRecord const* radapter::detail::FindStaticPluginBy
         if (!name.empty() && plugin.meta.name != name) {
             continue;
         }
-        return &plugin;
+        matches.push_back(&plugin);
     }
-    return nullptr;
+    return matches;
 }
 
 void* radapter::detail::FindStaticPluginSymbol(string_view plugin, char const* symbol)

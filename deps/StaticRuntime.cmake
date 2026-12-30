@@ -404,6 +404,18 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
         radapter_exec("${solo_build}" patch -p1 -s -i
             "${RADAPTER_DEPS_DIR}/solo-aarch64-mutex-size.patch")
     endif()
+    # a failed load rolls back the images it mapped: no stale entries, no
+    # mappings left behind, and another plugin needing those shared libraries
+    # still loads afterwards (first-fitting the Qt plugins through solo). The
+    # fork carries the same fix on top of RADAPTER_SOLO_COMMIT; once that commit
+    # is pushed, bump the pin and drop this patch.
+    set(solo_loader "${solo_build}/lib/elf_loader.cpp")
+    file(READ "${solo_loader}" solo_loader_text)
+    string(FIND "${solo_loader_text}" "discardFailedClosure" solo_loader_rollback)
+    if (solo_loader_rollback EQUAL -1)
+        radapter_exec("${solo_build}" patch -p1 -s -i
+            "${RADAPTER_DEPS_DIR}/solo-failed-load-cleanup.patch")
+    endif()
     configure_file("${solo_src}/lib/dlfcn.h" "${solo_build}/include/dlfcn.h" COPYONLY)
     if (NOT EXISTS "${solo_build}/ext/musl")
         file(CREATE_LINK "${RADAPTER_MUSL_SOURCE_DIR}" "${solo_build}/ext/musl" SYMBOLIC)

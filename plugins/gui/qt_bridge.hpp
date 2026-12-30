@@ -24,7 +24,7 @@ Value RADAPTER_API FromQVariant(lua_State* L, QVariant const& v);
 // QString <-> UTF-8 string_view helpers that stay on Qt's own (libstdc++-free)
 // API side: a Qt library built against libstdc++ has no std::__1 symbols.
 inline QString QStringFromUtf8(string_view s) {
-    return QString::fromUtf8(s.data(), qsizetype(s.size()));
+    return QString::fromUtf8(s.data(), static_cast<int>(s.size()));
 }
 
 inline string QStringToStd(QString const& s) {

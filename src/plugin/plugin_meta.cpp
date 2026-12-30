@@ -4,9 +4,11 @@
 #include "radapter/utils.hpp"
 #include "plugin/static_plugins.hpp"
 #include "json_view/parse.hpp"
+#include "pretty.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fmt/format.h>
 #include <limits>
 
 namespace {
@@ -210,38 +212,60 @@ radapter::PluginMeta radapter::ReadPluginMeta(std::string const& path)
     return m;
 }
 
-std::string radapter::FindPlugin(std::string_view category, std::string_view name, Instance* log)
+namespace radapter {
+
+namespace {
+
+template<typename... Args>
+void logDebug(PluginLog const& log, fmt::format_string<Args...> fmt, Args&&... args)
 {
-#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
     if (log) {
-        log->Debug("plugins", "find_plugin(category='{}', name='{}')", category, name);
+        log(debug, fmt::format(fmt, std::forward<Args>(args)...));
     }
-    auto const* plugin = detail::FindStaticPluginByCategory(category, name, VerMinor);
-    if (!plugin) {
-        if (log) {
-            log->Debug("plugins", "find_plugin: no static plugin matches");
-        }
+}
+
+}
+
+}
+
+radapter::PluginLog radapter::PluginLogToInstance(Instance* inst)
+{
+    if (!inst) {
         return {};
     }
-    if (log) {
-        log->Debug("plugins", "  static plugin '{}' matched", plugin->meta.name);
+    return [inst](LogLevel level, std::string_view message) {
+        inst->Log(level, "plugins", "{}", fmt::make_format_args(message));
+    };
+}
+
+radapter::PluginLog radapter::PluginLogToStderr(LogLevel level)
+{
+    return [level](LogLevel messageLevel, std::string_view message) {
+        if (messageLevel < level) {
+            return;
+        }
+        PrintLogLine(messageLevel, "plugins", message, DefaultLogCategoryWidth);
+    };
+}
+
+std::vector<std::string> radapter::FindPlugins(PluginLog const& log, std::string_view category,
+                                               std::string_view name)
+{
+    logDebug(log, "find_plugins(category='{}', name='{}')", category, name);
+    std::vector<std::string> found;
+    for (auto const* plugin: detail::FindStaticPluginsByCategory(category, name, VerMinor)) {
+        logDebug(log, "  static plugin '{}' matched", plugin->meta.name);
+        found.push_back(plugin->meta.name);
     }
-    return plugin->meta.name;
+#if defined(RADAPTER_STATIC) && !defined(RADAPTER_MUSL)
+    if (found.empty()) {
+        logDebug(log, "find_plugins: no static plugin matches");
+    }
+    return found;
 #else
     namespace fs = std::filesystem;
-    if (log) {
-        log->Debug("plugins", "find_plugin(category='{}', name='{}')", category, name);
-    }
-    if (auto const* plugin = detail::FindStaticPluginByCategory(category, name, VerMinor)) {
-        if (log) {
-            log->Debug("plugins", "  static plugin '{}' matched", plugin->meta.name);
-        }
-        return plugin->meta.name;
-    }
     for (auto const& dir: PluginSearchDirs()) {
-        if (log) {
-            log->Debug("plugins", "  scanning {}", dir);
-        }
+        logDebug(log, "  scanning {}", dir);
         std::error_code ec;
         fs::directory_iterator it(dir, ec);
         if (ec) {
@@ -254,50 +278,52 @@ std::string radapter::FindPlugin(std::string_view category, std::string_view nam
                 files.push_back(entry.path());
             }
         }
-        std::sort(files.begin(), files.end());
+        // later names first: a versioned variant (radapter_qt6) is tried before
+        // the older one (radapter_qt5)
+        std::sort(files.begin(), files.end(), [](fs::path const& a, fs::path const& b) {
+            return a.filename().string() > b.filename().string();
+        });
         for (auto const& file: files) {
             PluginMeta m;
             std::string err;
             if (!TryReadPluginMeta(file.string(), &m, &err)) {
-                if (log) {
-                    log->Debug("plugins", "  {}: {}", file.string(), err);
-                }
+                logDebug(log, "  {}: {}", file.string(), err);
                 continue;
             }
             if (m.category != category) {
-                if (log) {
-                    log->Debug("plugins", "  {}: category '{}' does not match", file.string(), m.category);
-                }
+                logDebug(log, "  {}: category '{}' does not match", file.string(), m.category);
                 continue;
             }
             if (!name.empty() && m.name != name) {
-                if (log) {
-                    log->Debug("plugins", "  {}: name '{}' does not match", file.string(), m.name);
-                }
+                logDebug(log, "  {}: name '{}' does not match", file.string(), m.name);
                 continue;
             }
             if (m.arch != Arch) {
-                if (log) {
-                    log->Debug("plugins", "  {}: arch '{}' does not match {}", file.string(), m.arch, Arch);
-                }
+                logDebug(log, "  {}: arch '{}' does not match {}", file.string(), m.arch, Arch);
                 continue;
             }
             if (m.minor_version != VerMinor) {
-                if (log) {
-                    log->Debug("plugins", "  {}: ABI minor {} does not match {}", file.string(),
-                        m.minor_version, VerMinor);
-                }
+                logDebug(log, "  {}: ABI minor {} does not match {}", file.string(),
+                    m.minor_version, VerMinor);
                 continue;
             }
-            if (log) {
-                log->Debug("plugins", "  {}: matched plugin '{}'", file.string(), m.name);
-            }
-            return file.string();
+            logDebug(log, "  {}: matched plugin '{}'", file.string(), m.name);
+            found.push_back(file.string());
         }
     }
-    if (log) {
-        log->Debug("plugins", "find_plugin: no match");
+    if (found.empty()) {
+        logDebug(log, "find_plugins: no match");
     }
-    return {};
+    return found;
 #endif
+}
+
+std::string radapter::FindPlugin(PluginLog const& log, std::string_view category,
+                                 std::string_view name)
+{
+    auto found = FindPlugins(log, category, name);
+    if (found.empty()) {
+        return {};
+    }
+    return std::move(found.front());
 }
