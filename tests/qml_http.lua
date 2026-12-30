@@ -35,6 +35,12 @@ local page = QmlPage { url = path, title = "test page" }
 local http = HttpServer { port = PORT }
 http:Route("/", page:CreateHttpHandler())
 
+-- a shell page hosting panels: ?panel=<name> shows one of them, quoted as a JS string
+local shell = QmlPage { url = path, views = { nav = "nav" } }
+local shellHttp = HttpServer { port = PORT + 1 }
+shellHttp:Route("/", shell:CreateHttpHandler())
+local shellClient = Http { base_url = "http://127.0.0.1:" .. (PORT + 1), response_format = "text" }
+
 local client = Http { base_url = "http://127.0.0.1:" .. PORT, response_format = "text" }
 
 after(300, function()
@@ -55,6 +61,11 @@ after(300, function()
 
     local miss = client:Get("/nope"):await()
     assert(miss.status == 404, "an unknown path under the prefix is 404: " .. tostring(miss.status))
+
+    local detached = shellClient:Get("/?panel=nav"):await()
+    assert(detached.status == 200, "panel page status: " .. tostring(detached.status))
+    assert(detached.body:find('page.set("panel", "nav");', 1, true),
+        "a hosted panel mounts as a quoted JS string: " .. tostring(detached.body))
 
     log.info("qml_http test OK")
     shutdown()

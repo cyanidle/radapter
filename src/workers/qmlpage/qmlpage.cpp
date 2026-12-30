@@ -101,7 +101,7 @@ private:
     /// `<script>` element: an unescaped `</script>` there closes the element and
     /// the rest of the value parses as HTML.
     static std::string jsString(std::string const& text) {
-        std::string body;
+        std::string body = "\"";
         for (auto c: text) {
             auto byte = static_cast<unsigned char>(c);
             if (c == '"' || c == '\\') {
@@ -113,6 +113,7 @@ private:
                 body += c;
             }
         }
+        body += '"';
         return body;
     }
 
