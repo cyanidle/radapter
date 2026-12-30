@@ -514,7 +514,8 @@ QML { url = "...", properties = { persistUi = false, ... } }
   This is the engine: Lua VM wrapper, config/schema system, and all built-in workers.
 - `include/radapter/` → the public SDK headers installed for SDK consumers and plugin
   authors (`radapter.hpp`, `worker.hpp`, `config.hpp`, `function.hpp`, `value.hpp`,
-  `async_helpers.hpp`, `backoff.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `logs.hpp`). They never include
+  `async_helpers.hpp`, `backoff.hpp`, `utils.hpp`, `sql.hpp`, `can.hpp`, `serial_port.hpp`,
+  `logs.hpp`). They never include
   `lua.h` or `uv.h`: `lua_State` is an opaque pointer (the stack primitives `PushValue`
   needs are exported `detail::` functions) and `Loop` hides its uv loop behind the pimpl —
   so a plugin links neither LuaJIT nor libuv. Engine code reaches them through

@@ -145,7 +145,10 @@ the executable with the other stock plugins, a runtime plugin when `pq` is left 
 `RADAPTER_STATIC_PLUGINS`.
 Runtime (`load_plugin`) plugins can register extra backends with
 `radapter::RegisterSqlBackend` / `radapter::RegisterCanBackend`
-(`include/radapter/sql.hpp`, `include/radapter/can.hpp`).
+(`include/radapter/sql.hpp`, `include/radapter/can.hpp`). A plugin that talks to a
+serial device on the instance's loop uses `radapter::SerialPort`
+(`include/radapter/serial_port.hpp`), the same termios/uv implementation the `Serial` and
+`Modbus` workers use.
 
 The `--gui`, `--gui-no-auto-quit`, `--gui-plugin`, `--gui-record` and `--gui-replay` flags
 are accepted by every build, but a headless one rejects them with an error saying so.
