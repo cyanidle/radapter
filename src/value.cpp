@@ -43,6 +43,8 @@ Value &Value::operator=(const Value &o)
 {
     if (this != &o) {
         this->~Value();
+        _L = nullptr;
+        _ref = LUA_NOREF;
         if (o) {
             _L = o._L;
             lua_checkstack(_L, 1);

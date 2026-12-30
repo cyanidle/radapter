@@ -182,6 +182,22 @@ int main() {
     }
 
     {
+        // assigning an invalid Value must drop the old reference once, not
+        // leave it dangling for the destructor to unref a second time
+        auto table = Value::From(L, map<string, int>{{"k", 1}});
+        auto* held = new Value(table);
+        Value invalid;
+        *held = invalid;
+        check(!bool(*held), "assigned invalid Value reads as empty");
+        auto first = Value::From(L, 42);
+        delete held;
+        auto second = Value::From(L, 7);
+        check(first.get<int>() == 42, "assigning an invalid Value does not free another slot");
+        check(second.get<int>() == 7, "new Value after the stale reference is intact");
+        check(table.Get("k").get<int>() == 1, "source table untouched");
+    }
+
+    {
         auto args = BuildCliArgs(L, {"alpha", "beta=2", "ws://127.0.0.1:9", "x=a=b", "=odd", "1=2", "a-b=", "_k=1"});
         check(args.At(1).get<string>() == "alpha", "cli positional 1");
         check(args.At(2).get<string>() == "ws://127.0.0.1:9", "cli positional with ://");
