@@ -11,6 +11,11 @@ section — exports those names under that script (--export-dynamic), so
 from there, and strip leaves them alone (it drops .symtab, never an allocated
 section). The output is only rewritten when its content changes, so an
 unchanged SDK surface does not relink the executable.
+
+Entries marked weak are STB_WEAK: inline template instantiations whose
+emission depends on the compiler's inlining, so a rebuild under other flags
+(e.g. another -O level or LTO) may drop them. They are exported like the rest
+but only a vanished strong symbol is an error.
 """
 import struct
 import sys
@@ -20,6 +25,8 @@ SHT_SYMTAB = 2
 STB_GLOBAL, STB_WEAK = 1, 2
 STT_SECTION, STT_FILE, STT_TLS = 3, 4, 6
 STV_DEFAULT = 0
+WEAK_MARK = "/* weak */"
+HEADER = "/* radapter SDK export list (cmake/sdk_exports.py); entries marked weak are STB_WEAK */\n"
 Shdr = namedtuple("Shdr", "name type flags addr offset size link info align entsize")
 
 
@@ -50,7 +57,7 @@ def sdk_symbols(image):
     symtab = symtabs[0]
     strings = sections[symtab.link]
     strtab = image[strings.offset:strings.offset + strings.size]
-    symbols = set()
+    symbols = {}
     for pos in range(symtab.offset, symtab.offset + symtab.size, symtab.entsize):
         st_name, st_info, st_other, st_shndx, st_value, _ = struct.unpack_from("<IBBHQQ", image, pos)
         if (st_info >> 4 not in (STB_GLOBAL, STB_WEAK)
@@ -61,12 +68,14 @@ def sdk_symbols(image):
             continue
         raw = strtab[st_name:strtab.index(b"\0", st_name)]
         try:
-            symbols.add(raw.decode("ascii"))
+            name = raw.decode("ascii")
         except UnicodeDecodeError:
             fail(f"non-ASCII symbol name {raw!r} in the first link")
+        # a strong definition wins over a weak one of the same name
+        symbols[name] = symbols.get(name, True) and ((st_info >> 4) == STB_WEAK)
     if not symbols:
         fail("the .radapter_sdk.* sections define no global symbols")
-    return sorted(symbols)
+    return symbols
 
 
 def read_script(path):
@@ -77,9 +86,25 @@ def read_script(path):
         return None
 
 
+def render(symbols):
+    body = "".join(f"    {name};" + (f" {WEAK_MARK}" if weak else "") + "\n"
+                   for name, weak in sorted(symbols.items()))
+    return HEADER + "{\n  global:\n" + body + "  local: *;\n};\n"
+
+
 def script_symbols(text):
-    return {line.strip()[:-1] for line in text.splitlines()
-            if line.startswith("    ") and line.strip().endswith(";")}
+    symbols = {}
+    for line in text.splitlines():
+        if not line.startswith("    "):
+            continue
+        body = line.strip()
+        weak = body.endswith(WEAK_MARK)
+        if weak:
+            body = body[:-len(WEAK_MARK)].rstrip()
+        if not body.endswith(";"):
+            continue
+        symbols[body[:-1]] = weak
+    return symbols
 
 
 def main():
@@ -87,14 +112,17 @@ def main():
         fail("usage: sdk_exports.py <first-link executable> <version script>")
     with open(sys.argv[1], "rb") as first_link:
         symbols = sdk_symbols(first_link.read())
-    script = "{\n  global:\n" + "".join(f"    {symbol};\n" for symbol in symbols) + "  local: *;\n};\n"
+    script = render(symbols)
     previous = read_script(sys.argv[2])
     if previous == script:
         return
-    # A vanished export is how a folded (--icf=all) or gc-sectioned SDK entry point
-    # shows up; an intentional API removal deletes the script to get past this.
-    if previous is not None:
-        gone = sorted(script_symbols(previous) - set(symbols))
+    # A vanished strong export is how a folded (--icf=all) or gc-sectioned SDK
+    # entry point shows up; an intentional API removal deletes the script to get
+    # past this. Weak symbols come and go with the compiler flags, and a script
+    # written before bindings were recorded carries no information about them.
+    if previous is not None and HEADER in previous:
+        prev = script_symbols(previous)
+        gone = sorted(name for name, weak in prev.items() if not weak and name not in symbols)
         if gone:
             fail(f"{len(gone)} SDK symbol(s) disappeared from the first link, e.g. {gone[0]}; "
                  f"if the API really dropped them, remove {sys.argv[2]}")
