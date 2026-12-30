@@ -144,6 +144,13 @@ public:
             });
     }
 
+    void Destroy() override {
+        // the worker object itself is deleted on a later loop turn; release the
+        // exclusive port now so a destroy-then-open of the same device works
+        port->Close();
+        BinaryWorker::Destroy();
+    }
+
     void SendBinary(string_view buff) override {
         port->Write(buff);
     }

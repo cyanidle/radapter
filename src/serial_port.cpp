@@ -49,7 +49,11 @@ HANDLE openSerial(SerialPort::Options const& opts) {
     HANDLE h = CreateFileA(devicePath(opts.path).c_str(), access, 0, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        Raise("could not open '{}': {}", opts.path, winError(GetLastError()));
+        DWORD err = GetLastError();
+        if (opts.exclusive && err == ERROR_SHARING_VIOLATION) {
+            Raise("{} is already in use by another process", opts.path);
+        }
+        Raise("could not open '{}': {}", opts.path, winError(err));
     }
     auto fail = [&](string const& msg, DWORD err) {
         ::CloseHandle(h);
@@ -292,6 +296,7 @@ void SerialPort::Close() {
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -338,6 +343,11 @@ int openSerial(SerialPort::Options const& opts) {
     int fd = ::open(opts.path.c_str(), mode | O_NOCTTY | O_NONBLOCK);
     if (fd < 0) {
         Raise("could not open '{}': {}", opts.path, std::strerror(errno));
+    }
+    if (opts.exclusive && ::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int err = errno;
+        ::close(fd);
+        Raise("{} is already in use by another process ({})", opts.path, std::strerror(err));
     }
     struct termios tty{};
     if (tcgetattr(fd, &tty) != 0) {

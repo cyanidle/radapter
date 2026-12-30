@@ -20,6 +20,8 @@ public:
         unsigned flow = 0;
         bool read = true;
         bool write = true;
+        /// refuse a port another process or worker holds open (flock on POSIX)
+        bool exclusive = true;
     };
     using DataFn = fut::MoveFunc<void(char const* data, size_t len)>;
     using ErrorFn = fut::MoveFunc<void(string const& error)>;

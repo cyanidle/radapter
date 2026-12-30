@@ -96,7 +96,16 @@ do
     s:destroy()
 end
 
--- 4. a closing peer surfaces read and write errors
+-- 4. the port is exclusive: a second worker on the same device is refused
+do
+    local held = serial {}
+    expect_error(function() serial {} end, "is already in use by another process")
+    held:destroy()
+    local again = serial {}
+    again:destroy()
+end
+
+-- 5. a closing peer surfaces read and write errors
 local logged = {}
 log.set_handler(function(m)
     logged[#logged + 1] = tostring(m.msg)

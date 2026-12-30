@@ -148,7 +148,9 @@ Runtime (`load_plugin`) plugins can register extra backends with
 (`include/radapter/sql.hpp`, `include/radapter/can.hpp`). A plugin that talks to a
 serial device on the instance's loop uses `radapter::SerialPort`
 (`include/radapter/serial_port.hpp`), the same termios/uv implementation the `Serial` and
-`Modbus` workers use.
+`Modbus` workers use. It opens the port exclusively by default (`Options::exclusive`): a
+port another process already holds fails with `... is already in use by another process`,
+since two readers would split each other's bytes.
 
 The `--gui`, `--gui-no-auto-quit`, `--gui-plugin`, `--gui-record` and `--gui-replay` flags
 are accepted by every build, but a headless one rejects them with an error saying so.
