@@ -169,7 +169,7 @@ directly under their release names, unstripped:
 | Artifact | Contents | Build environment |
 |---|---|---|
 | `radapter-linux-x86_64`, `radapter-linux-aarch64` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie, mimalloc) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
-| `libradapter_qt6-linux-x86_64.so`, `libradapter_qt6-linux-aarch64.so`, `libradapter_qt5-linux-x86_64.so`, `libradapter_qt5-linux-aarch64.so` | Qt GUI runtime plugins (Qt6 and Qt5) | `scripts/Dockerfile.gui` (ubuntu:24.04) |
+| `libradapter_qt6-linux-x86_64.so`, `libradapter_qt6-linux-aarch64.so`, `libradapter_qt5-linux-x86_64.so`, `libradapter_qt5-linux-aarch64.so` | Qt GUI runtime plugins (Qt6 and Qt5) | `scripts/Dockerfile.gui` (qt6: ubuntu:22.04, glibc 2.35, Qt 6.2; qt5: ubuntu:20.04, glibc 2.31, Qt 5.12) |
 | `libradapter_pq-linux-x86_64.so`, `libradapter_pq-linux-aarch64.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
 
 Plugins are found by the metadata embedded in their file (type, name,
@@ -187,6 +187,8 @@ to a plugin.
 ```bash
 scripts/packages.sh                     # all artifacts, amd64 + arm64 -> out/
 PLATFORMS=amd64 scripts/packages.sh     # one architecture
+APT_MIRROR=http://mirror.yandex.ru/ubuntu APT_PORTS_MIRROR=http://mirror.yandex.ru/ubuntu-ports \
+    scripts/packages.sh                 # install from a mirror instead of the Ubuntu archives
 ```
 
 For local development builds, install with `cmake --install build --prefix /usr`.
@@ -436,8 +438,8 @@ the glibc SDK build: `-DRADAPTER_TEST_PLUGIN=<sdk-build>/bin/libradapter_test_pl
 `scripts/packages.sh static-native [linux-x86_64] [linux-aarch64]` builds the static
 executables into `out/<arch>/radapter` (`amd64`, `aarch64`; build trees under
 `out/static-build/`) with mimalloc, unstripped; the plugins are built
-separately against a glibc SDK (`scripts/Dockerfile.gui` for the Qt plugin on
-ubuntu:24.04, `scripts/Dockerfile.libpq`):
+separately against a glibc SDK (`scripts/Dockerfile.gui` for the Qt plugins,
+`scripts/Dockerfile.libpq`):
 
 | Target | Output | Toolchain |
 |---|---|---|

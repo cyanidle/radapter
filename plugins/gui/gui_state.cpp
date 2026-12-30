@@ -80,7 +80,7 @@ QVariant PlainVariant(QVariant const& v, UiSession* ui) {
         QVariantMap out;
         auto map = v.toMap();
         for (auto it = map.keyValueBegin(); it != map.keyValueEnd(); ++it) {
-            out.insert(it->first, PlainVariant(it->second, ui));
+            out.insert((*it).first, PlainVariant((*it).second, ui));
         }
         return out;
     }

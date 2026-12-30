@@ -100,7 +100,7 @@ static Value toLua(lua_State* L, QVariant const& v) {
         auto out = Value::Map(L);
         auto map = v.toMap();
         for (auto it = map.keyValueBegin(); it != map.keyValueEnd(); ++it) {
-            out.Set(toUtf8(it->first), toLua(L, it->second));
+            out.Set(toUtf8((*it).first), toLua(L, (*it).second));
         }
         return out;
     }

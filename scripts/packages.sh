@@ -192,8 +192,18 @@ build() {
             cache=(--cache-from "type=gha,scope=radapter-$target-$arch"
                 --cache-to "type=gha,mode=max,scope=radapter-$target-$arch")
         fi
+        # APT_MIRROR / APT_PORTS_MIRROR override the Ubuntu archives the images
+        # install from (e.g. a local mirror); the defaults are the official
+        # ones so CI needs no settings
+        local mirror=()
+        if [ -n "${APT_MIRROR:-}" ]; then
+            mirror+=(--build-arg "APT_MIRROR=$APT_MIRROR")
+        fi
+        if [ -n "${APT_PORTS_MIRROR:-}" ]; then
+            mirror+=(--build-arg "APT_PORTS_MIRROR=$APT_PORTS_MIRROR")
+        fi
         docker buildx build "$ROOT" \
-            "${cache[@]}" \
+            "${cache[@]}" "${mirror[@]}" \
             --platform "linux/$arch" \
             --build-arg "TARGETARCH=$arch" \
             --build-arg "BUILD_JOBS=$JOBS" \

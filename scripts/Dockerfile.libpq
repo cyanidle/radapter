@@ -12,12 +12,15 @@ ARG TARGETARCH
 
 FROM --platform=$BUILDPLATFORM ubuntu:20.04 AS builder
 ARG TARGETARCH
+ARG APT_MIRROR=http://archive.ubuntu.com/ubuntu
+ARG APT_PORTS_MIRROR=http://ports.ubuntu.com/ubuntu-ports
 ENV DEBIAN_FRONTEND=noninteractive
 ENV LANG=C.UTF-8
 # prefer IPv4: the container network has no usable IPv6 path and downloads stall
 RUN echo 'precedence ::ffff:0:0/96 100' >> /etc/gai.conf
 ENV CPM_SOURCE_CACHE=/cpm
 RUN set -eux; \
+    sed -i "s#http://archive.ubuntu.com/ubuntu#$APT_MIRROR#g; s#http://security.ubuntu.com/ubuntu#$APT_MIRROR#g" /etc/apt/sources.list; \
     retry() { n=5; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 10; done; }; \
     retry apt-get update; \
     retry apt-get install -y --no-install-recommends curl gnupg ca-certificates; \
@@ -50,6 +53,7 @@ deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal main universe\n\
 deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-updates main universe\n\
 deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports/ focal-security main universe\n' \
             > /etc/apt/sources.list; \
+        sed -i "s#http://archive.ubuntu.com/ubuntu#$APT_MIRROR#g; s#http://security.ubuntu.com/ubuntu#$APT_MIRROR#g; s#http://ports.ubuntu.com/ubuntu-ports#$APT_PORTS_MIRROR#g" /etc/apt/sources.list; \
         retry() { n=5; until "$@"; do n=$((n - 1)); [ "$n" -gt 0 ] || return 1; sleep 10; done; }; \
         retry apt-get update; \
         mkdir -p /arm64debs /sysroot; \

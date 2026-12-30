@@ -98,8 +98,12 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
   built on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
   (`scripts/alpine-sysroot.sh`); `scripts/packages.sh static-native` adds mimalloc.
-- `scripts/Dockerfile.gui` — the Qt GUI plugins on ubuntu:24.04: `radapter_qt6` and,
-  in a second configure with `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON`, `radapter_qt5`.
+- `scripts/Dockerfile.gui` — the Qt GUI plugins, each built on the oldest
+  distribution packaging its Qt major version so the glibc/libstdc++ requirements
+  stay low: `radapter_qt5` on ubuntu:20.04 (glibc 2.31, Qt 5.12, clang-21, SDK deps
+  fetched like libpq) and `radapter_qt6` on ubuntu:22.04 (glibc 2.35, Qt 6.2). Both
+  accept `APT_MIRROR`/`APT_PORTS_MIRROR` build args (packages.sh passes them from the
+  same-named environment variables) for local builds behind a mirror.
 - `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
   the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
   fetched from source (focal's OpenSSL 1.1 is too old for it).
