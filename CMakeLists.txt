@@ -33,16 +33,13 @@ option(RADAPTER_JIT "Use LuaJIT runtime instead of PUC Rio LUA" OFF)
 option(RADAPTER_JIT_STATIC "Link LuaJIT statically if JIT is enabled" OFF)
 option(RADAPTER_MUSL "Fully static musl + Alpine libstdc++ binary; plugins through solo (Clang only)" OFF)
 option(RADAPTER_MIMALLOC "Use mimalloc as the allocator" OFF)
-option(RADAPTER_LTO "Build with link-time optimization (LTO)" OFF)
+option(RADAPTER_DEPS_O1 "Compile fetched third-party dependencies at -O1 in release builds" ON)
 option(RADAPTER_COVERAGE "Instrument the engine, plugins and tests for code coverage (see scripts/coverage.sh)" OFF)
 
 if (RADAPTER_COVERAGE)
     if (RADAPTER_MUSL)
         message(FATAL_ERROR "radapter: RADAPTER_COVERAGE cannot be combined with RADAPTER_MUSL "
             "(the profiling runtime does not link into the static-pie executable)")
-    endif()
-    if (RADAPTER_LTO)
-        message(FATAL_ERROR "radapter: RADAPTER_COVERAGE and RADAPTER_LTO are mutually exclusive")
     endif()
     if (NOT CMAKE_CXX_COMPILER_ID MATCHES "^(.*Clang|GNU)$")
         message(FATAL_ERROR "radapter: RADAPTER_COVERAGE supports Clang (source-based) and GCC (gcov), "
@@ -263,28 +260,6 @@ endif()
 
 include(deps/StaticRuntime.cmake)
 radapter_setup_static_runtime()
-# After the runtime flags: the IPO probe must compile for the same target libc
-# and standard library as everything else. CMP0138 forwards CMAKE_<LANG>_FLAGS
-# to the probe project; without it a cross build links the host's crt/libc.
-if (RADAPTER_LTO)
-    if (RADAPTER_MUSL)
-        # the probe project gets no CMAKE_EXE_LINKER_FLAGS (lld, -static-pie),
-        # so a cross probe links the host's crt; clang with lld does ThinLTO
-        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-        message(STATUS "radapter: LTO enabled")
-    else()
-        if (POLICY CMP0138)
-            cmake_policy(SET CMP0138 NEW)
-        endif()
-        include(CheckIPOSupported)
-        check_ipo_supported(RESULT radapter_ipo_ok OUTPUT radapter_ipo_error LANGUAGES C CXX)
-        if (NOT radapter_ipo_ok)
-            message(FATAL_ERROR "radapter: RADAPTER_LTO: the toolchain cannot do IPO: ${radapter_ipo_error}")
-        endif()
-        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-        message(STATUS "radapter: LTO enabled")
-    endif()
-endif()
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/deps)
 include(deps/Ssl.cmake)
 
@@ -458,6 +433,13 @@ if (RADAPTER_MUSL)
     add_dependencies(radapter_runtime_build ${RADAPTER_SOLO_RUNTIME_TARGET})
     target_compile_definitions(radapter-sdk PRIVATE RADAPTER_MUSL)
     target_include_directories(radapter-sdk PRIVATE ${RADAPTER_SOLO_INCLUDE_DIR})
+    # third-party, like the fetched deps (deps/CMakeLists.txt); it is created
+    # after that lowering pass, so it is lowered here
+    if (RADAPTER_DEPS_O1 AND NOT MSVC)
+        target_compile_options(${RADAPTER_SOLO_TARGET} PRIVATE
+            $<$<CONFIG:Release>:-O1>
+            $<$<CONFIG:RelWithDebInfo>:-O1>)
+    endif()
 endif()
 
 target_link_libraries(radapter-sdk PRIVATE
@@ -567,9 +549,8 @@ if (NOT RADAPTER_SDK_ONLY)
         add_custom_target(radapter_sdk_exports DEPENDS "${sdk_exports}")
         add_dependencies(radapter radapter_sdk_exports)
         foreach(exe radapter radapter_exports)
-            # The first link exports too: under LTO, only exported
-            # default-visibility definitions survive internalization, and the
-            # export list is read from that link's symbols.
+            # Both links export: the first link is where the export list comes
+            # from, so it has to expose the same symbols the second one keeps.
             target_link_options(${exe} PRIVATE
                 "LINKER:-T,${sdk_sections}" "LINKER:--export-dynamic")
             set_property(TARGET ${exe} APPEND PROPERTY LINK_DEPENDS "${sdk_sections}")

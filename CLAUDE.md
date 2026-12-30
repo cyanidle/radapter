@@ -54,8 +54,8 @@ archives (`ar qcT`: an index over the objects instead of copies); the static SDK
 musl build, whose static SDK only feeds its executable, is exempt).
 
 All arm64 builds are true cross-compiles on the build host, never emulated; toolchains
-live in `cmake/toolchain/`. Static releases link mimalloc (`RADAPTER_MIMALLOC=ON`) and
-are built with LTO (`RADAPTER_LTO=ON`, `scripts/packages.sh static-native`).
+live in `cmake/toolchain/`. Static releases link mimalloc (`RADAPTER_MIMALLOC=ON`,
+`scripts/packages.sh static-native`).
 Plugins are ordinary libstdc++ C++ (no libc++ anywhere).
 
 System deps (Ubuntu): `cmake ninja-build build-essential libpq-dev` plus, for the GUI
@@ -91,13 +91,13 @@ pushes both. `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
 type=gha` with a scope per target/arch, which keeps the image layers and the CPM source
 cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
 files land in `out/` under their release names, unstripped:
-`radapter-linux-{x86_64,aarch64}` (static musl, LTO, mimalloc),
+`radapter-linux-{x86_64,aarch64}` (static musl, mimalloc),
 `libradapter_gui-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
 The ROS 2 plugin is a project of its own and not part of the distributions.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
   built on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk
-  (`scripts/alpine-sysroot.sh`); `scripts/packages.sh static-native` adds LTO and mimalloc.
+  (`scripts/alpine-sysroot.sh`); `scripts/packages.sh static-native` adds mimalloc.
 - `scripts/Dockerfile.gui` — the `radapter_gui` Qt plugin on ubuntu:24.04.
 - `scripts/Dockerfile.libpq` — `plugins/pq` built on ubuntu:20.04 (glibc 2.31); CMake from
   the Kitware binary (focal's 3.16 is too old for the pinned curl) and the SDK's dependencies
@@ -207,17 +207,16 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
 - `RADAPTER_MIMALLOC` — use mimalloc as the allocator. Its object (`mimalloc-obj`) is
   linked into the executable (wrapped in an INTERFACE library it would silently not be);
   a static SDK never carries it, a shared SDK links it so embeddings get the allocator.
-- `RADAPTER_LTO` — build with link-time optimization (ThinLTO on Clang, fat LTO on GCC,
-  through `CMAKE_INTERPROCEDURAL_OPTIMIZATION`; targets whose own CMake predates the IPO
-  policy stay non-LTO). Applies to every target — the SDK, the executable and the
-  plugins alike. In the musl build both links carry `--export-dynamic`: LTO internalizes
-  every default-visibility definition that is not exported, and the version script is
-  derived from the first link's symbols, so the SDK sections keep only the real API —
-  the unreferenced std/fmt template copies that a non-LTO link leaves in them disappear.
+- `RADAPTER_DEPS_O1` (default `ON`) — compile fetched third-party dependencies at `-O1`
+  in release builds (they are ~60% of the build's CPU time and sqlite3.c/aws-lc's bcm.c
+  alone are ~25% of the wall; `-O1` cuts those ~25%). Lua's VM (`radapter-lua`), the
+  allocator (`mimalloc-obj`) and the project's own targets keep the build's level; system
+  libraries are untouched. LTO was measured and removed: under LuaJIT it bought ~4% of
+  the benchmark suite (−1.5% with mimalloc) for +18–50% build time and a larger binary.
 - `RADAPTER_COVERAGE` — instrument the SDK, the plugins, the executable and the tests
   for code coverage (Clang source-based `-fprofile-instr-generate -fcoverage-mapping`,
   GCC `--coverage`); the fetched deps stay uninstrumented. Rejected together with
-  `RADAPTER_MUSL` and `RADAPTER_LTO`. `scripts/coverage.sh [ctest args…]` configures
+  `RADAPTER_MUSL`. `scripts/coverage.sh [ctest args…]` configures
   and builds `build-coverage/` with Clang, runs ctest with a per-process profraw
   directory, merges and writes `out/coverage/{summary.txt,lcov.info,html/}`;
   `LLVM_PROFILE_FILE=<dir>/%p-%m.profraw` is required when running instrumented

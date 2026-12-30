@@ -222,7 +222,10 @@ and `set`/`get` (12 runs, median CPU ms).
 | LTO, mimalloc | 2.49 ms | 6.08 ms | 32.38 ms | 85.5 ms | 33.7 s | 14.23 MB |
 
 - **LTO** (`RADAPTER_LTO=ON`, ThinLTO): −4 % on the C++ workload without mimalloc,
-  −1.5 % with it; no measurable startup effect; clean build +48 %.
+  −1.5 % with it; no measurable startup effect; clean build +48 %. Measured again on
+  the whole benchmark suite (2026-12-30): ~4 % under LuaJIT, ~22 % under PUC Lua (the
+  VM itself is LTO'd there), against +18 % (build `-j4`) to +50 % (`-j24`) clean-build
+  time and a ~4 % larger binary — `RADAPTER_LTO` was removed from the build.
 - **mimalloc**: −9…−12 % on the allocation-heavy workload, −2.4 ms on `--gui`
   (the solo loader allocates through the executable's allocator); empty start is
   ~0.1 ms slower.

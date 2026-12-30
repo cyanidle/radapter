@@ -103,7 +103,7 @@ scripts/coverage.sh -R sql           # extra arguments go to ctest
 
 It writes `out/coverage/summary.txt` (per-file line coverage), `lcov.info` and an
 HTML report in `out/coverage/html/`. The underlying switch is
-`-D RADAPTER_COVERAGE=ON` (not with `RADAPTER_MUSL`/`RADAPTER_LTO`).
+`-D RADAPTER_COVERAGE=ON` (not with `RADAPTER_MUSL`).
 
 TLS is fetched and built in-tree as a slim AWS-LC when the system OpenSSL is not
 found. `RADAPTER_PREFER_SYSTEM_LIBS` defaults to `ON`: an installed OpenSSL (needs
@@ -163,7 +163,7 @@ directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |
 |---|---|---|
-| `radapter-linux-x86_64`, `radapter-linux-aarch64` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie, LTO, mimalloc) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
+| `radapter-linux-x86_64`, `radapter-linux-aarch64` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie, mimalloc) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
 | `libradapter_gui-linux-x86_64.so`, `libradapter_gui-linux-aarch64.so` | Qt GUI runtime plugin | `scripts/Dockerfile.gui` (ubuntu:24.04) |
 | `libradapter_pq-linux-x86_64.so`, `libradapter_pq-linux-aarch64.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
 
@@ -423,7 +423,7 @@ the glibc SDK build: `-DRADAPTER_TEST_PLUGIN=<sdk-build>/bin/libradapter_test_pl
 
 `scripts/packages.sh static-native [linux-x86_64] [linux-aarch64]` builds the static
 executables into `out/<arch>/radapter` (`amd64`, `aarch64`; build trees under
-`out/static-build/`) with LTO and mimalloc, unstripped; the plugins are built
+`out/static-build/`) with mimalloc, unstripped; the plugins are built
 separately against a glibc SDK (`scripts/Dockerfile.gui` for the Qt plugin on
 ubuntu:24.04, `scripts/Dockerfile.libpq`):
 

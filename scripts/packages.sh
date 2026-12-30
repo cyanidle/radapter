@@ -4,7 +4,7 @@
 #
 # Docker build — TARGETS="static gui libpq", PLATFORMS="amd64 arm64":
 #   scripts/packages.sh
-#   out/radapter-linux-x86_64              static executable (musl, static-pie, LTO, mimalloc)
+#   out/radapter-linux-x86_64              static executable (musl, static-pie, mimalloc)
 #   out/radapter-linux-aarch64
 #   out/libradapter_gui-linux-x86_64.so    Qt GUI plugin (glibc DSO, loaded through solo)
 #   out/libradapter_gui-linux-aarch64.so
@@ -19,7 +19,7 @@
 #
 # Native static build — used inside Dockerfile.static and for local builds:
 #   scripts/packages.sh static-native [linux-x86_64] [linux-aarch64]
-# Builds the fully static executables (musl + Alpine static libstdc++, LTO,
+# Builds the fully static executables (musl + Alpine static libstdc++,
 # mimalloc, static-pie, unstripped) into ${OUT:-out}/<amd64|aarch64>/radapter;
 # build trees in ${BUILD_ROOT:-out/static-build}; the aarch64 cross build takes
 # the host tools (radapter-embed) from ${HOST_BUILD:-$BUILD_ROOT/host}, built on
@@ -53,7 +53,6 @@ native_static() {
             -DCMAKE_BUILD_TYPE=Release \
             -DCPM_SOURCE_CACHE="$CPM_CACHE" \
             -DRADAPTER_STATIC=ON \
-            -DRADAPTER_LTO=ON \
             "$@"
     }
 

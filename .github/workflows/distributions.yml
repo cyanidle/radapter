@@ -43,7 +43,7 @@ jobs:
           cmake --build build-ci -j"$(nproc)"
 
       - name: Test
-        run: ctest --test-dir build-ci --output-on-failure --timeout 300
+        run: ctest --test-dir build-ci --output-on-failure --timeout 300 -j"$(nproc)"
 
   dist:
     runs-on: ubuntu-24.04

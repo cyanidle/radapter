@@ -648,3 +648,41 @@ else()
     radapter_alias(lightmodbus lightmodbus_iface)
     message(STATUS "radapter: lightmodbus <- fetched")
 endif()
+
+# The fetched third-party code is ~60% of the build's CPU time, and at -O3 its
+# big C units dominate the wall time (sqlite3.c ~11 s, aws-lc's bcm.c ~8 s).
+# RADAPTER_DEPS_O1 compiles it at -O1 in release builds: those units shrink by
+# ~25% and the engine benchmarks show no difference (measured on the full
+# suite). Lua's VM and the allocator keep the build's own level, and system
+# libraries are never touched.
+function(_radapter_lower_dep_opt dir)
+    get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_t IN LISTS _targets)
+        if (_t IN_LIST _radapter_keep_opt_level)
+            continue()
+        endif()
+        get_target_property(_type ${_t} TYPE)
+        if (_type STREQUAL "INTERFACE_LIBRARY" OR _type STREQUAL "UTILITY")
+            continue()
+        endif()
+        target_compile_options(${_t} PRIVATE
+            $<$<CONFIG:Release>:-O1>
+            $<$<CONFIG:RelWithDebInfo>:-O1>)
+    endforeach()
+    get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_s IN LISTS _subdirs)
+        _radapter_lower_dep_opt("${_s}")
+    endforeach()
+endfunction()
+
+if (RADAPTER_DEPS_O1 AND NOT MSVC)
+    set(_radapter_keep_opt_level radapter-lua radapter-luac mimalloc-obj)
+    # this directory and the CPM packages it adds (SUBDIRECTORIES lists source dirs)
+    _radapter_lower_dep_opt("${CMAKE_CURRENT_SOURCE_DIR}")
+    # aws-lc is fetched by deps/Ssl.cmake from the project root, so it is not a
+    # subdirectory of this one
+    if (DEFINED small_aws_lc_SOURCE_DIR AND NOT small_aws_lc_SOURCE_DIR STREQUAL "")
+        _radapter_lower_dep_opt("${small_aws_lc_SOURCE_DIR}")
+    endif()
+    message(STATUS "radapter: third-party dependencies compile at -O1 in release builds")
+endif()
