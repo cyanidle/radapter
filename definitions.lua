@@ -1188,6 +1188,7 @@ function app_info() end
 ---@field stop_bits "1"|"1.5"|"2"? (default "1")
 ---@field flow_control "no"|"hardware"|"software"? (default "no")
 ---@field open_mode "read"|"r"|"write"|"w"|"read_write"|"rw"? (default "read_write")
+---@field exclusive boolean? -- refuse a port another process already holds open (default true)
 
 
 ---@class SerialWorker : Worker

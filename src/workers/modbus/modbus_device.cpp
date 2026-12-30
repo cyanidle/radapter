@@ -26,6 +26,7 @@ SerialPort::Options serialOptions(RtuDevice const& rtu) {
     o.data_bits = rtu.data_bits.value;
     o.parity = rtu.parity.value;
     o.stop_bits = rtu.stop_bits.value;
+    o.exclusive = rtu.exclusive.value;
     return o;
 }
 

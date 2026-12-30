@@ -46,7 +46,8 @@ HANDLE openSerial(SerialPort::Options const& opts) {
     if (!access) {
         Raise("serial port '{}': neither reading nor writing is enabled", opts.path);
     }
-    HANDLE h = CreateFileA(devicePath(opts.path).c_str(), access, 0, nullptr, OPEN_EXISTING,
+    DWORD share = opts.exclusive ? 0 : (FILE_SHARE_READ | FILE_SHARE_WRITE);
+    HANDLE h = CreateFileA(devicePath(opts.path).c_str(), access, share, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
@@ -340,7 +341,7 @@ int openSerial(SerialPort::Options const& opts) {
     } else {
         Raise("serial port '{}': neither reading nor writing is enabled", opts.path);
     }
-    int fd = ::open(opts.path.c_str(), mode | O_NOCTTY | O_NONBLOCK);
+    int fd = ::open(opts.path.c_str(), mode | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         Raise("could not open '{}': {}", opts.path, std::strerror(errno));
     }

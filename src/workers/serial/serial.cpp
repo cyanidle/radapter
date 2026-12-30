@@ -72,6 +72,7 @@ struct SerialConfig : BinaryConfig
     WithDefault<SerialStopBits> stop_bits = SerialStopBits::one;
     WithDefault<SerialFlowControl> flow_control = SerialFlowControl::no;
     WithDefault<SerialOpenMode> open_mode = SerialOpenMode::read_write;
+    WithDefault<bool> exclusive = true;
 };
 
 RAD_DESCRIBE(SerialConfig) {
@@ -83,6 +84,7 @@ RAD_DESCRIBE(SerialConfig) {
     RAD_MEMBER(stop_bits);
     RAD_MEMBER(flow_control);
     RAD_MEMBER(open_mode);
+    RAD_MEMBER(exclusive);
 }
 
 static unsigned parityValue(SerialParity p) {
@@ -133,6 +135,7 @@ public:
         opts.flow = flowValue(config.flow_control.value);
         opts.read = config.open_mode.value != SerialOpenMode::write;
         opts.write = config.open_mode.value != SerialOpenMode::read;
+        opts.exclusive = config.exclusive.value;
         port = std::make_unique<SerialPort>(_Inst->GetLoop(), opts);
         port->Start(
             [this](char const* data, size_t len) {
@@ -148,7 +151,7 @@ public:
         // the worker object itself is deleted on a later loop turn; release the
         // exclusive port now so a destroy-then-open of the same device works
         port->Close();
-        BinaryWorker::Destroy();
+        Worker::Destroy();
     }
 
     void SendBinary(string_view buff) override {

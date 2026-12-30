@@ -105,6 +105,14 @@ do
     again:destroy()
 end
 
+-- 4b. exclusive = false lets two workers share the device
+do
+    local a = serial { exclusive = false }
+    local b = serial { exclusive = false }
+    a:destroy()
+    b:destroy()
+end
+
 -- 5. a closing peer surfaces read and write errors
 local logged = {}
 log.set_handler(function(m)

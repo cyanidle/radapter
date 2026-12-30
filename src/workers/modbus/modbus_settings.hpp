@@ -127,6 +127,7 @@ struct RtuDevice : Device {
     WithDefault<unsigned> baud = 115200u;
     WithDefault<unsigned> parity = 0u;
     WithDefault<unsigned> stop_bits = 1u;
+    WithDefault<bool> exclusive = true;
 };
 DESCRIBE("modbus::RtuDevice", RtuDevice, void) {
     PARENT(Device);
@@ -136,6 +137,7 @@ DESCRIBE("modbus::RtuDevice", RtuDevice, void) {
     MEMBER("baud", &_::baud);
     MEMBER("parity", &_::parity);
     MEMBER("stop_bits", &_::stop_bits);
+    MEMBER("exclusive", &_::exclusive);
 }
 
 
