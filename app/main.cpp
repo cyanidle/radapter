@@ -128,6 +128,7 @@ struct Cli {
     bool guiNoAutoQuit = false;
     bool reloadExec = false;
     bool pluginDirs = false;
+    bool definitions = false;
     bool schema = false;
     bool tags = false;
     bool debug = false;
@@ -412,6 +413,8 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
               "instance in-process (POSIX only)");
     program.add_argument("--plugin-dirs").store_into(cli.pluginDirs)
         .help("print the plugin search directories in lookup order, then exit");
+    program.add_argument("--definitions").store_into(cli.definitions)
+        .help("print the Lua API type definitions (definitions.lua) to stdout, then exit");
     program.add_argument("--schema").store_into(cli.schema)
         .help("print config schema, optionally only for the given worker names "
               "(passed as positional arguments), then exit");
@@ -490,6 +493,10 @@ int main (int argc, char **argv) try {
         for (auto const& dir: radapter::PluginSearchDirs()) {
             fmt::print("{}\n", dir);
         }
+        return 0;
+    }
+    if (cli.definitions) {
+        fmt::print("{}", radapter::Definitions());
         return 0;
     }
     QtGuard qtGuard;

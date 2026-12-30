@@ -36,6 +36,7 @@ build/bin/radapter --gui-no-auto-quit examples/chat/client.lua  # keep running a
 build/bin/radapter --gui --gui-record /tmp/out.json script.lua  # record all GUI interactions
 build/bin/radapter --debug tests/basic.lua          # Mobdebug remote debugger :8172
 build/bin/radapter --debug-vscode tests/basic.lua   # VSCode Mobdebug variant
+build/bin/radapter --definitions                      # print the Lua API stub (definitions.lua), exit
 build/bin/radapter -e 'log.info("hi")'              # eval inline; --gui enables QML
 # trailing args after the script file land in the Lua global `args`:
 # a bare token stays positional (args[1], args[2]...), `key=value` becomes args.key
@@ -218,7 +219,7 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   clang driver drops `-rdynamic` on a static-pie link, so the flag goes to the linker
   directly). `src/plugin/plugin_provider.cpp` registers every `.dynsym` entry — no
   symbol lists. libc, the C++ runtime and every other static library of the
-  core (curl, websockets, hiredis, OpenSSL, sqlite, …) stay private to it: a glibc plugin
+  core (curl, websockets, hiredis, mosquitto, OpenSSL, sqlite, …) stay private to it: a glibc plugin
   binds libc through solo's glibc bridge and C++ through the host libstdc++ it was
   linked with. The musl
   build compiles no plugins: build them in a separate directory with
@@ -528,7 +529,7 @@ QML { url = "...", properties = { persistUi = false, ... } }
 and the live set of `Worker`s. On construction it opens the Lua libs, registers the global
 Lua API, loads the embedded scripts, then calls every entry in `builtin::workers::all`
 (the `_all[]` array in `src/builtin.cpp`: `test, modbus, websocket, redis, sql, serial,
-can, cyphal, process, local, http`) to register built-in workers. `Instance::FromLua(L)` recovers the instance
+can, cyphal, process, local, mqtt, http`) to register built-in workers. `Instance::FromLua(L)` recovers the instance
 from any `lua_State` via a registry lightuserdata key. Shutdown is cooperative: it emits
 `ShutdownRequest`, waits for each worker's `ShutdownDone` (or a timeout), then
 `ShutdownDone`.
@@ -808,6 +809,20 @@ accept — verified by loading one file in `qmlscene` and serving the same file 
 `tests/qml_ui.lua` in the GUI repo compiles the shared `ui/` tree through `QmlPage` and
 checks the components, the delegate factory and the anchor markers.
 
+### MQTT: `MqttClient`
+
+`MqttClient` (`src/workers/mqtt/mqtt.cpp`) wraps libmosquitto, built from the mosquitto
+sources as a minimal static `radapter::mqtt` target in `deps/CMakeLists.txt` (the broker
+is a separate daemon, not a library — only the client half is compiled; its headers stay
+private to the worker, no public SDK header includes them). It drives the client without
+threads: the mosquitto socket is watched with `Loop::StartPoll`, `mosquitto_loop_read`/
+`loop_write` run from the poll callback, `mosquitto_loop_misc` from a 1 s timer, and
+reconnects arm `Backoff` timers. MQTT 3.1.1 and 5 are both supported (`version`). Messages
+are topic-keyed like the ROS2 plugin: publish `{ [topic] = payload }` to a worker, inbound
+is `{ [topic] = payload }` with an optional per-filter `handler(payload)`; payload codec
+is per worker/filter/topic (`json` | `text` | `bytes`, json via `wire.hpp`). A broker for
+tests lives in `tests/mocks/mqtt_broker.py`.
+
 ### Config / schema system (`include/radapter/config.hpp`)
 
 Config structs are plain structs annotated with the `describe` reflection library:
@@ -863,7 +878,7 @@ nested described structs all compose recursively.
   from one; posted callbacks are drained *after* `uv_run` returns, so a posted callback
   (e.g. the shutdown sequence) may call `Loop::Run` and wait for events. From a callback,
   schedule the work with `Post()` or call `Loop::Stop()` and let the driver loop go on.
-  Every reconnect (redis, modbus, websocket, local IPC, the pq SQL backend) arms its
+  Every reconnect (redis, modbus, websocket, local IPC, mqtt, the pq SQL backend) arms its
   retry timer with `radapter::Backoff` (`include/radapter/backoff.hpp`): the configured
   `reconnect_timeout` (`reconnect_timeout_ms` on modbus) is the first delay, each further
   failure doubles it up to 30 s, and a successful connection calls `Reset()` — do not
@@ -880,7 +895,9 @@ nested described structs all compose recursively.
 
 - **`definitions.lua`** is the Lua LSP type stub for the entire radapter public API. Keep it
   up to date before committing: any new worker, extra method, global function, or worker
-  field exposed to Lua must have a corresponding entry there.
+  field exposed to Lua must have a corresponding entry there. The file is embedded into
+  the SDK as source text (`radapter::Definitions()` in `include/radapter/utils.hpp`) and
+  `radapter --definitions` prints it.
 
 - Comments: write no comments in C++ sources unless the WHY is non-obvious (hidden
   constraint, subtle invariant, workaround for a specific bug). Never describe what the code

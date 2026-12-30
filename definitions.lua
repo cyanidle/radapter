@@ -907,6 +907,89 @@ function LocalServer(params) end
 ---@return Worker
 function LocalClient(params) end
 
+---@class MqttSubscription
+---@field qos (0|1|2)? -- requested QoS (default 0)
+---@field format ("json"|"text"|"bytes")? -- payload codec override for this filter
+---@field handler fun(payload: any)? -- called per inbound message on this filter
+
+---@class MqttPublishOptions
+---@field qos (0|1|2)? -- publish QoS (default 0)
+---@field retain boolean? -- publish the message as retained (default false)
+---@field format ("json"|"text"|"bytes")? -- payload codec override for this topic
+
+---@class MqttWill
+---@field topic string
+---@field payload string? -- raw will payload
+---@field qos (0|1|2)? -- (default 0)
+---@field retain boolean? -- (default false)
+
+---@class MqttTls
+---@field ca_file string -- trusted CA certificates (PEM)
+---@field cert_file string? -- client certificate (PEM)
+---@field key_file string? -- client private key (PEM)
+---@field verify boolean? -- verify the broker certificate (default true)
+---@field tls_version string? -- e.g. "tlsv1.2"
+---@field ciphers string?
+
+---@class MqttClientConfig : WorkerConfig
+---@field url string -- broker URL: tcp:// or mqtt:// (port 1883), ssl:// or mqtts:// (port 8883)
+---@field client_id string? -- default "radapter-<worker>-<random>"
+---@field username string?
+---@field password string?
+---@field keep_alive integer? -- seconds between PINGREQ, 0 disables (default 60)
+---@field clean_session boolean? -- (default true)
+---@field version ("3.1.1"|"5")? -- MQTT protocol version (default "3.1.1")
+---@field reconnect_timeout integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 1000)
+---@field format ("json"|"text"|"bytes")? -- payload codec (default "json")
+---@field subs table<string, MqttSubscription>? -- topic filter -> subscription, resubscribed on every connect
+---@field pubs table<string, MqttPublishOptions>? -- publish topic -> default options
+---@field will MqttWill?
+---@field tls MqttTls? -- required for ssl:// and mqtts://
+
+---MQTT client (libmosquitto). Publish by sending { [topic] = payload }; each
+---field is one publish. Subscribed messages arrive in the same shape (one field
+---per message) and subscription handlers get just the payload. State events:
+---{ state = "ConnectedState" | "UnconnectedState" }.
+---@class MqttClientWorker : Worker
+MqttClientWorker = {}
+
+---@param topic string
+---@param payload any
+---@param opts MqttPublishOptions?
+---@return promise<boolean>
+function MqttClientWorker:Publish(topic, payload, opts) end
+
+---@param topic string
+---@param payload any
+---@param opts MqttPublishOptions?
+---@param callback fun(ok: boolean, err: string?)
+---@return nil
+function MqttClientWorker:Publish(topic, payload, opts, callback) end
+
+---@param filter string
+---@param qos (0|1|2)?
+---@return promise<integer> -- QoS granted by the broker
+function MqttClientWorker:Subscribe(filter, qos) end
+
+---@param filter string
+---@param qos (0|1|2)?
+---@param callback fun(granted: integer, err: string?)
+---@return nil
+function MqttClientWorker:Subscribe(filter, qos, callback) end
+
+---@param filter string
+---@return promise<boolean>
+function MqttClientWorker:Unsubscribe(filter) end
+
+---@param filter string
+---@param callback fun(ok: boolean, err: string?)
+---@return nil
+function MqttClientWorker:Unsubscribe(filter, callback) end
+
+---@param params MqttClientConfig
+---@return MqttClientWorker
+function MqttClient(params) end
+
 ---Fields common to every worker config.
 ---@class WorkerConfig
 ---@field name string? -- explicit worker name (else one is generated)

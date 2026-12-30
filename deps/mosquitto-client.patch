@@ -1,0 +1,86 @@
+--- a/include/mosquitto/libcommon_cjson.h
++++ b/include/mosquitto/libcommon_cjson.h
+@@ -28,9 +28,9 @@
+ extern "C" {
+ #endif
+ 
+-#include <cjson/cJSON.h>
++struct cJSON;
+ 
+-libmosqcommon_EXPORT cJSON *mosquitto_properties_to_json(const mosquitto_property *properties);
++libmosqcommon_EXPORT struct cJSON *mosquitto_properties_to_json(const mosquitto_property *properties);
+ 
+ #ifdef __cplusplus
+ }
+--- a/include/mosquitto/broker_control.h
++++ b/include/mosquitto/broker_control.h
+@@ -28,7 +28,7 @@
+ extern "C" {
+ #endif
+ 
+-#include <cjson/cJSON.h>
++typedef struct cJSON cJSON;
+ 
+ #include <mosquitto/broker.h>
+ #include <mosquitto.h>
+--- a/lib/net_mosq.h
++++ b/lib/net_mosq.h
+@@ -89,7 +89,9 @@
+ int net__socket_apply_tls(struct mosquitto *mosq);
+ int net__socket_connect_tls(struct mosquitto *mosq);
+ int mosquitto__verify_ocsp_status_cb(SSL *ssl, void *arg);
++#ifndef OPENSSL_NO_UI
+ UI_METHOD *net__get_ui_method(void);
++#endif
+ #define ENGINE_FINISH(e) if(e) ENGINE_finish(e)
+ #define ENGINE_SECRET_MODE "SECRET_MODE"
+ #define ENGINE_SECRET_MODE_SHA 0x1000
+--- a/lib/net_mosq.c
++++ b/lib/net_mosq.c
+@@ -82,11 +82,13 @@
+ 
+ #ifdef WITH_TLS
+ int tls_ex_index_mosq = -1;
+-UI_METHOD *_ui_method = NULL;
+ 
+ static bool is_tls_initialized = false;
+ 
+ 
++#ifndef OPENSSL_NO_UI
++UI_METHOD *_ui_method = NULL;
++
+ /* Functions taken from OpenSSL s_server/s_client */
+ static int ui_open(UI *ui)
+ {
+@@ -138,6 +140,7 @@
+ 	}
+ 	return _ui_method;
+ }
++#endif
+ 
+ #endif
+ 
+@@ -162,7 +165,9 @@
+ void net__cleanup(void)
+ {
+ #ifdef WITH_TLS
++#ifndef OPENSSL_NO_UI
+ 	cleanup_ui_method();
++#endif
+ 	if(is_tls_initialized){
+ 		is_tls_initialized = false;
+ 	}
+--- a/lib/net_mosq_ocsp.c
++++ b/lib/net_mosq_ocsp.c
+@@ -59,7 +59,11 @@
+ {
+ 	struct mosquitto *mosq = (struct mosquitto *)arg;
+ 	int ocsp_status, result2, i;
++#ifdef OPENSSL_IS_AWSLC
++	const uint8_t *p;
++#else
+ 	unsigned char *p;
++#endif
+ 	const unsigned char *cp;
+ 	OCSP_RESPONSE *rsp = NULL;
+ 	OCSP_BASICRESP *br = NULL;

@@ -1,6 +1,7 @@
 #include "utils.hpp"
 #include "radapter/radapter.hpp"
 #include "radapter/utils.hpp"
+#include "embed/embedded.hpp"
 #include "lua.hpp"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
@@ -38,6 +39,10 @@ Value radapter::BuildCliArgs(lua_State* L, vector<string> const& tokens)
 string radapter::RandomUuid() {
     static thread_local boost::uuids::random_generator gen;
     return boost::uuids::to_string(gen());
+}
+
+string radapter::Definitions() {
+    return string(embedded::Find("definitions.lua"));
 }
 
 namespace {

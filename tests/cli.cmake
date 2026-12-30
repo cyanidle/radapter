@@ -44,6 +44,15 @@ if ("${LAST_OUT}" STREQUAL "")
     message(FATAL_ERROR "plugin-dirs printed nothing")
 endif()
 
+# --definitions prints the Lua API stub embedded at build time
+expect_ok("definitions" --definitions)
+string(FIND "${LAST_OUT}" "function MqttClient(params)" defs_mqtt)
+string(FIND "${LAST_OUT}" "function WebsocketClient(params)" defs_ws)
+string(FIND "${LAST_OUT}" "--@class WorkerConfig" defs_cfg)
+if (defs_mqtt EQUAL -1 OR defs_ws EQUAL -1 OR defs_cfg EQUAL -1)
+    message(FATAL_ERROR "definitions output is missing expected API entries")
+endif()
+
 # --schema prints every registered schema, or only the named ones
 expect_ok("schema-all" --schema)
 string(FIND "${LAST_ERR}" "\"ModbusMaster\"" has_master)

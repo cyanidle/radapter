@@ -272,6 +272,9 @@ endforeach()
 
 list(APPEND embed_inputs "qmlcore/runtime.js=${CMAKE_CURRENT_SOURCE_DIR}/src/qmlcore/runtime.js")
 list(APPEND embed_deps "${CMAKE_CURRENT_SOURCE_DIR}/src/qmlcore/runtime.js")
+# the Lua API type stub, printed by --definitions (as source text, not bytecode)
+list(APPEND embed_inputs "definitions.lua=${CMAKE_CURRENT_SOURCE_DIR}/definitions.lua")
+list(APPEND embed_deps "${CMAKE_CURRENT_SOURCE_DIR}/definitions.lua")
 
 if (CMAKE_CROSSCOMPILING)
     if (NOT RADAPTER_EMBED_TOOL)
@@ -382,6 +385,9 @@ target_link_libraries(radapter-sdk PRIVATE
     radapter::zlib
     radapter::curl
     radapter::websockets
+    radapter::ssl
+    radapter::crypto
+    radapter::mqtt
     ${RADAPTER_PLUGIN_LIBS}
     radapter::lightmodbus
     radapter::url
@@ -626,7 +632,7 @@ file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.
 set(_radapter_slow_tests
     redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
     builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
-    websocket_edge)
+    websocket_edge mqtt)
 
 foreach(test_file ${RADAPTER_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)

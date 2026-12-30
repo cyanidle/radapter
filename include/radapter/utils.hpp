@@ -11,6 +11,10 @@ Value RADAPTER_API BuildCliArgs(lua_State* L, vector<string> const& tokens);
 
 string RADAPTER_API RandomUuid();
 
+/// The Lua LSP type stub for the public API (the repo's definitions.lua), embedded
+/// as source text at build time.
+string RADAPTER_API Definitions();
+
 /// Resolve `path` from a Lua script whose source is `scriptSource`
 /// (`Instance::CurrentScriptSource()`): a relative path resolves against the
 /// script file's directory, or against the script's URL when it was loaded

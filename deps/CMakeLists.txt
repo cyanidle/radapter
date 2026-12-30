@@ -649,6 +649,61 @@ else()
     message(STATUS "radapter: lightmodbus <- fetched")
 endif()
 
+# MQTT client: libmosquitto built from the mosquitto sources (the broker is a
+# separate daemon, not a library, so only the client half is compiled here).
+# A minimal static target like llhttp: upstream's CMake needs CMake >= 3.24,
+# requires cJSON and builds samples/apps/clients we do not use, and its client
+# library pulls cJSON only through a header.
+radapter_system_dep(mosquitto libmosquitto)
+if (NOT TARGET radapter::mqtt)
+    CPMAddPackage(NAME mosquitto
+        URL https://mosquitto.org/files/source/mosquitto-2.1.4.tar.gz
+        URL_HASH SHA256=ca30b26ccd3041c0e11fc407fe4f2e62bc445e8d8dea94a083cc60c09bd5ea30
+        DOWNLOAD_ONLY YES
+        PATCHES
+            ./mosquitto-client.patch
+    )
+    file(GLOB RADAPTER_MOSQ_LIB_SRC CONFIGURE_DEPENDS "${mosquitto_SOURCE_DIR}/lib/*.c")
+    add_library(radapter_mosquitto STATIC
+        ${RADAPTER_MOSQ_LIB_SRC}
+        ${mosquitto_SOURCE_DIR}/libcommon/file_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/memory_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/mqtt_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/property_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/random_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/strings_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/time_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/topic_common.c
+        ${mosquitto_SOURCE_DIR}/libcommon/utf8_common.c
+    )
+    target_include_directories(radapter_mosquitto
+        SYSTEM PUBLIC "${mosquitto_SOURCE_DIR}/include"
+        PRIVATE
+            "${mosquitto_SOURCE_DIR}"
+            "${mosquitto_SOURCE_DIR}/lib"
+            "${mosquitto_SOURCE_DIR}/libcommon"
+            "${mosquitto_SOURCE_DIR}/deps"
+    )
+    target_compile_definitions(radapter_mosquitto PRIVATE
+        WITH_TLS
+        WITH_UNIX_SOCKETS
+        OPENSSL_API_COMPAT=0x10100000L
+    )
+    if (RADAPTER_FETCHED_SSL)
+        # the fetched AWS-LC has no OpenSSL UI API (mosquitto uses it only for
+        # engine-loaded keys, which are compiled out with OPENSSL_NO_ENGINE)
+        target_compile_definitions(radapter_mosquitto PRIVATE OPENSSL_NO_UI)
+    endif()
+    target_link_libraries(radapter_mosquitto PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    if (MSVC)
+        target_compile_options(radapter_mosquitto PRIVATE /w)
+    else()
+        target_compile_options(radapter_mosquitto PRIVATE -w)
+    endif()
+    radapter_alias(mqtt radapter_mosquitto)
+    message(STATUS "radapter: mqtt <- fetched (mosquitto 2.1.4)")
+endif()
+
 # The fetched third-party code is ~60% of the build's CPU time, and at -O3 its
 # big C units dominate the wall time (sqlite3.c ~11 s, aws-lc's bcm.c ~8 s).
 # RADAPTER_DEPS_O1 compiles it at -O1 in release builds: those units shrink by

@@ -101,6 +101,7 @@ void cyphal(Instance* inst);
 void process(Instance* inst);
 void stdio(Instance* inst);
 void local(Instance* inst);
+void mqtt(Instance* inst);
 void http(Instance* inst);
 void httpserver(Instance* inst);
 void qmlpage(Instance* inst);
