@@ -188,11 +188,11 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   `deps/musl-aarch64-mutex.patch` (aarch64 `pthread_mutex_t` padded to glibc's 48 bytes,
   so a `std::mutex`/`fut::Future` shared with a plugin keeps the same layout; x86_64 is
   40 on both). `deps/solo-aarch64-mutex-size.patch` lets the shim's size assertion
-  accept that 48. `deps/solo-failed-load-cleanup.patch` (the fork has the same fix on
-  top of `RADAPTER_SOLO_COMMIT`) rolls back a failed dlopen: images mapped for it that
-  did not reach Ready are unmapped and forgotten, so a retry or another plugin needing
-  the same shared libraries loads cleanly instead of hitting a stale "a previous load
-  failed" entry (first-fitting the Qt plugins through solo). The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
+  accept that 48. The solo fork's commit pinned in `RADAPTER_SOLO_COMMIT` also rolls
+  back a failed dlopen: images mapped for it that did not reach Ready are unmapped and
+  forgotten, so a retry or another plugin needing the same shared libraries loads
+  cleanly instead of hitting a stale "a previous load failed" entry (first-fitting the
+  Qt plugins through solo). The toolchain keeps `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` for
   the initial compiler check and `StaticRuntime` restores `EXECUTABLE` once the sysroot
   exists. Cross-compiling is supported: the target triple follows
   `CMAKE_SYSTEM_PROCESSOR` (see `cmake/toolchain/musl_aarch64.cmake`); a cross build

@@ -31,9 +31,13 @@ set(RADAPTER_LUAJIT_SHA256 "f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac8
 # two load-path optimizations: the generated glibc symbol tables are sorted
 # with compile-time lengths (the shim's adapter no longer builds its lookup
 # maps per load), and searchScope reuses its queue and stamps the visited
-# images with an epoch instead of allocating on every lookup.
-set(RADAPTER_SOLO_COMMIT "c76bc1e7aca911db4b617c8de25d99c3c0f00043")
-set(RADAPTER_SOLO_SHA256 "8b0fc3e15e64fe6ab35e7cddb925ec8d1f2b51fd367382e6011a8b8e81936121")
+# images with an epoch instead of allocating on every lookup. It also rolls
+# back a failed load (images mapped for it that did not reach Ready are
+# unmapped and forgotten), so a retry or another plugin needing the same
+# shared libraries loads cleanly instead of hitting a stale "a previous load
+# failed" entry.
+set(RADAPTER_SOLO_COMMIT "84d44a7ea510035836d1ee7c45882fd51acf57f8")
+set(RADAPTER_SOLO_SHA256 "c0eeff5356bef8fdca1b5b8045e2438b4c2a1596273fbdd205b867687b40fc35")
 
 set(RADAPTER_ALPINE_SYSROOT "" CACHE PATH
     "Alpine rootfs with musl-dev, libstdc++-dev and gcc (scripts/alpine-sysroot.sh)")
@@ -403,18 +407,6 @@ function(radapter_setup_solo out_include_dir out_target out_extra_target)
     if (solo_shim_padded EQUAL -1)
         radapter_exec("${solo_build}" patch -p1 -s -i
             "${RADAPTER_DEPS_DIR}/solo-aarch64-mutex-size.patch")
-    endif()
-    # a failed load rolls back the images it mapped: no stale entries, no
-    # mappings left behind, and another plugin needing those shared libraries
-    # still loads afterwards (first-fitting the Qt plugins through solo). The
-    # fork carries the same fix on top of RADAPTER_SOLO_COMMIT; once that commit
-    # is pushed, bump the pin and drop this patch.
-    set(solo_loader "${solo_build}/lib/elf_loader.cpp")
-    file(READ "${solo_loader}" solo_loader_text)
-    string(FIND "${solo_loader_text}" "discardFailedClosure" solo_loader_rollback)
-    if (solo_loader_rollback EQUAL -1)
-        radapter_exec("${solo_build}" patch -p1 -s -i
-            "${RADAPTER_DEPS_DIR}/solo-failed-load-cleanup.patch")
     endif()
     configure_file("${solo_src}/lib/dlfcn.h" "${solo_build}/include/dlfcn.h" COPYONLY)
     if (NOT EXISTS "${solo_build}/ext/musl")
