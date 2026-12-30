@@ -3,9 +3,15 @@
 #include "uv.hpp"
 #include <uv.h>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <deque>
 #include <mutex>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -169,6 +175,23 @@ void onSignal(uv_signal_t* s, int) {
     if (handle->cb) handle->cb();
 }
 
+// libuv opens its internal descriptors (epoll, io_uring, inotify) with plain open()
+// and asserts none lands on 0..2, so a host that closed a standard descriptor would
+// abort at loop teardown.
+void ensureStdDescriptors()
+{
+#ifndef _WIN32
+    for (int fd = 0; fd <= 2; ++fd) {
+        if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
+            continue;
+        }
+        if (::open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY) < 0) {
+            Raise("cannot reopen closed descriptor {}: {}", fd, std::strerror(errno));
+        }
+    }
+#endif
+}
+
 }
 
 
@@ -176,6 +199,7 @@ Loop::Loop()
 {
     d = new Impl;
     d->thread = std::this_thread::get_id();
+    ensureStdDescriptors();
     if (int rc = uv_loop_init(&d->loop); rc < 0) {
         delete d;
         Raise("uv_loop_init failed: {}", uv_strerror(rc));

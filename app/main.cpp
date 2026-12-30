@@ -6,7 +6,6 @@
 #include <argparse/argparse.hpp>
 #include <fmt/ranges.h>
 
-#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -24,7 +23,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
-#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -462,30 +460,7 @@ static std::optional<Cli> ParseCli(int argc, char** argv)
     return cli;
 }
 
-// libuv allocates its internal descriptors (epoll, io_uring, inotify) with plain
-// open() and asserts none of them lands on 0..2, so a parent that closed a standard
-// descriptor would abort the process at loop teardown.
-static void ensureStdDescriptors()
-{
-#ifndef _WIN32
-    for (int fd = 0; fd <= 2; ++fd) {
-        if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
-            continue;
-        }
-        int nfd = ::open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY);
-        if (nfd < 0) {
-            continue;
-        }
-        if (nfd != fd) {
-            dup2(nfd, fd);
-            close(nfd);
-        }
-    }
-#endif
-}
-
 int main (int argc, char **argv) try {
-    ensureStdDescriptors();
     g_argv.assign(argv, argv + argc);
     auto parsed = ParseCli(argc, argv);
     if (!parsed) {
