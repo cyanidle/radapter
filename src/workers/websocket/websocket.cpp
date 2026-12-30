@@ -326,7 +326,7 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     if (!fileReadable(config.cert_file.value) || !fileReadable(config.key_file.value)) {
         std::free(owner);
         state->owner = nullptr;
-        Raise("websocket: cannot read certificate file '{}' or key file '{}'",
+        Raise("cannot read certificate file '{}' or key file '{}'",
             config.cert_file.value, config.key_file.value);
     }
     lws_context_creation_info info{};

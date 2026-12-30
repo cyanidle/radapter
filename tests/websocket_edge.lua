@@ -166,40 +166,55 @@ end
 
 -- 7. a wss:// server and client with a self-signed certificate round-trip
 do
-    local cert = os.tmpname()
-    local key = os.tmpname()
-    local gen = Process {
-        program = "openssl",
-        arguments = { "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost" },
-        merge_stderr = true,
-    }
-    local done, gen_ok = false, false
-    pipe(gen.events, function(ev)
-        if ev.finished then
-            done = true
-            gen_ok = ev.exit_code == 0
-        end
+    local probe = Process { program = "openssl", arguments = { "version" }, autostart = false }
+    local have_openssl = nil
+    pipe(probe.events, function(ev)
+        if ev.finished then have_openssl = ev.exit_code == 0 end
+        if ev.error then have_openssl = false end
     end)
-    wait_for("certificate generated", function() return done end, 10000)
-    assert(gen_ok, "openssl req failed")
-    local PORT = 18265
-    local srv = WebsocketServer { port = PORT, host = "127.0.0.1",
-        cert_file = cert, key_file = key }
-    local c = WebsocketClient { url = "wss://127.0.0.1:" .. PORT }
-    local connected, received = false, {}
-    pipe(c.events, function(ev)
-        if ev.state == "ConnectedState" then connected = true end
-    end)
-    pipe(c, function(m) received[#received + 1] = m end)
-    wait_for("wss client connected", function() return connected end, 8000)
-    srv { secure = true }
-    wait_for("wss message", function() return #received >= 1 end)
-    assert(received[1].secure == true, "unexpected wss message: " .. json_encode(received[1]))
-    c:destroy()
-    srv:destroy()
-    os.remove(cert)
-    os.remove(key)
+    probe:Start()
+    wait_for("openssl probe", function() return have_openssl ~= nil end, 3000)
+    if not have_openssl then
+        log.info("websocket wss check skipped (no openssl binary)")
+    else
+        local cert = os.tmpname()
+        local key = os.tmpname()
+        local gen = Process {
+            program = "openssl",
+            arguments = { "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost" },
+            merge_stderr = true,
+            autostart = false,
+        }
+        local done, gen_ok = false, false
+        pipe(gen.events, function(ev)
+            if ev.finished then
+                done = true
+                gen_ok = ev.exit_code == 0
+            end
+            if ev.error then done = true end
+        end)
+        gen:Start()
+        wait_for("certificate generated", function() return done end, 10000)
+        assert(gen_ok, "openssl req failed")
+        local PORT = 18265
+        local srv = WebsocketServer { port = PORT, host = "127.0.0.1",
+            cert_file = cert, key_file = key }
+        local c = WebsocketClient { url = "wss://127.0.0.1:" .. PORT }
+        local connected, received = false, {}
+        pipe(c.events, function(ev)
+            if ev.state == "ConnectedState" then connected = true end
+        end)
+        pipe(c, function(m) received[#received + 1] = m end)
+        wait_for("wss client connected", function() return connected end, 8000)
+        srv { secure = true }
+        wait_for("wss message", function() return #received >= 1 end)
+        assert(received[1].secure == true, "unexpected wss message: " .. json_encode(received[1]))
+        c:destroy()
+        srv:destroy()
+        os.remove(cert)
+        os.remove(key)
+    end
 end
 
 log.set_handler(nil)

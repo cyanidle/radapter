@@ -127,10 +127,13 @@ while True:
 
 local silent = Process { program = "python3", arguments = { "-c", silent_py, tostring(SILENT_PORT) } }
 local fault = Process { program = "python3", arguments = { "-c", fault_py, tostring(FAULT_PORT) } }
-assert(match_msg(silent, function(m) return m.stdout and m.stdout:find("READY", 1, true) end):await(),
-    "silent server did not start")
-assert(match_msg(fault, function(m) return m.stdout and m.stdout:find("READY", 1, true) end):await(),
-    "fault server did not start")
+local function ready_promise(proc)
+    return match_msg(proc, function(m) return m.stdout and m.stdout:find("READY", 1, true) end)
+end
+local silent_ready = ready_promise(silent)
+local fault_ready = ready_promise(fault)
+assert(silent_ready:await(), "silent server did not start")
+assert(fault_ready:await(), "fault server did not start")
 
 -- ---------------------------------------------------------------------------
 -- a silent server: response timeouts and read-queue overflow (pop_first)

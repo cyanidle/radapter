@@ -587,14 +587,24 @@ if (NOT TARGET radapter::websockets)
     # arguments, so PATCHES would invalidate an existing cache copy. The patch
     # keeps the process-wide OpenSSL initialized when the last lws context goes
     # away (OPENSSL_cleanup() breaks TLS for every later context, and for curl).
+    # Only the fetched copy is patched: a system libwebsockets built with
+    # LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT still cleans OpenSSL up.
     file(READ "${libwebsockets_SOURCE_DIR}/lib/tls/openssl/openssl-tls.c" _lws_tls_src)
     if (NOT _lws_tls_src MATCHES "SSL library cleanup skipped")
-        find_program(RADAPTER_PATCH_EXECUTABLE patch REQUIRED)
-        execute_process(
-            COMMAND "${RADAPTER_PATCH_EXECUTABLE}" -p1 -s
-                -i "${CMAKE_CURRENT_LIST_DIR}/libwebsockets-ssl-cleanup.patch"
-            WORKING_DIRECTORY "${libwebsockets_SOURCE_DIR}"
-            RESULT_VARIABLE _lws_patch_rc)
+        set(_lws_patch "${CMAKE_CURRENT_LIST_DIR}/libwebsockets-ssl-cleanup.patch")
+        find_program(RADAPTER_PATCH_EXECUTABLE patch)
+        if (RADAPTER_PATCH_EXECUTABLE)
+            execute_process(
+                COMMAND "${RADAPTER_PATCH_EXECUTABLE}" -p1 -s -i "${_lws_patch}"
+                WORKING_DIRECTORY "${libwebsockets_SOURCE_DIR}"
+                RESULT_VARIABLE _lws_patch_rc)
+        else()
+            find_package(Git REQUIRED)
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" apply "${_lws_patch}"
+                WORKING_DIRECTORY "${libwebsockets_SOURCE_DIR}"
+                RESULT_VARIABLE _lws_patch_rc)
+        endif()
         if (NOT _lws_patch_rc EQUAL 0)
             message(FATAL_ERROR "radapter: failed to patch libwebsockets (${_lws_patch_rc})")
         endif()
