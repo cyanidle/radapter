@@ -1,0 +1,15 @@
+--- a/lib/tls/openssl/openssl-tls.c
++++ b/lib/tls/openssl/openssl-tls.c
+@@ -178,9 +178,8 @@
+ #endif
+ 
+ 	if (!--openssl_contexts_using_global_init) {
+-		lwsl_cx_info(context, "Doing SSL library cleanup");
+-#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+-		OPENSSL_cleanup();
+-#endif
++		/* radapter: keep the process-wide OpenSSL initialized; OPENSSL_cleanup()
++		 * would break TLS for every later context (and for curl) */
++		lwsl_cx_info(context, "SSL library cleanup skipped");
+ 	}
+ }

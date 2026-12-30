@@ -586,10 +586,15 @@ function Sql (params) end
 ---@field slave_id number
 ---@field registers ModbusRegistersMap
 
+---@class ModbusRegisterPacking
+---@field byte ("big"|"little")? byte order inside each 16-bit register: "big" = high byte first on the wire (default)
+---@field word ("big"|"little")? register order of a 32-bit value: "big" = most significant register first (default)
+
 ---@class ModbusRegister
 ---@field index number 0-based register index
 ---@field type ("uint16"|"uint32"|"float32")?
 ---@field mode ("r"|"rw"|"w")?
+---@field packing ModbusRegisterPacking?
 
 ---@class ModbusRegistersMap
 ---@field holding table<string, ModbusRegister>?

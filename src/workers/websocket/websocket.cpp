@@ -260,6 +260,9 @@ static void initLwsLogging() {
     (void)once;
 }
 
+// non-null sentinel in LwsCtx::finalize until lws reports the context gone
+static lws_context* const kContextAlive = reinterpret_cast<lws_context*>(1);
+
 static bool fileReadable(string const& path) {
     if (path.empty()) return true;
     std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -282,10 +285,17 @@ static bool portBindable(string const& iface, uint16_t port) {
     }
     bool ok = true;
     for (auto* ai = res; ai; ai = ai->ai_next) {
-        int fd = int(::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol));
+#ifdef _WIN32
+        SOCKET fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd == INVALID_SOCKET) {
+            continue;
+        }
+#else
+        int fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) {
             continue;
         }
+#endif
         int yes = 1;
         ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char const*>(&yes), sizeof(yes));
         if (::bind(fd, ai->ai_addr, ai->ai_addrlen) != 0) {
@@ -316,7 +326,8 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     if (!fileReadable(config.cert_file.value) || !fileReadable(config.key_file.value)) {
         std::free(owner);
         state->owner = nullptr;
-        return state;
+        Raise("websocket: cannot read certificate file '{}' or key file '{}'",
+            config.cert_file.value, config.key_file.value);
     }
     lws_context_creation_info info{};
     info.log_cx = &state->logCx;
@@ -324,12 +335,9 @@ static std::shared_ptr<LwsCtx> createContext(Owner* owner, Instance* inst, WsCon
     info.protocols = lwsProtocols();
     info.user = owner;
     info.external_baggage_free_on_destroy = owner;
-    state->finalize = reinterpret_cast<lws_context*>(1);
+    state->finalize = kContextAlive;
     info.pcontext = &state->finalize;
-    // no DO_SSL_GLOBAL_INIT: lws would OPENSSL_cleanup() when the last context
-    // goes away, and OpenSSL cannot be re-initialized afterwards (so creating a
-    // new context, even a plain ws:// one, fails its SSL init)
-    info.options = LWS_SERVER_OPTION_LIBUV;
+    info.options = LWS_SERVER_OPTION_LIBUV | LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
     void* loops[1] = { UvLoop(inst->GetLoop()) };
     info.foreign_loops = loops;
     info.count_threads = 1;
@@ -382,13 +390,15 @@ public:
             Raise("could not listen on: {}:{}", config.host.value, config.port);
         }
         auto* owner = static_cast<Owner*>(std::calloc(1, sizeof(Owner)));
+        // lws calls the protocol callback (TLS verify-cert) while the context is
+        // still being created, so the owner must already point at the worker
+        owner->server = this;
         wsCtx = createContext(owner, inst, config, config.origin.value, iface, config.port, true);
         if (!wsCtx->ctx) {
             Raise("could not listen on: {}:{}", config.host.value, config.port);
         }
         wsCtx->name = Name();
         wsCtx->logCat = _LogCat;
-        wsCtx->owner->server = this;
         Info("listening on {}:{}", config.host.value, config.port);
     }
 
@@ -515,13 +525,15 @@ public:
             Raise("websocket url has no host: '{}'", config.url);
         }
         auto* owner = static_cast<Owner*>(std::calloc(1, sizeof(Owner)));
+        // lws calls the protocol callback (TLS verify-cert) while the context is
+        // still being created, so the owner must already point at the worker
+        owner->client = this;
         wsCtx = createContext(owner, inst, config, config.origin.value, "", CONTEXT_PORT_NO_LISTEN, false);
         if (!wsCtx->ctx) {
             Raise("could not create websocket client: {}", config.url);
         }
         wsCtx->name = Name();
         wsCtx->logCat = _LogCat;
-        wsCtx->owner->client = this;
         connect();
     }
 

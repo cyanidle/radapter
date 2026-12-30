@@ -327,62 +327,48 @@ static PreparedWrites prepareWrites(RegistersMap const& map, bool include_read_o
     return result;
 }
 
-template<typename T>
-static T byteswap(T v) {
-    char buf[sizeof(T)];
-    std::memcpy(buf, &v, sizeof(T));
-    for (size_t i = 0; i < sizeof(T) / 2; ++i) {
-        std::swap(buf[i], buf[sizeof(T) - 1 - i]);
-    }
-    std::memcpy(&v, buf, sizeof(T));
-    return v;
+static uint16_t swapBytes16(uint16_t w) {
+    return uint16_t((w >> 8) | (w << 8));
 }
 
+//! words are the value's big-endian 16-bit halves, most significant first
 static void applyPacking(vector<uint16_t>& words, RegisterPacking pack) {
-    auto self = HostLittle ? little : big;
-    if (words.size() == 2 && self != pack.word) {
+    if (words.size() == 2 && pack.word == little) {
         std::swap(words[0], words[1]);
     }
-    for (auto& word: words) {
-        if (pack.byte == little) {
-            word = HostLittle ? word : byteswap(word);
-        } else {
-            word = HostLittle ? byteswap(word) : word;
+    if (pack.byte == little) {
+        for (auto& word: words) {
+            word = swapBytes16(word);
         }
     }
 }
 
-template<typename T>
-static T parseWords(RegisterPacking packing, void const* val) {
-    T v;
-    std::memcpy(&v, val, sizeof(T));
-    if ((packing.byte == big) != HostLittle) {
-        return v;
-    }
-    if constexpr (sizeof(T) == 4) {
-        uint16_t words[2];
-        std::memcpy(words, &v, sizeof(words));
-        words[0] = byteswap(words[0]);
-        words[1] = byteswap(words[1]);
-        std::memcpy(&v, words, sizeof(words));
-        return v;
-    }
-    return byteswap(v);
-}
-
-//! data must contain register words in poll order; word packing is applied here
+//! data must contain register words in poll order
 [[maybe_unused]]
 static RegValue decodeRegister(PreparedRegister const& reg, uint16_t (&data)[2]) {
-    auto self = HostLittle ? little : big;
-    if (reg.sizeOf == 4 && reg.packing.word != self) {
+    if (reg.type == bit) {
+        return RegValue::fromBool(data[0] != 0);
+    }
+    if (reg.sizeOf == 4 && reg.packing.word == little) {
         std::swap(data[0], data[1]);
+    }
+    if (reg.packing.byte == little) {
+        data[0] = swapBytes16(data[0]);
+        if (reg.sizeOf == 4) {
+            data[1] = swapBytes16(data[1]);
+        }
     }
     switch (reg.type) {
     case defaultValueType: assert(false && "lib error"); std::abort();
-    case bit: return RegValue::fromBool(data[0] != 0);
-    case uint16: return RegValue::fromInt(parseWords<uint16_t>(reg.packing, data));
-    case uint32: return RegValue::fromInt(parseWords<uint32_t>(reg.packing, data));
-    case float32: return RegValue::fromDouble(double(parseWords<float>(reg.packing, data)));
+    case bit: break;
+    case uint16: return RegValue::fromInt(data[0]);
+    case uint32: return RegValue::fromInt((uint32_t(data[0]) << 16) | data[1]);
+    case float32: {
+        uint32_t bits = (uint32_t(data[0]) << 16) | data[1];
+        float f = 0;
+        std::memcpy(&f, &bits, sizeof(f));
+        return RegValue::fromDouble(double(f));
+    }
     }
     return {};
 }
@@ -439,9 +425,7 @@ static bool encodeRegister(PreparedRegister const& reg, Value const& v, vector<u
         if (!toUInt(v, 0xFFFFFFFF, ui)) {
             return false;
         }
-        uint32_t val = uint32_t(ui);
-        words.assign(2, 0);
-        std::memcpy(words.data(), &val, sizeof(val));
+        words = { uint16_t(ui >> 16), uint16_t(ui & 0xFFFF) };
         applyPacking(words, reg.packing);
         return true;
     }
@@ -450,8 +434,9 @@ static bool encodeRegister(PreparedRegister const& reg, Value const& v, vector<u
             return false;
         }
         float f = float(v.get<double>());
-        words.assign(2, 0);
-        std::memcpy(words.data(), &f, sizeof(f));
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        words = { uint16_t(bits >> 16), uint16_t(bits & 0xFFFF) };
         applyPacking(words, reg.packing);
         return true;
     }

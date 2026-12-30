@@ -42,11 +42,11 @@ expect_error(function() return WebsocketClient { url = "ws://" } end,
 expect_error(function()
     return WebsocketServer { port = 18260, host = "127.0.0.1",
         cert_file = "/no-such-cert.pem", key_file = "/no-such-key.pem" }
-end, "could not listen on")
+end, "cannot read certificate file")
 expect_error(function()
     return WebsocketClient { url = "wss://127.0.0.1:18260",
         cert_file = "/no-such-cert.pem", key_file = "/no-such-key.pem" }
-end, "could not create websocket client")
+end, "cannot read certificate file")
 
 -- 2. a port that is already bound is reported
 do
@@ -61,7 +61,6 @@ end
 --    keeps retrying until destroyed
 do
     local states = {}
-    local failed = false
     local c = WebsocketClient { url = "ws://127.0.0.1:1", reconnect_timeout = 30 }
     pipe(c.events, function(ev)
         if ev.state then states[#states + 1] = ev.state end
@@ -69,7 +68,10 @@ do
     wait_for("connect failure logged", function()
         return logs_contain("connection to ws://127.0.0.1:1 failed")
     end)
-    assert(logs_contain("could not start connection") or true)
+    wait_for("unconnected state", function() return #states >= 2 end)
+    for _, s in ipairs(states) do
+        assert(s == "UnconnectedState", "unexpected state: " .. tostring(s))
+    end
     c:destroy()
     sleep(100)
 end
@@ -160,6 +162,44 @@ do
     assert(received[1].pong == 1)
     c:destroy()
     srv:destroy()
+end
+
+-- 7. a wss:// server and client with a self-signed certificate round-trip
+do
+    local cert = os.tmpname()
+    local key = os.tmpname()
+    local gen = Process {
+        program = "openssl",
+        arguments = { "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost" },
+        merge_stderr = true,
+    }
+    local done, gen_ok = false, false
+    pipe(gen.events, function(ev)
+        if ev.finished then
+            done = true
+            gen_ok = ev.exit_code == 0
+        end
+    end)
+    wait_for("certificate generated", function() return done end, 10000)
+    assert(gen_ok, "openssl req failed")
+    local PORT = 18265
+    local srv = WebsocketServer { port = PORT, host = "127.0.0.1",
+        cert_file = cert, key_file = key }
+    local c = WebsocketClient { url = "wss://127.0.0.1:" .. PORT }
+    local connected, received = false, {}
+    pipe(c.events, function(ev)
+        if ev.state == "ConnectedState" then connected = true end
+    end)
+    pipe(c, function(m) received[#received + 1] = m end)
+    wait_for("wss client connected", function() return connected end, 8000)
+    srv { secure = true }
+    wait_for("wss message", function() return #received >= 1 end)
+    assert(received[1].secure == true, "unexpected wss message: " .. json_encode(received[1]))
+    c:destroy()
+    srv:destroy()
+    os.remove(cert)
+    os.remove(key)
 end
 
 log.set_handler(nil)

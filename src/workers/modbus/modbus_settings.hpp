@@ -53,8 +53,8 @@ DESCRIBE("modbus::RegisterValueType", RegisterValueType, void) {
 }
 
 struct RegisterPacking {
-    WithDefault<ByteOrder> byte = HostLittle ? little : big;
-    WithDefault<ByteOrder> word = HostLittle ? little : big;
+    WithDefault<ByteOrder> byte = big;
+    WithDefault<ByteOrder> word = big;
 };
 DESCRIBE("modbus::RegisterPacking", RegisterPacking, void) {
     MEMBER("byte", &_::byte);

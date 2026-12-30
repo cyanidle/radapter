@@ -733,6 +733,10 @@ if (NOT WIN32)
 endif()
 
 file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.lua")
+set(_radapter_slow_tests
+    redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
+    builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
+    websocket_edge)
 
 foreach(test_file ${RADAPTER_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)
@@ -780,14 +784,7 @@ foreach(test_file ${RADAPTER_TESTS})
         set_tests_properties(cli_args_dash PROPERTIES TIMEOUT 10)
     endif()
     if(test_name MATCHES "^can" OR test_name MATCHES "^modbus_"
-        OR test_name STREQUAL "redis_mock" OR test_name STREQUAL "pq_mock"
-        OR test_name STREQUAL "stdio" OR test_name STREQUAL "stdio_edge"
-        OR test_name STREQUAL "instance_api" OR test_name STREQUAL "http_script"
-        OR test_name STREQUAL "plugin_meta" OR test_name STREQUAL "builtins_edge"
-        OR test_name STREQUAL "local_edge" OR test_name STREQUAL "serial_edge"
-        OR test_name STREQUAL "process_edge"
-        OR test_name STREQUAL "httpserver_edge" OR test_name STREQUAL "http_edge"
-        OR test_name STREQUAL "websocket_edge")
+        OR test_name IN_LIST _radapter_slow_tests)
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
     endif()
     if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record")

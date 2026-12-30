@@ -583,6 +583,22 @@ if (NOT TARGET radapter::websockets)
         GIT_SHALLOW YES
         EXCLUDE_FROM_ALL YES
     )
+    # Not in CPM's PATCHES: the source-cache key is derived from the package
+    # arguments, so PATCHES would invalidate an existing cache copy. The patch
+    # keeps the process-wide OpenSSL initialized when the last lws context goes
+    # away (OPENSSL_cleanup() breaks TLS for every later context, and for curl).
+    file(READ "${libwebsockets_SOURCE_DIR}/lib/tls/openssl/openssl-tls.c" _lws_tls_src)
+    if (NOT _lws_tls_src MATCHES "SSL library cleanup skipped")
+        find_program(RADAPTER_PATCH_EXECUTABLE patch REQUIRED)
+        execute_process(
+            COMMAND "${RADAPTER_PATCH_EXECUTABLE}" -p1 -s
+                -i "${CMAKE_CURRENT_LIST_DIR}/libwebsockets-ssl-cleanup.patch"
+            WORKING_DIRECTORY "${libwebsockets_SOURCE_DIR}"
+            RESULT_VARIABLE _lws_patch_rc)
+        if (NOT _lws_patch_rc EQUAL 0)
+            message(FATAL_ERROR "radapter: failed to patch libwebsockets (${_lws_patch_rc})")
+        endif()
+    endif()
     radapter_alias(websockets websockets)
     message(STATUS "radapter: websockets <- fetched")
 endif()
