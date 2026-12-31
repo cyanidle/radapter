@@ -169,10 +169,10 @@ the binaries as a workflow artifact and publishes them in a GitHub release
 bumps the version (default: current patch + 1), commits on `main`, tags
 `v<version>` and pushes both. One matrix job per
 target and architecture; the Docker layer cache and the CPM source cache are
-kept in the GitHub Actions cache (`DOCKER_CACHE=gha`). On a tag a `windows` job
-(`windows-2022`, conan + WiX 5, Qt 6 and LuaJIT built from conan sources, the
-conan cache kept in the Actions cache) runs `scripts/build-windows.ps1 -Pack`
-and adds the MSI to the same release. The files land in `out/`
+kept in the GitHub Actions cache (`DOCKER_CACHE=gha`). A `windows` job runs beside
+the hosted tests on every build (`windows-2022`, conan + WiX 5, Qt 6 and LuaJIT
+built from conan sources, the conan cache kept in the Actions cache): it runs
+`scripts/build-windows.ps1 -Pack` and, on a tag, adds the MSI to the same release. The files land in `out/`
 directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |

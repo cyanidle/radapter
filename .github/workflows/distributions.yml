@@ -121,11 +121,11 @@ jobs:
             out/libradapter_*-linux-*.so
           if-no-files-found: error
 
-  # Qt 6 and LuaJIT are built from conan sources here (~30 min on a runner), so
-  # the Windows MSI is built for tags only.
+  # Runs beside `test` on every build. The first run builds Qt 6 and LuaJIT from
+  # conan sources (~30 min); the conan cache makes the later ones short.
   windows:
     needs: guard
-    if: needs.guard.outputs.run == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    if: needs.guard.outputs.run == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -155,12 +155,14 @@ jobs:
         run: ./scripts/build-windows.ps1 -Pack
 
       - name: Stage the MSI
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Get-ChildItem build/Release/radapter-*-windows-*.msi | Copy-Item -Destination out
 
       - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           name: windows-x86_64
           path: out/radapter-*-windows-*.msi

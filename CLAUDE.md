@@ -110,19 +110,19 @@ CI tag job compares them). `scripts/release.sh [X.Y.Z]` cuts a release: bumps th
 in CMakeLists.txt (default: current patch + 1), commits on `main`, tags `v<version>` and
 pushes both. Because both refs are pushed back to back, the `guard` job debounces a
 branch push: it waits a minute and skips the run when a tag points at its commit, so a
-release builds once — in the tag run (`test` and `dist` need `guard`; a workflow dispatch
-and a tag push run unconditionally). `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
+release builds once — in the tag run (`test`, `dist` and `windows` need `guard`; a
+workflow dispatch and a tag push run unconditionally). `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
 type=gha` with a scope per target/arch, which keeps the image layers and the CPM source
 cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
 files land in `out/` under their release names, unstripped:
 `radapter-linux-{x86_64,aarch64}` (static musl, mimalloc),
 `libradapter_qt{6,5}-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
-A `windows` job (tags and manual dispatch — Qt 6 and LuaJIT are built from conan
-sources on the runner) runs
-`scripts/build-windows.ps1 -Pack` on `windows-2022` with conan and WiX 5 and publishes
+A `windows` job runs beside `test` on every build (`windows-2022`, conan + WiX 5,
+`scripts/build-windows.ps1 -Pack`, which runs ctest on the MSVC build too); Qt 6 and
+LuaJIT are built from conan sources on the first run (~30 min) and the conan cache
+(`~/.conan2`, `~/cc`) keeps the later ones short. On a tag it publishes
 `radapter-<version>-windows-x86_64.msi` (the Qt GUI is an optional installer feature);
-the conan cache (`~/.conan2`, `~/cc`) is cached between runs. `publish` needs `test`,
-`dist` and `windows`. The ROS 2 plugin is a project of its own and not part of the
+`publish` needs `test`, `dist` and `windows`. The ROS 2 plugin is a project of its own and not part of the
 distributions.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
