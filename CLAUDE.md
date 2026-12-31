@@ -257,7 +257,7 @@ The ROS 2 plugin is a project of its own and not part of the distributions.
   `LLVM_PROFILE_FILE=<dir>/%p-%m.profraw` is required when running instrumented
   binaries by hand.
 - `RADAPTER_SQL_PLUGINS` (default `sqlite`) / `RADAPTER_CAN_PLUGINS` (default
-  `virtualcan;socketcan`) — semicolon lists of builtin backend plugins to compile into
+  `virtualcan;socketcan;slcan`) — semicolon lists of builtin backend plugins to compile into
   `radapter-sdk`. Excluded plugins are not built and their dependencies (sqlite3)
   are skipped; unknown or duplicate names fail the configure. Tests needing an excluded
   backend (`sql`, `smoke`, `can*`) are skipped.
@@ -309,8 +309,9 @@ There is no unit-test framework. Self-checking scripts live under `tests/`; runn
 demonstrations live under `examples/`.
 
 **Tests (`tests/`)** are self-checking — the binary runs them and they exit 0 on success /
-1 on failure. **ctest runs the whole suite** — `tests/*.lua` are globbed (`CONFIGURE_DEPENDS`)
-and each registered as its own ctest entry, so run `ctest` from the build directory; new
+1 on failure. **ctest runs the whole suite** — the test registration lives in
+`tests/CMakeLists.txt`; `tests/*.lua` are globbed (`CONFIGURE_DEPENDS`) and each
+registered as its own ctest entry, so run `ctest` from the build directory; new
 tests are auto-discovered. **The primary
 smoke test is `tests/smoke.lua`** — run it after any engine change
 (`build/bin/radapter tests/smoke.lua`); it constructs every worker that needs no external
@@ -664,11 +665,12 @@ receives the whole argument list; returning `Value` returns it as-is). Also avai
 worker) and `RegisterGlobal`.
 
 **Builtin plugins** are compiled into `radapter-sdk` and initialized during `Instance`
-construction: a source under `src/plugin/<sql|can>/<name>/` defined with
-`RADAPTER_BUILTIN_PLUGIN(name)` (`worker.hpp`) registers its backends there (SQL:
-`RegisterSqlBackend`, CAN: `RegisterCanBackend` — `include/radapter/sql.hpp`,
-`include/radapter/can.hpp`). CMake generates `_info/builtin_plugins.cpp` from the
-`RADAPTER_SQL_PLUGINS` / `RADAPTER_CAN_PLUGINS` lists; unselected plugin dirs are never
+construction: a source under `src/plugin/sql/<name>/` (a directory) or
+`src/plugin/can/<name>.cpp` (flat) defined with `RADAPTER_BUILTIN_PLUGIN(name)`
+(`worker.hpp`) registers its backends there (SQL: `RegisterSqlBackend`, CAN:
+`RegisterCanBackend` — `include/radapter/sql.hpp`, `include/radapter/can.hpp`). CMake
+generates `_info/builtin_plugins.cpp` from the
+`RADAPTER_SQL_PLUGINS` / `RADAPTER_CAN_PLUGINS` lists; unselected plugins are never
 compiled. External plugins register backends the same way from their
 `RADAPTER_PLUGIN` initializer.
 

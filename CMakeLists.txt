@@ -133,7 +133,7 @@ endif()
 # compiled and their dependencies are not required.
 set(RADAPTER_SQL_PLUGINS "sqlite" CACHE STRING
     "Builtin SQL backend plugins to include (semicolon list; empty for none)")
-set(RADAPTER_CAN_PLUGINS "virtualcan;socketcan" CACHE STRING
+set(RADAPTER_CAN_PLUGINS "virtualcan;socketcan;slcan" CACHE STRING
     "Builtin CAN backend plugins to include (semicolon list; empty for none)")
 
 # libpq is a system glibc library, so it can only be a runtime plugin of a
@@ -149,9 +149,18 @@ set(RADAPTER_PLUGIN_SRC)
 set(RADAPTER_BUILTIN_PLUGIN_NAMES)
 foreach(kind sql can)
     string(TOUPPER ${kind} KIND)
-    file(GLOB _available CONFIGURE_DEPENDS LIST_DIRECTORIES true
+    file(GLOB _entries CONFIGURE_DEPENDS LIST_DIRECTORIES true
         RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/*")
+    set(_available)
+    foreach(entry IN LISTS _entries)
+        if (IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/${entry}")
+            list(APPEND _available "${entry}")
+        elseif (entry MATCHES "\\.cpp$")
+            get_filename_component(entry_name "${entry}" NAME_WE)
+            list(APPEND _available "${entry_name}")
+        endif()
+    endforeach()
     list(SORT _available)
     foreach(name IN LISTS RADAPTER_${KIND}_PLUGINS)
         if (NOT name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
@@ -164,7 +173,11 @@ foreach(kind sql can)
             message(FATAL_ERROR "Builtin plugin '${name}' is selected more than once; plugin names must be unique across RADAPTER_SQL_PLUGINS and RADAPTER_CAN_PLUGINS")
         endif()
         list(APPEND RADAPTER_BUILTIN_PLUGIN_NAMES "${name}")
-        file(GLOB _plugin_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/${name}/*.cpp")
+        if (IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/${name}")
+            file(GLOB _plugin_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/${name}/*.cpp")
+        else()
+            set(_plugin_srcs "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/${kind}/${name}.cpp")
+        endif()
         list(APPEND RADAPTER_PLUGIN_SRC ${_plugin_srcs})
     endforeach()
 endforeach()
@@ -541,199 +554,7 @@ endif()
 
 
 if (NOT RADAPTER_SDK_ONLY)
-
-# The musl core builds no plugins: plugin_solo loads a test plugin built
-# against a glibc SDK (RADAPTER_SDK_ONLY=ON in a separate build directory).
-set(RADAPTER_TEST_PLUGIN "" CACHE FILEPATH
-    "libradapter_test_plugin.so built against a glibc SDK; loaded by the musl build's plugin_solo test")
-
-if (RADAPTER_MUSL)
-    if (RADAPTER_TEST_PLUGIN)
-        get_filename_component(_test_plugin_dir "${RADAPTER_TEST_PLUGIN}" DIRECTORY)
-        add_test(NAME plugin_solo
-            COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/check.lua load
-                radapter_test_plugin $<TARGET_FILE_DIR:radapter> ${RADAPTER_TEST_PLUGIN})
-        set_tests_properties(plugin_solo PROPERTIES TIMEOUT 30
-            ENVIRONMENT "RADAPTER_PLUGIN_DIRS=${_test_plugin_dir}")
-    else()
-        message(STATUS "radapter: plugin_solo is not registered; pass "
-            "-DRADAPTER_TEST_PLUGIN=<glibc build>/bin/libradapter_test_plugin.so to run it")
-    endif()
-endif()
-
-if (NOT RADAPTER_STATIC)
-    add_test(NAME plugin_search
-        COMMAND ${CMAKE_COMMAND}
-            -DRADAPTER=$<TARGET_FILE:radapter>
-            -DSDK=$<TARGET_FILE:radapter-sdk>
-            -DPLUGIN=$<TARGET_FILE:radapter_test_plugin>
-            -DBENCH_PLUGIN=$<TARGET_FILE:radapter_bench_plugin>
-            -DPREFIX=${CMAKE_SHARED_LIBRARY_PREFIX}
-            -DSUFFIX=${CMAKE_SHARED_LIBRARY_SUFFIX}
-            -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/plugin-search-test
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/search.cmake)
-    set_tests_properties(plugin_search PROPERTIES TIMEOUT 30)
-endif()
-
-if ("test" IN_LIST RADAPTER_STATIC_PLUGINS)
-    add_test(NAME plugin_static
-        COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/check.lua load
-            radapter_test_plugin $<TARGET_FILE_DIR:radapter> radapter_test_plugin)
-    set_tests_properties(plugin_static PROPERTIES TIMEOUT 30)
-endif()
-
-add_test(NAME exit_code
-    COMMAND ${CMAKE_COMMAND}
-        -DRADAPTER=$<TARGET_FILE:radapter>
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/exit_code.cmake)
-set_tests_properties(exit_code PROPERTIES TIMEOUT 120)
-
-add_test(NAME cli
-    COMMAND ${CMAKE_COMMAND}
-        -DRADAPTER=$<TARGET_FILE:radapter>
-        -DGUI_BUILD=${RADAPTER_GUI_BOOL}
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.cmake)
-set_tests_properties(cli PROPERTIES TIMEOUT 60)
-
-add_test(NAME gui_help
-    COMMAND ${CMAKE_COMMAND}
-        -DRADAPTER=$<TARGET_FILE:radapter>
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/gui_help.cmake)
-set_tests_properties(gui_help PROPERTIES TIMEOUT 30)
-
-# A relative QML path resolves against the Lua script file, not the working
-# directory (ctest runs these from the build directory).
-add_test(NAME qml_relative
-    COMMAND radapter ${CMAKE_CURRENT_SOURCE_DIR}/tests/qml_relative/page.lua)
-set_tests_properties(qml_relative PROPERTIES TIMEOUT 30)
-
-add_executable(qmlcore_test tests/qmlcore.cpp)
-target_link_libraries(qmlcore_test PRIVATE radapter-sdk)
-add_test(NAME qmlcore COMMAND qmlcore_test)
-set_tests_properties(qmlcore PROPERTIES TIMEOUT 30)
-
-add_executable(value_test tests/value.cpp)
-target_link_libraries(value_test PRIVATE radapter-sdk radapter-lua)
-add_test(NAME value COMMAND value_test)
-set_tests_properties(value PROPERTIES TIMEOUT 30)
-
-add_executable(backoff_test tests/backoff.cpp)
-target_link_libraries(backoff_test PRIVATE radapter-sdk)
-add_test(NAME backoff COMMAND backoff_test)
-set_tests_properties(backoff PROPERTIES TIMEOUT 30)
-
-if (NOT WIN32)
-    add_executable(loop_test tests/loop.cpp)
-    target_link_libraries(loop_test PRIVATE radapter-sdk)
-    add_test(NAME loop COMMAND loop_test)
-    set_tests_properties(loop PROPERTIES TIMEOUT 30)
-endif()
-
-file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.lua")
-set(_radapter_slow_tests
-    redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
-    builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
-    websocket_edge mqtt mqtt_server mqtt_server_cli)
-
-foreach(test_file ${RADAPTER_TESTS})
-    get_filename_component(test_name ${test_file} NAME_WE)
-    set(_skip_test FALSE)
-    if(test_name STREQUAL "can" OR test_name STREQUAL "can_cyphal" OR test_name STREQUAL "can_exit")
-        if(NOT "virtualcan" IN_LIST RADAPTER_CAN_PLUGINS)
-            set(_skip_test TRUE)
-        endif()
-    elseif(test_name STREQUAL "can_socketcan")
-        if(NOT "socketcan" IN_LIST RADAPTER_CAN_PLUGINS)
-            set(_skip_test TRUE)
-        endif()
-    elseif(test_name STREQUAL "sql" OR test_name STREQUAL "smoke")
-        if(NOT "sqlite" IN_LIST RADAPTER_SQL_PLUGINS)
-            set(_skip_test TRUE)
-        endif()
-    endif()
-    if(_skip_test)
-        message(STATUS "Skipping test ${test_name}: its backend plugin is not built")
-        continue()
-    endif()
-    set(test_argv "")
-    set(test_tail "")
-    if(test_name STREQUAL "tags")
-        list(APPEND test_argv "--tags")
-    endif()
-    list(APPEND test_argv "${test_file}")
-    if(test_name STREQUAL "cli_args")
-        # trailing script args: after the file, like on a real command line
-        list(APPEND test_tail "alpha" "beta=2" "wheel=fr" "ws://127.0.0.1:9" "x=a=b" "=odd" "1=2")
-    endif()
-    add_test(
-        NAME "${test_name}"
-        COMMAND radapter ${test_argv} ${test_tail}
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
-    )
-    set_tests_properties("${test_name}" PROPERTIES TIMEOUT 10)
-    if(test_name STREQUAL "cli_args")
-        # the same contract when the script is introduced by the "--" terminator
-        add_test(
-            NAME cli_args_dash
-            COMMAND radapter -- "${test_file}" ${test_tail}
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
-        )
-        set_tests_properties(cli_args_dash PROPERTIES TIMEOUT 10)
-    endif()
-    if(test_name MATCHES "^can" OR test_name MATCHES "^modbus_"
-        OR test_name IN_LIST _radapter_slow_tests)
-        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
-    endif()
-    if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record")
-        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 60
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    endif()
-    if(test_name MATCHES "^modbus_rtu$|^serial$")
-        set_tests_properties("${test_name}" PROPERTIES TIMEOUT 20)
-    endif()
-endforeach()
-
-
-    add_custom_target(scada
-        DEPENDS radapter
-        COMMAND $<TARGET_FILE:radapter>
-                --gui-record ${CMAKE_CURRENT_SOURCE_DIR}/qml_record.json
-                ${CMAKE_CURRENT_SOURCE_DIR}/projects/scada/scada.lua
-                config
-                ui-no-persist
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        USES_TERMINAL
-    )
-
-    file(GLOB RADAPTER_GOLDENS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/projects/scada/goldens/*.json")
-
-    add_custom_target(test_golden_all)
-
-    foreach(golden_file ${RADAPTER_GOLDENS})
-        get_filename_component(golden_name ${golden_file} NAME_WE)
-        add_custom_target(record_golden_${golden_name}
-            DEPENDS radapter
-            COMMAND
-                $<TARGET_FILE:radapter>
-                --gui-record ${CMAKE_CURRENT_SOURCE_DIR}/projects/scada/goldens/${golden_name}.json
-                ${CMAKE_CURRENT_SOURCE_DIR}/projects/scada/scada.lua
-                config
-                ui-no-persist
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            USES_TERMINAL
-        )
-        add_custom_target(test_golden_${golden_name}
-            DEPENDS radapter
-            COMMAND
-                $<TARGET_FILE:radapter>
-                ${CMAKE_CURRENT_SOURCE_DIR}/projects/scada/scada.lua
-                test
-                ${golden_name}
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            USES_TERMINAL
-        )
-        add_dependencies(test_golden_all test_golden_${golden_name})
-    endforeach()
+    add_subdirectory(tests)
 endif()
 
 if (TARGET radapter_runtime_build)

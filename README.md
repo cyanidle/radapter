@@ -137,7 +137,7 @@ SQL and CAN backends are builtin plugins linked statically into `radapter-sdk`. 
 which ones to include with semicolon-separated lists:
 
 - `-D RADAPTER_SQL_PLUGINS="sqlite"` (default: `sqlite`)
-- `-D RADAPTER_CAN_PLUGINS="virtualcan;socketcan"` (default: all)
+- `-D RADAPTER_CAN_PLUGINS="virtualcan;socketcan;slcan"` (default: all)
 
 Excluded plugins are not compiled and their dependencies (sqlite3) are not required.
 libpq is its own plugin (`plugins/pq`, `-D RADAPTER_PQ=ON` — the default): compiled into

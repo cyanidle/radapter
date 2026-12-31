@@ -1230,13 +1230,16 @@ function STDIO(params) end
 ---@field id number
 ---@field mask number
 
----CAN backend key: `"socketcan"` (Linux AF_CAN interface such as `can0` or `vcan0`)
----or `"virtualcan"` (in-process bus named by `device`, for tests and local wiring);
----both are builtin plugins, external plugins may register more.
+---CAN backend key: `"socketcan"` (Linux AF_CAN interface such as `can0` or `vcan0`),
+---`"slcan"` (LAWICEL SLCAN adapter on a serial port such as `/dev/ttyUSB0`, classic CAN
+---only; load the `serialcan-weact` plugin for WeAct CAN FD) or `"virtualcan"` (in-process
+---bus named by `device`, for tests and local wiring); all are builtin plugins, external
+---plugins may register more.
 ---`can_fd` (default false) enables CAN FD on the device and is required in addition to
 ---the per-frame `can_fd`/`bitrate_switch`. `bitrate` is handled by the backend where
----supported (socketcan expects the interface to be configured already; virtualcan
----ignores it); `data_bitrate` is accepted for compatibility and not applied.
+---supported (socketcan expects the interface to be configured already; slcan sends the
+---SLCAN bitrate code at open; virtualcan ignores it); `data_bitrate` is accepted for
+---compatibility and not applied.
 ---@class CanParams
 ---@field plugin string
 ---@field device string
