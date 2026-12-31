@@ -56,6 +56,8 @@ $conanArgs = @(
     '-s', 'compiler.cppstd=17',
     '-o', "&:gui=$(if ($NoGui) { 'False' } else { 'True' })",
     '-o', '&:pq=False',
+    '-c', '&:tools.cmake.cmaketoolchain:generator=Ninja',
+    '--build=missing',
     '-d', 'scripts/conan_deploy',
     '--deployer-folder', (Join-Path $buildDir 'bin')
 )
