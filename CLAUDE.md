@@ -43,6 +43,24 @@ build/bin/radapter -e 'log.info("hi")'              # eval inline; --gui enables
 build/bin/radapter examples/serial/serial.lua /dev/ttyUSB0 baud=115200
 ```
 
+Windows (MSVC + conan + Ninja): Qt 6 and LuaJIT come from conan, built from source when
+the cache lacks them; the script deploys the conan runtime DLLs next to
+`build/Release/bin/radapter.exe` through the conan deployer `scripts/conan_deploy.py`
+(`conanfile.py` writes that bin's `qt.conf`, so the build tree runs without env setup),
+runs ctest and with `-Pack` builds the WiX MSI (`radapter-<version>-windows-x86_64.msi`:
+the engine is the required feature, the Qt GUI plugin and its Qt runtime the optional
+one):
+
+```powershell
+scripts/build-windows.ps1              # conan install + configure + build + ctest
+scripts/build-windows.ps1 -Pack        # ... and the MSI
+scripts/build-windows.ps1 -NoGui -NoTests
+```
+
+MSVC opens no include path longer than 259 characters and the Qt build's moc includes
+reach 235 below the conan cache, so the script moves a too-long
+`%USERPROFILE%\.conan2\p` cache to `%USERPROFILE%\cc` (`-ConanStorage <dir>` overrides).
+
 `--debug` caveat: every Lua entry point runs on a pool fiber's own Lua thread under
 `lua_pcall`, and Lua debug hooks are per-thread — mobdebug can set breakpoints and step
 code, but yields from its debug hooks do not work across those C-call boundaries.

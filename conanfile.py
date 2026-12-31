@@ -1,3 +1,5 @@
+import os
+
 from conan import ConanFile
 from conan.tools.cmake import CMakeDeps, CMakeToolchain, CMake, cmake_layout
 from conan.tools.files import copy
@@ -15,6 +17,7 @@ class Radapter(ConanFile):
         "lib_only": [True, False],
         "jit": ["off", "static", "shared"],
         "system_libs": [True, False],
+        "pq": [True, False],
     }
 
     default_options = {
@@ -24,6 +27,7 @@ class Radapter(ConanFile):
         "lib_only": False,
         "jit": "shared",
         "system_libs": False,
+        "pq": True,
     }
 
     def layout(self):
@@ -32,20 +36,22 @@ class Radapter(ConanFile):
     def requirements(self):
         # libpq and a shared LuaJIT cannot be cross-built by the project itself;
         # everything else (the fetched AWS-LC included) is built from source.
-        self.requires("libpq/[~17]")
-        if self.options.system_libs:
-            self.requires("openssl/[~3]")
+        if self.options.pq:
+            self.requires("libpq/[~17]")
         if self.options.gui:
             # TODO: https://mirror.yandex.ru/mirrors/qt.io/official_releases/qt/
             qtopts = {
+                "shared": True,
+                "opengl": "dynamic",
                 "qtdeclarative": True,
                 "with_harfbuzz": True,
                 "qtshadertools": True,
-                "qttranslations": True,
-                "qttools": True,
                 "qtcharts": True,
-                "qtgraphs": True,
-                "with_gssapi": True,
+                "with_glib": False,
+                "with_openal": False,
+                "with_pq": False,
+                "with_odbc": False,
+                "with_sqlite3": False,
             }
             if self.settings.os == "Linux":
                 qtopts.update({
@@ -64,10 +70,19 @@ class Radapter(ConanFile):
         tc.variables["RADAPTER_GUI"] = bool(self.options.gui)
         tc.variables["RADAPTER_STATIC"] = not self.options.shared
         tc.variables["RADAPTER_PREFER_SYSTEM_LIBS"] = bool(self.options.system_libs)
+        tc.variables["RADAPTER_PQ"] = bool(self.options.pq)
         tc.generate()
 
         if self.options.gui:
-            copy(self, "plugins/*", self.dependencies["qt"].package_folder, self.build_folder)
+            qt_folder = self.dependencies["qt"].package_folder
+            copy(self, "plugins/*", qt_folder, self.build_folder)
+            # the conan Qt carries no usable install prefix: point the build
+            # tree's bin/ at its plugins and QML modules
+            qt_conf = os.path.join(self.build_folder, "bin", "qt.conf")
+            os.makedirs(os.path.dirname(qt_conf), exist_ok=True)
+            with open(qt_conf, "w", encoding="utf-8") as f:
+                f.write("[Paths]\nPrefix={}\nPlugins=plugins\nQmlImports=qml\n"
+                        .format(qt_folder.replace("\\", "/")))
 
     def build(self):
         cmake = CMake(self)

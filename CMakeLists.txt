@@ -564,3 +564,38 @@ endif()
 if (TARGET radapter_runtime_build)
     radapter_add_runtime_dependencies(${CMAKE_SOURCE_DIR})
 endif()
+
+# Windows installer (WiX MSI): the engine and SDK are always installed, the Qt
+# GUI plugin with its Qt runtime is an optional feature. The MSVC runtime DLLs
+# are bundled app-locally so no redistributable is needed on the target.
+if (WIN32 AND NOT RADAPTER_SDK_ONLY AND NOT RADAPTER_STATIC
+    AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT radapter_runtime)
+    include(InstallRequiredSystemLibraries)
+
+    set(CPACK_GENERATOR WIX)
+    set(CPACK_WIX_VERSION 4)
+    set(CPACK_PACKAGE_NAME "radapter")
+    set(CPACK_PACKAGE_VENDOR "cyanidle")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "radapter - Redis Adapter")
+    set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+    set(CPACK_PACKAGE_INSTALL_DIRECTORY "radapter")
+    set(CPACK_PACKAGE_FILE_NAME "radapter-${PROJECT_VERSION}-windows-x86_64")
+    set(CPACK_WIX_UPGRADE_GUID "7A1D5C6E-2E4B-4F2E-9E36-5C0B8E9D3F41")
+    set(CPACK_WIX_UI_REF "WixUI_FeatureTree")
+    set(CPACK_WIX_ROOT_FEATURE_TITLE "radapter")
+    set(CPACK_WIX_ROOT_FEATURE_DESCRIPTION "radapter engine and selected components")
+    set(CPACK_COMPONENTS_ALL radapter_runtime)
+    set(CPACK_COMPONENT_RADAPTER_RUNTIME_DISPLAY_NAME "radapter")
+    set(CPACK_COMPONENT_RADAPTER_RUNTIME_DESCRIPTION
+        "Executable, engine library, LuaJIT and the MSVC runtime")
+    set(CPACK_COMPONENT_RADAPTER_RUNTIME_REQUIRED ON)
+    if (RADAPTER_GUI_BOOL)
+        list(APPEND CPACK_COMPONENTS_ALL radapter_gui)
+        set(CPACK_COMPONENT_RADAPTER_GUI_DISPLAY_NAME "Qt GUI")
+        set(CPACK_COMPONENT_RADAPTER_GUI_DESCRIPTION
+            "Qt 6 QML GUI plugin and the Qt runtime")
+    endif()
+    include(CPack)
+endif()

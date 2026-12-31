@@ -104,9 +104,9 @@ target_link_libraries(${_target} PRIVATE
 
 # a relocated Qt keeps its QML modules in <prefix>/qml next to bin/, while the
 # build tree's executable directory is elsewhere: the tests need the import path
-set(_qt_qml_dir "")
-if (DEFINED qt_PACKAGE_FOLDER_RELEASE AND EXISTS "${qt_PACKAGE_FOLDER_RELEASE}/qml")
-    set(_qt_qml_dir "${qt_PACKAGE_FOLDER_RELEASE}/qml")
+set(_qt_prefix "")
+if (DEFINED qt_PACKAGE_FOLDER_RELEASE)
+    set(_qt_prefix "${qt_PACKAGE_FOLDER_RELEASE}")
 else()
     get_target_property(_qt_core_loc Qt${_gui_qt}::Core IMPORTED_LOCATION)
     if (NOT _qt_core_loc)
@@ -115,13 +115,34 @@ else()
     if (_qt_core_loc AND NOT _qt_core_loc MATCHES "-NOTFOUND$")
         get_filename_component(_qt_prefix "${_qt_core_loc}" DIRECTORY)
         get_filename_component(_qt_prefix "${_qt_prefix}" DIRECTORY)
-        if (EXISTS "${_qt_prefix}/qml")
-            set(_qt_qml_dir "${_qt_prefix}/qml")
-        endif()
     endif()
+endif()
+set(_qt_qml_dir "")
+if (_qt_prefix AND EXISTS "${_qt_prefix}/qml")
+    set(_qt_qml_dir "${_qt_prefix}/qml")
 endif()
 set(RADAPTER_QT_QML_IMPORT_DIR "${_qt_qml_dir}" PARENT_SCOPE)
 message(STATUS "radapter: Qt QML import dir: ${_qt_qml_dir}")
+
+if (WIN32 AND NOT _gui_static AND NOT RADAPTER_SDK_ONLY)
+    install(TARGETS ${_target} RUNTIME DESTINATION bin/plugins COMPONENT radapter_gui)
+    if (_qt_prefix)
+        set(_qt_deploy_dir "${CMAKE_BINARY_DIR}/_deploy/radapter_gui")
+        add_custom_command(
+            OUTPUT "${_qt_deploy_dir}/bin/qt.conf"
+            COMMAND ${CMAKE_COMMAND}
+                -DQT_PREFIX=${_qt_prefix}
+                -DOUT_DIR=${_qt_deploy_dir}
+                -P ${PROJECT_SOURCE_DIR}/cmake/deploy_qt.cmake
+            DEPENDS ${_target} ${PROJECT_SOURCE_DIR}/cmake/deploy_qt.cmake
+            COMMENT "Deploying the Qt runtime for ${_target}"
+            VERBATIM)
+        add_custom_target(radapter_gui_deploy ALL DEPENDS "${_qt_deploy_dir}/bin/qt.conf")
+        install(DIRECTORY "${_qt_deploy_dir}/" DESTINATION . COMPONENT radapter_gui)
+    else()
+        message(WARNING "radapter: Qt prefix unknown, the GUI plugin is installed without its Qt runtime")
+    endif()
+endif()
 
 if (UNIX AND NOT RADAPTER_SDK_ONLY)
     set(_tests ${PROJECT_SOURCE_DIR}/tests)

@@ -137,6 +137,15 @@ if (RADAPTER_JIT OR RADAPTER_JIT_STATIC) #libluajit2-5.1-dev
   if (luajit_FOUND)
     add_library(radapter-lua INTERFACE)
     target_link_libraries(radapter-lua INTERFACE luajit::luajit)
+    if (WIN32)
+      string(TOUPPER "${CMAKE_BUILD_TYPE}" _luajit_cfg)
+      set(_luajit_bin_var "luajit_BIN_DIRS_${_luajit_cfg}")
+      if (DEFINED ${_luajit_bin_var})
+        # the LuaJIT DLL of the conan package; the exe links only its import lib
+        install(FILES "${${_luajit_bin_var}}/lua51.dll" DESTINATION bin
+            COMPONENT radapter_runtime)
+      endif()
+    endif()
   else()
     find_package(PkgConfig REQUIRED QUIET)
     pkg_check_modules(LJIT luajit REQUIRED)
@@ -592,6 +601,11 @@ if (NOT TARGET radapter::websockets)
         GIT_SHALLOW YES
         EXCLUDE_FROM_ALL YES
     )
+    # lws forces /WX on MSVC regardless of DISABLE_WERROR, and aws-lc deprecates the
+    # OpenSSL 1.1 calls it still makes
+    if (MSVC AND TARGET websockets)
+        target_compile_options(websockets PRIVATE /wd4996)
+    endif()
     # Not in CPM's PATCHES: the source-cache key is derived from the package
     # arguments, so PATCHES would invalidate an existing cache copy. The patch
     # keeps the process-wide OpenSSL initialized when the last lws context goes
