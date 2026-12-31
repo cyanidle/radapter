@@ -44,7 +44,10 @@ RAD_DESCRIBE(ClientConfig) {
 
 static string socketPath(string const& name) {
 #ifdef _WIN32
-    return name;
+    if (name.rfind("\\\\.\\pipe\\", 0) == 0 || name.rfind("\\\\?\\pipe\\", 0) == 0) {
+        return name;
+    }
+    return "\\\\.\\pipe\\" + name;
 #else
     if (!name.empty() && name[0] == '/') {
         return name;

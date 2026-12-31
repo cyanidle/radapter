@@ -298,7 +298,7 @@ void field_to_value(lua_State* L, T const& in, Member info, Value& out, [[maybe_
         }
         out = res;
     } else if constexpr (describe::has_v<FieldIsUniqueID, Member>) {
-        string res;
+        radapter::string res;
         for (auto byte: field) {
             res += fmt::format("{:02x}", unsigned(byte));
         }
@@ -351,7 +351,7 @@ void to_value(lua_State* L, T const& in, Value& out, [[maybe_unused]] TraceFrame
 {
     if constexpr (!describe::is_described_v<T>)
     {
-        static_assert(std::is_arithmetic_v<T> || std::is_same_v<T, string> || std::is_same_v<T, string_view>,
+        static_assert(std::is_arithmetic_v<T> || std::is_same_v<T, radapter::string> || std::is_same_v<T, string_view>,
             "cyphal: unsupported leaf type");
         out = Value::From(L, in);
     }
@@ -411,7 +411,7 @@ static void parseUniqueId(Value const& val, uint8_t* dst, std::string_view typeN
         Raise("{}: {}: Expected a uuid, got: {}", typeName, frame, val.TypeName());
     }
     auto s = val.get<string_view>();
-    string hex;
+    radapter::string hex;
     hex.reserve(32);
     for (char c: s) {
         if (c != '-') {
@@ -541,8 +541,8 @@ void from_value(Value const& in, T& out, [[maybe_unused]] const TraceFrame& fram
             out = boolValue(in);
         } else if constexpr (std::is_arithmetic_v<T>) {
             out = in.get<T>();
-        } else if constexpr (std::is_same_v<T, string>) {
-            out = in.get<string>();
+        } else if constexpr (std::is_same_v<T, radapter::string>) {
+            out = in.get<radapter::string>();
         } else {
             static_assert(!sizeof(T), "cyphal: unsupported leaf type");
         }

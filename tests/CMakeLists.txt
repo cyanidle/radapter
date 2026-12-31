@@ -99,11 +99,23 @@ set(_radapter_slow_tests
     redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
     builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
     websocket_edge mqtt mqtt_server mqtt_server_cli)
+# tests built on pseudo-terminals, /bin/sh, POSIX tools and signals
+set(_radapter_posix_only_tests
+    can_slcan local_edge modbus_rtu serial serial_edge plugin_meta
+    process process_edge stdio stdio_edge reload)
+
+set(_qt_qml_env "")
+if (RADAPTER_QT_QML_IMPORT_DIR)
+    list(APPEND _qt_qml_env "QML2_IMPORT_PATH=${RADAPTER_QT_QML_IMPORT_DIR}")
+endif()
 
 foreach(test_file ${RADAPTER_TESTS})
     get_filename_component(test_name ${test_file} NAME_WE)
     set(_skip_test FALSE)
-    if(test_name STREQUAL "can" OR test_name STREQUAL "can_cyphal" OR test_name STREQUAL "can_exit")
+    if(WIN32 AND test_name IN_LIST _radapter_posix_only_tests)
+        message(STATUS "Skipping test ${test_name}: it needs a POSIX environment")
+        set(_skip_test TRUE)
+    elseif(test_name STREQUAL "can" OR test_name STREQUAL "can_cyphal" OR test_name STREQUAL "can_exit")
         if(NOT "virtualcan" IN_LIST RADAPTER_CAN_PLUGINS)
             set(_skip_test TRUE)
         endif()
@@ -121,7 +133,7 @@ foreach(test_file ${RADAPTER_TESTS})
         endif()
     endif()
     if(_skip_test)
-        message(STATUS "Skipping test ${test_name}: its backend plugin is not built")
+        message(STATUS "Skipping test ${test_name}")
         continue()
     endif()
     set(test_argv "")
@@ -155,7 +167,7 @@ foreach(test_file ${RADAPTER_TESTS})
     endif()
     if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 60
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${_qt_qml_env}")
     endif()
     if(test_name MATCHES "^modbus_rtu$|^serial$")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 20)

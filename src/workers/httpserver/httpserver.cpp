@@ -503,12 +503,16 @@ class HttpServer : public Worker {
         }
         // percent-decoding turns %2F into '/', so an encoded traversal arrives
         // here as a real ../ and the containment check below refuses it
-        auto cleaned = fs::path(root + "/" + req.path).lexically_normal().string();
-        if (cleaned.rfind(root + "/", 0) != 0 && cleaned != root) {
-            write(st, http::Response::text("path escapes the served root\n", 403), headOnly);
-            return;
+        auto rootPath = fs::path(root).lexically_normal();
+        auto resolved = (rootPath / fs::path(req.path).relative_path()).lexically_normal();
+        auto rootIt = rootPath.begin();
+        auto resolvedIt = resolved.begin();
+        for (; rootIt != rootPath.end(); ++rootIt, ++resolvedIt) {
+            if (resolvedIt == resolved.end() || *resolvedIt != *rootIt) {
+                write(st, http::Response::text("path escapes the served root\n", 403), headOnly);
+                return;
+            }
         }
-        fs::path resolved = cleaned;
         std::error_code ec;
         if (fs::is_directory(resolved, ec)) {
             resolved /= config.index.value;
@@ -642,7 +646,8 @@ public:
                 Raise("root does not exist or is not a directory: {}", config.root.value);
             }
             root = p.string();
-            while (root.size() > 1 && root.back() == '/') {
+            auto keep = std::max<size_t>(1, fs::path(root).root_path().string().size());
+            while (root.size() > keep && (root.back() == '/' || root.back() == '\\')) {
                 root.pop_back();
             }
         }

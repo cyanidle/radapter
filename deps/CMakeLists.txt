@@ -1,6 +1,13 @@
 CPMAddPackage("gh:cyanidle/describe@3.1")
 CPMAddPackage("gh:cyanidle/glua@2.1.1")
-CPMAddPackage("gh:fmtlib/fmt#11.0.2")
+CPMAddPackage(NAME fmt
+  GITHUB_REPOSITORY fmtlib/fmt
+  GIT_TAG 11.0.2
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  PATCHES
+    ./fmt-appender-iterator.patch
+)
 
 # argparse and efsw are only used by the executable (CLI parsing and file watching).
 if (NOT RADAPTER_SDK_ONLY)
@@ -647,6 +654,12 @@ else()
     )
     add_library(lightmodbus_iface INTERFACE)
     target_include_directories(lightmodbus_iface SYSTEM INTERFACE ${lightmodbus_SOURCE_DIR}/include)
+    if (MSVC)
+        # the headers default to GNU attributes MSVC does not know
+        target_compile_definitions(lightmodbus_iface INTERFACE
+            "LIGHTMODBUS_WARN_UNUSED="
+            "LIGHTMODBUS_ALWAYS_INLINE=__forceinline")
+    endif()
     radapter_alias(lightmodbus lightmodbus_iface)
     message(STATUS "radapter: lightmodbus <- fetched")
 endif()
@@ -691,6 +704,9 @@ if (NOT TARGET radapter::mqtt)
         WITH_UNIX_SOCKETS
         OPENSSL_API_COMPAT=0x10100000L
     )
+    # a static libmosquitto linked into the SDK: the headers must not declare
+    # dllimport on WIN32 or the definitions and the SDK's call sites break
+    target_compile_definitions(radapter_mosquitto PUBLIC LIBMOSQUITTO_STATIC)
     if (RADAPTER_FETCHED_SSL)
         # the fetched AWS-LC has no OpenSSL UI API (mosquitto uses it only for
         # engine-loaded keys, which are compiled out with OPENSSL_NO_ENGINE)

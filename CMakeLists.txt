@@ -5,6 +5,10 @@ project(radapter
     VERSION 3.0.2
 )
 
+if (WIN32)
+    add_compile_definitions(NOMINMAX)
+endif()
+
 include(cmake/get_cpm.cmake)
 include(cmake/warnings.cmake)
 include(cmake/Versioning.cmake)
@@ -245,7 +249,7 @@ namespace radapter::builtin::plugins {
 ${_plugin_table}}
 ")
 
-file(GLOB_RECURSE RADAPTER_SRC CONFIGURE_DEPENDS src/*.cpp)
+file(GLOB_RECURSE RADAPTER_SRC CONFIGURE_DEPENDS src/*.cpp src/*.c)
 file(GLOB_RECURSE RADAPTER_HEADERS CONFIGURE_DEPENDS src/*.h src/*.hpp include/*.hpp)
 list(FILTER RADAPTER_SRC EXCLUDE REGEX "src/(embed/embed_tool\\.cpp|plugin/(sql|can)/)")
 list(APPEND RADAPTER_SRC "${CMAKE_BINARY_DIR}/_info/builtin_plugins.cpp" ${RADAPTER_PLUGIN_SRC})

@@ -385,7 +385,12 @@ Loop::Id Loop::StartPoll(int fd, int events, PollFn cb)
     handle->owner = d;
     handle->cb = std::move(cb);
     handle->fd = fd;
+#ifdef _WIN32
+    // the caller passes the OS socket handle (curl, mosquitto, libpq), not a CRT fd
+    int rc = uv_poll_init_socket(&d->loop, &handle->h, static_cast<uv_os_sock_t>(fd));
+#else
     int rc = uv_poll_init(&d->loop, &handle->h, fd);
+#endif
     if (rc < 0) {
         delete handle;
         Raise("uv_poll_init({}) failed: {}", fd, uv_strerror(rc));

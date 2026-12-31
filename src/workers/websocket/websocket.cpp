@@ -237,6 +237,16 @@ static void reapFailedContext(std::shared_ptr<LwsCtx> const& state) {
     });
 }
 
+// lws defers a context destroy requested from inside its own service callback,
+// and resuming that path on a later call frees the vhosts while the wsies are
+// still pending their uv close; start the destroy outside the callback instead
+static thread_local int inLwsCallback = 0;
+
+struct LwsCallbackScope {
+    LwsCallbackScope() { ++inLwsCallback; }
+    ~LwsCallbackScope() { --inLwsCallback; }
+};
+
 static void shutdownContext(std::shared_ptr<LwsCtx>& state) {
     if (!state) return;
     if (state->ctx) {
@@ -245,8 +255,16 @@ static void shutdownContext(std::shared_ptr<LwsCtx>& state) {
             state->owner->server = nullptr;
             state->owner->client = nullptr;
         }
-        lws_context_destroy(state->ctx);
-        scheduleReap(state);
+        if (inLwsCallback) {
+            auto kept = state;
+            state->loop->Post([kept] {
+                lws_context_destroy(kept->ctx);
+                scheduleReap(kept);
+            });
+        } else {
+            lws_context_destroy(state->ctx);
+            scheduleReap(state);
+        }
     }
     state.reset();
 }
@@ -678,6 +696,7 @@ private:
 };
 
 static int lwsCallback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t len) {
+    LwsCallbackScope scope;
     auto* session = static_cast<Session*>(user);
     if (reason == LWS_CALLBACK_WSI_DESTROY) {
         if (session) {

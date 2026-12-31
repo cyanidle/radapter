@@ -20,6 +20,14 @@ else()
 endif()
 
 if (radapter_use_fetched_ssl)
+    # aws-lc assembles x64 on Windows through nasm; without it fall back to its
+    # portable C implementations instead of failing the configure
+    if (WIN32)
+        find_program(RADAPTER_NASM_EXECUTABLE nasm)
+        if (NOT RADAPTER_NASM_EXECUTABLE)
+            set(OPENSSL_NO_ASM ON CACHE BOOL "fetched TLS stack without assembly" FORCE)
+        endif()
+    endif()
     # aws-lc reads the cache-level ENABLE_CLANG_TIDY and points clang-tidy at a .clang-tidy
     # the slim tree does not ship
     set(ENABLE_CLANG_TIDY OFF)
@@ -59,6 +67,29 @@ if (radapter_use_fetched_ssl)
     set(HAVE_AWSLC 1)
     set(OPENSSL_FOUND TRUE)
     set(OPENSSL_VERSION "1.1.1")
+    # find_package(OpenSSL) in a dependency (hiredis, curl) must resolve to the
+    # targets above; a package manager's OpenSSL config (conan) would take
+    # priority in config mode and extend those targets with its own libraries.
+    set(_ssl_config_dir ${CMAKE_BINARY_DIR}/_deps/openssl-config)
+    file(MAKE_DIRECTORY ${_ssl_config_dir})
+    file(WRITE ${_ssl_config_dir}/OpenSSLConfig.cmake
+"set(OpenSSL_FOUND TRUE)
+set(OPENSSL_FOUND TRUE)
+set(OpenSSL_VERSION \"${OPENSSL_VERSION}\")
+set(OPENSSL_VERSION \"${OPENSSL_VERSION}\")
+set(OpenSSL_INCLUDE_DIR \"${small_aws_lc_SOURCE_DIR}/include\")
+set(OPENSSL_INCLUDE_DIR \"${small_aws_lc_SOURCE_DIR}/include\")
+set(OPENSSL_LIBRARIES OpenSSL::SSL OpenSSL::Crypto)
+set(OPENSSL_SSL_LIBRARY OpenSSL::SSL)
+set(OPENSSL_CRYPTO_LIBRARY OpenSSL::Crypto)
+# conan's Qt config names the package target of its own OpenSSL build; that
+# Qt carries OpenSSL inside its DLLs, so an empty target satisfies the link
+# interface without pulling in a second OpenSSL.
+if (NOT TARGET openssl::openssl)
+    add_library(openssl::openssl INTERFACE IMPORTED GLOBAL)
+endif()
+")
+    set(OpenSSL_DIR ${_ssl_config_dir})
     message(STATUS "radapter: ssl <- fetched (small-aws-lc)")
 endif()
 

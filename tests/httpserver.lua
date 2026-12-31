@@ -176,7 +176,7 @@ after(200, function()
     -- dot segments before sending), so what actually reaches a server with
     -- the escape intact is the percent-encoded slash — and that must be the
     -- 403 branch, not a lookup that could reach the marker file outside root.
-    local t = http:Get("/..%2F" .. marker:match("([^/]+)$")):await()
+    local t = http:Get("/..%2F" .. marker:match("([^/\\]+)$")):await()
     assert(t.status == 403, "traversal must be rejected with 403: " .. tostring(t.status))
     assert(t.body and t.body:find("escapes the served root", 1, true),
         "traversal body: " .. tostring(t.body))

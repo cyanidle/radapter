@@ -161,7 +161,7 @@ struct StdioWorker::State : std::enable_shared_from_this<State> {
 
     static uv_os_sock_t AsSocket(int fd) {
 #ifdef _WIN32
-        return reinterpret_cast<uv_os_sock_t>(_get_osfhandle(fd));
+        return static_cast<uv_os_sock_t>(_get_osfhandle(fd));
 #else
         return fd;
 #endif

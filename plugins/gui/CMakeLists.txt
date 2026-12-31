@@ -102,6 +102,27 @@ target_compile_definitions(${_target} PRIVATE RADAPTER_GUI_PLUGIN_NAME="${_targe
 target_link_libraries(${_target} PRIVATE
     Qt${_gui_qt}::Core Qt${_gui_qt}::Gui Qt${_gui_qt}::Qml Qt${_gui_qt}::Quick Qt${_gui_qt}::Widgets)
 
+# a relocated Qt keeps its QML modules in <prefix>/qml next to bin/, while the
+# build tree's executable directory is elsewhere: the tests need the import path
+set(_qt_qml_dir "")
+if (DEFINED qt_PACKAGE_FOLDER_RELEASE AND EXISTS "${qt_PACKAGE_FOLDER_RELEASE}/qml")
+    set(_qt_qml_dir "${qt_PACKAGE_FOLDER_RELEASE}/qml")
+else()
+    get_target_property(_qt_core_loc Qt${_gui_qt}::Core IMPORTED_LOCATION)
+    if (NOT _qt_core_loc)
+        get_target_property(_qt_core_loc Qt${_gui_qt}::Core IMPORTED_LOCATION_RELEASE)
+    endif()
+    if (_qt_core_loc AND NOT _qt_core_loc MATCHES "-NOTFOUND$")
+        get_filename_component(_qt_prefix "${_qt_core_loc}" DIRECTORY)
+        get_filename_component(_qt_prefix "${_qt_prefix}" DIRECTORY)
+        if (EXISTS "${_qt_prefix}/qml")
+            set(_qt_qml_dir "${_qt_prefix}/qml")
+        endif()
+    endif()
+endif()
+set(RADAPTER_QT_QML_IMPORT_DIR "${_qt_qml_dir}" PARENT_SCOPE)
+message(STATUS "radapter: Qt QML import dir: ${_qt_qml_dir}")
+
 if (UNIX AND NOT RADAPTER_SDK_ONLY)
     set(_tests ${PROJECT_SOURCE_DIR}/tests)
     add_test(NAME qml_relative_gui

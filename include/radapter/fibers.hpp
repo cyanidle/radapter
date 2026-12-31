@@ -66,7 +66,7 @@ public:
 private:
     friend struct FiberPool;
     Fiber(FiberPool* pool);
-    friend void Await(fut::Future<void> signal);
+    friend void RADAPTER_API Await(fut::Future<void> signal);
     struct Impl;
     std::unique_ptr<Impl> d;
 };

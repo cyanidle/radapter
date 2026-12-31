@@ -391,14 +391,17 @@ void Instance::Log(LogLevel lvl, const char *cat, fmt::string_view fmt, fmt::for
         record.Set("msg", Value::From(L, string_view(msg)));
         record.Set("category", Value::From(L, string_view(cat)));
         d->insideLogHandler = true;
-        auto cleanup = [this]{
-            d->insideLogHandler = false;
-        };
-        Fibers()->Run([drop = defer{cleanup}, self = std::move(handler), record, inst = this](Fiber*) {
+        auto started = std::make_shared<bool>(false);
+        Fibers()->Run([self = std::move(handler), record, inst = this, started](Fiber*) {
+            *started = true;
+            defer cleanup([inst]{ inst->d->insideLogHandler = false; });
             self.Call({record}, [inst](std::string_view err) {
                 inst->Error("log handler", "Uncaught error:\n\t{}", err);
             });
         });
+        if (!*started) {
+            d->insideLogHandler = false;
+        }
     }
 } catch (std::exception& e) {
     fprintf(stderr, "Error in Log(): %s\n", e.what());

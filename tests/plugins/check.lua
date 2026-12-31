@@ -44,17 +44,19 @@ elseif mode == "load" then
 else
     local ok, err = pcall(load_plugin, name)
     assert(not ok, "Unexpectedly loaded " .. name)
-    assert(err:find("Could not load " .. name .. " => ", 1, true), err)
+    local function norm(p) return (p:gsub("\\", "/")) end
+    local normErr = norm(err)
+    assert(normErr:find("Could not load " .. name .. " => ", 1, true), err)
     if mode == "missing" then
         for _, dir in ipairs { "/usr/lib/radapter/plugins", exe_dir, exe_dir .. "/plugins" } do
-            assert(err:find(dir .. "/" .. name .. " => ", 1, true), err)
+            assert(normErr:find(norm(dir) .. "/" .. name .. " => ", 1, true), err)
         end
     elseif mode == "invalid" then
         -- found a real library that is not a radapter plugin
-        assert(err:find("no radapter plugin metadata", 1, true), err)
+        assert(normErr:find("no radapter plugin metadata", 1, true), err)
     elseif mode == "explicit_missing" then
-        assert(not err:find("/usr/lib/radapter/plugins/", 1, true), err)
-        assert(not err:find(exe_dir .. "/plugins/", 1, true), err)
+        assert(not normErr:find("/usr/lib/radapter/plugins/", 1, true), err)
+        assert(not normErr:find(norm(exe_dir) .. "/plugins/", 1, true), err)
     else
         error("Unknown mode: " .. mode)
     end
