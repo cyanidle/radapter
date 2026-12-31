@@ -379,10 +379,10 @@ function sleep(ms) end
 ---rejects with "timeout of <ms>" when it does not settle within `timeout`
 ---milliseconds. Raises on a non-awaitable or a non-number/negative timeout.
 ---@generic T
----@param awaitable promise<T>
 ---@param timeout number
+---@param awaitable promise<T>
 ---@return promise<T>
-function with_timeout(awaitable, timeout) end
+function with_timeout(timeout, awaitable) end
 
 ---@class logging
 ---@overload fun(msg: string)

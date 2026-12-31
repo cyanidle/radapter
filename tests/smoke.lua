@@ -171,7 +171,7 @@ log.set_handler(function(msg)
 end)
 
 spawn(function() error("boom_unhandled") end)
-with_timeout(promise(function() end), 50)
+with_timeout(50, promise(function() end))
 
 local p = spawn(function() error("boom_handled") end)
 p(function(res, err)

@@ -146,7 +146,7 @@ wait_for("subscribe callback", function() return sub_cb == 1 end)
 local watcher = MqttClient { url = URL, format = "text" }
 connected(watcher)
 local got_will = match_msg(watcher, function(m) return m["status/dead"] ~= nil end)
-assert(with_timeout(watcher:Subscribe("status/dead", 1), 3000):await() == 1)
+assert(with_timeout(3000, watcher:Subscribe("status/dead", 1)):await() == 1)
 local dead = Process {
     program = app_info().executable,
     merge_stderr = true,
@@ -157,12 +157,12 @@ local dead = Process {
         log.info("WILLCLIENT READY")
     ]], URL) },
 }
-local dead_ready, dead_err = with_timeout(match_msg(dead, function(m)
+local dead_ready, dead_err = with_timeout(3000, match_msg(dead, function(m)
     return m.stdout and m.stdout:find("WILLCLIENT READY", 1, true)
-end), 3000):await()
+end)):await()
 assert(dead_ready, "the will client did not connect: " .. tostring(dead_err))
 dead:Kill()
-local wm, werr = with_timeout(got_will, 3000):await()
+local wm, werr = with_timeout(3000, got_will):await()
 assert(wm ~= nil and wm["status/dead"] == "offline",
     "will: " .. tostring(werr or tostring(wm and wm["status/dead"])))
 
