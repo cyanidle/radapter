@@ -10,6 +10,20 @@ if (WIN32)
 endif()
 
 include(cmake/get_cpm.cmake)
+# Strawberry Perl's GNU patch 2.5.9 is first on PATH on some Windows setups and
+# aborts on the dependency patches; Git for Windows ships a current GNU patch.
+if (CMAKE_HOST_WIN32 AND NOT PATCH_EXECUTABLE)
+    find_package(Git QUIET)
+    if (GIT_EXECUTABLE)
+        get_filename_component(_git_bin "${GIT_EXECUTABLE}" DIRECTORY)
+        get_filename_component(_git_root "${_git_bin}" DIRECTORY)
+        find_program(RADAPTER_GIT_PATCH patch HINTS "${_git_root}/usr/bin" NO_DEFAULT_PATH)
+        if (RADAPTER_GIT_PATCH)
+            set(PATCH_EXECUTABLE "${RADAPTER_GIT_PATCH}" CACHE FILEPATH
+                "patch program used for CPM PATCHES")
+        endif()
+    endif()
+endif()
 include(cmake/warnings.cmake)
 include(cmake/Versioning.cmake)
 
