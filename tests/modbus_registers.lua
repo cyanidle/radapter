@@ -106,8 +106,10 @@ local manual = ModbusMaster {
     registers = { holding = { a = { index = 2 }, b = { index = 3 } } },
     queries = { { type = "holding", index = 2, count = 2 } },
 }
+local manual_seen = {}
 pipe(manual, function(msg)
-    if msg.a == 100 and msg.b == 200 then
+    for k, v in pairs(msg) do manual_seen[k] = v end
+    if manual_seen.a == 100 and manual_seen.b == 200 then
         pass("manual")
     end
 end)

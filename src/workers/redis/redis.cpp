@@ -344,6 +344,36 @@ public:
                 nextRead();
             });
     }
+    // "$" is resolved by the server per command, so re-issuing a blocked
+    // XREAD with it would skip entries written between two block windows;
+    // anchor to the last existing id once instead.
+    void resolveTopAndRead() {
+        read_client->Execute({"XREVRANGE", config.stream_key, "+", "-", "COUNT", "1"})
+            .AtLastSync([this](Result<Value> res) noexcept {
+                if (stopping) {
+                    return;
+                }
+                try {
+                    lastId = "0-0";
+                    auto v = res.get();
+                    if (v.IsTable() && v.Size() > 0) {
+                        auto entry = v.At(1);
+                        if (entry.IsList() && entry.Size() > 0) {
+                            auto id = fieldString(entry.At(1));
+                            if (!id.empty()) {
+                                lastId = std::move(id);
+                            }
+                        }
+                    }
+                    nextRead();
+                } catch (std::exception& e) {
+                    Error("Could not get last stream id: {}", e.what());
+                    lastId = "$";
+                    nextRead();
+                }
+            });
+    }
+
     Stream(StreamConfig conf, Instance* inst) :
         Worker(inst,
                EnsureName(conf, fmt::format("{}:{}/{}", conf.host.value, conf.port.value,
@@ -366,13 +396,11 @@ public:
                 }
                 if (config.start_from == persistent_id) {
                     loadIdAndRead();
-                } else {
-                    if (config.start_from == start) {
-                        lastId = "0-0";
-                    } else {
-                        lastId = "$";
-                    }
+                } else if (config.start_from == start) {
+                    lastId = "0-0";
                     nextRead();
+                } else {
+                    resolveTopAndRead();
                 }
             };
             read_client->Start();

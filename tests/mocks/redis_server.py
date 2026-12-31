@@ -3,7 +3,7 @@
 
 Implements just enough of the protocol for the RedisCache and RedisStream
 workers: hashes (HMSET/HGETALL plus keyspace keyevent notifications), strings
-(GET/SET), streams (XADD/XREAD with BLOCK), PSUBSCRIBE/SUBSCRIBE/PUBLISH,
+(GET/SET), streams (XADD/XREAD with BLOCK, XREVRANGE), PSUBSCRIBE/SUBSCRIBE/PUBLISH,
 SELECT, CONFIG GET/SET, PING and QUIT, and a scripted FAIL error for the error
 paths. Everything lives in memory; the process is killed with the test.
 """
@@ -183,6 +183,25 @@ def xadd(args):
     return eid
 
 
+def xrevrange(args):
+    if len(args) < 4:
+        raise Err("ERR wrong number of arguments for 'xrevrange'")
+    key, end, start = args[1], args[2], args[3]
+    count = None
+    if len(args) >= 6 and args[4].upper() == 'COUNT':
+        count = int(args[5])
+    low = (0, 0) if start == '-' else id_of(start)
+    high = (1 << 62, 0) if end == '+' else id_of(end)
+    out = []
+    for eid, fields in reversed(streams.get(key, [])):
+        v = id_of(eid)
+        if low <= v <= high:
+            out.append([eid, fields])
+            if count is not None and len(out) >= count:
+                break
+    return out
+
+
 def dispatch(cmd, args, writer):
     if cmd == 'PING':
         return Status('PONG')
@@ -256,6 +275,8 @@ def dispatch(cmd, args, writer):
         return xadd(args)
     if cmd == 'XREAD':
         return xread(args)
+    if cmd == 'XREVRANGE':
+        return xrevrange(args)
     if cmd == 'ECHO':
         return Status(args[1]) if len(args) > 1 else Status('')
     raise Err("ERR unknown command '%s'" % cmd.lower())

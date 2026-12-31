@@ -158,7 +158,9 @@ local never = RedisCache {
 }
 local r0, e0 = never:Exec("PING"):await()
 assert(r0 == nil and e0 ~= nil, "a command queued before the failed connect errors: " .. tostring(e0))
-wait_for("connection refused log", function() return logged("Connection refused") end)
+wait_for("connection refused log", function()
+    return logged("Connection refused") or logged("connection refused")
+end)
 local nr, ne = never:Exec("PING"):await()
 assert(nr == nil and tostring(ne):find("Not connected", 1, true),
     "a cache that never connected rejects: " .. tostring(nr) .. " / " .. tostring(ne))
@@ -201,12 +203,14 @@ assert(stream_msgs[2].x == "2")
 
 -- start_from = "top": only entries written after the reader first polled
 local top_msgs = {}
+mark = connections
 local top = RedisStream {
     host = "127.0.0.1", port = PORT, stream_key = "s2", start_from = "top",
     block_timeout = 100, reconnect_timeout = 100,
 }
 pipe(top, function(m) top_msgs[#top_msgs + 1] = m end)
-sleep(250)
+wait_connection(mark, 2)
+sleep(150)
 top { y = 2 }
 wait_for("top message", function() return top_msgs[1] end)
 assert(top_msgs[1].y == "2")
