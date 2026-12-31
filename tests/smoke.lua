@@ -153,6 +153,7 @@ pass("top_level_await")
 -- spawn: a discarded failing promise must be reported as an error;
 -- a subscribed one must reach its callback and NOT be reported
 local unhandled_seen = false
+local timeout_unhandled_seen = false
 local handled_misreported = false
 local handled_ok = false
 
@@ -161,12 +162,16 @@ log.set_handler(function(msg)
     if text:find("boom_unhandled") then
         unhandled_seen = true
     end
+    if text:find("Unhandled") and text:find("timeout of 50") then
+        timeout_unhandled_seen = true
+    end
     if text:find("Unhandled") and text:find("boom_handled") then
         handled_misreported = true
     end
 end)
 
 spawn(function() error("boom_unhandled") end)
+with_timeout(promise(function() end), 50)
 
 local p = spawn(function() error("boom_handled") end)
 p(function(res, err)
@@ -179,6 +184,7 @@ after(300, function()
     assert(handled_ok, "handled async error must reach subscriber")
     assert(not handled_misreported, "handled async error must not be reported as unhandled")
     assert(unhandled_seen, "unhandled async error must be reported")
+    assert(timeout_unhandled_seen, "an unawaited with_timeout rejection must be reported")
     pass("async_unhandled")
 end)
 

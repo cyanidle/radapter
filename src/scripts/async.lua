@@ -220,3 +220,31 @@ function match_msg(source, filter)
         end)
     end)
 end
+
+---Attach a timeout to an awaitable: resolves with the awaitable's result, or
+---rejects with "timeout of <ms>" when it has not settled within `timeout`
+---milliseconds. The timer is stopped once the awaitable settles.
+---@generic T
+---@param awaitable promise<T>
+---@param timeout number
+---@return promise<T>
+function with_timeout(awaitable, timeout)
+    if not is_callable(awaitable) then
+        error("with_timeout(): promise expected, got " .. type(awaitable), 2)
+    end
+    if type(timeout) ~= "number" then
+        error("with_timeout(): timeout: number expected, got " .. type(timeout), 2)
+    end
+    if timeout < 0 then
+        error("with_timeout(): negative timeout passed: " .. tostring(timeout), 2)
+    end
+    return promise(function(done)
+        local timer = after(timeout, function ()
+            done(nil, fmt("timeout of {}", timeout))
+        end)
+        awaitable(function (res, err)
+            timer:Stop()
+            done(res, err)
+        end)
+    end)
+end

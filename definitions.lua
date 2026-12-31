@@ -375,6 +375,15 @@ function promisify(fn) end
 ---@param ms number
 function sleep(ms) end
 
+---Attach a timeout to an awaitable: resolves with the awaitable's result, or
+---rejects with "timeout of <ms>" when it does not settle within `timeout`
+---milliseconds. Raises on a non-awaitable or a non-number/negative timeout.
+---@generic T
+---@param awaitable promise<T>
+---@param timeout number
+---@return promise<T>
+function with_timeout(awaitable, timeout) end
+
 ---@class logging
 ---@overload fun(msg: string)
 ---@overload fun(fmt: string, ...)
