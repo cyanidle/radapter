@@ -14,7 +14,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # scripts/release.sh pushes main and then the tag: a branch push waits a
+  # minute and skips the build when a tag points at its commit, so a release
+  # builds once (the tag run) instead of twice.
+  guard:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.debounce.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Skip a branch build followed by a tag
+        id: debounce
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF_TYPE" != "branch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tagged() {
+            git ls-remote --tags origin | awk -v sha="$GITHUB_SHA" '$1 == sha { found = 1 } END { exit !found }'
+          }
+          if ! tagged; then
+            sleep 60
+          fi
+          if tagged; then
+            echo "a tag points at $GITHUB_SHA; skipping the branch build" >&2
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: guard
+    if: needs.guard.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +82,8 @@ jobs:
         run: ctest --test-dir build-ci --output-on-failure --timeout 300 -j"$(nproc)"
 
   dist:
+    needs: guard
+    if: needs.guard.outputs.run == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
