@@ -117,7 +117,13 @@ cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow run
 files land in `out/` under their release names, unstripped:
 `radapter-linux-{x86_64,aarch64}` (static musl, mimalloc),
 `libradapter_qt{6,5}-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
-The ROS 2 plugin is a project of its own and not part of the distributions.
+A `windows` job (tags and manual dispatch — Qt 6 and LuaJIT are built from conan
+sources on the runner) runs
+`scripts/build-windows.ps1 -Pack` on `windows-2022` with conan and WiX 5 and publishes
+`radapter-<version>-windows-x86_64.msi` (the Qt GUI is an optional installer feature);
+the conan cache (`~/.conan2`, `~/cc`) is cached between runs. `publish` needs `test`,
+`dist` and `windows`. The ROS 2 plugin is a project of its own and not part of the
+distributions.
 
 - `scripts/Dockerfile.static` — fully static musl/Alpine libstdc++/solo executable,
   built on ubuntu:24.04 with clang-21; the Alpine sysroot comes from `alpine:3.22` apk

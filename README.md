@@ -169,7 +169,10 @@ the binaries as a workflow artifact and publishes them in a GitHub release
 bumps the version (default: current patch + 1), commits on `main`, tags
 `v<version>` and pushes both. One matrix job per
 target and architecture; the Docker layer cache and the CPM source cache are
-kept in the GitHub Actions cache (`DOCKER_CACHE=gha`). The files land in `out/`
+kept in the GitHub Actions cache (`DOCKER_CACHE=gha`). On a tag a `windows` job
+(`windows-2022`, conan + WiX 5, Qt 6 and LuaJIT built from conan sources, the
+conan cache kept in the Actions cache) runs `scripts/build-windows.ps1 -Pack`
+and adds the MSI to the same release. The files land in `out/`
 directly under their release names, unstripped:
 
 | Artifact | Contents | Build environment |
@@ -177,6 +180,7 @@ directly under their release names, unstripped:
 | `radapter-linux-x86_64`, `radapter-linux-aarch64` | fully static executable (musl + Alpine static libstdc++ + solo, static-pie, mimalloc) | `scripts/Dockerfile.static` (ubuntu:24.04, clang 21) |
 | `libradapter_qt6-linux-x86_64.so`, `libradapter_qt6-linux-aarch64.so`, `libradapter_qt5-linux-x86_64.so`, `libradapter_qt5-linux-aarch64.so` | Qt GUI runtime plugins (Qt6 and Qt5) | `scripts/Dockerfile.gui` (qt6: ubuntu:22.04, glibc 2.35, Qt 6.2; qt5: ubuntu:20.04, glibc 2.31, Qt 5.12) |
 | `libradapter_pq-linux-x86_64.so`, `libradapter_pq-linux-aarch64.so` | libpq SQL backend runtime plugin | `scripts/Dockerfile.libpq` (ubuntu:20.04, glibc 2.31, clang 21 + libstdc++) |
+| `radapter-<version>-windows-x86_64.msi` | Windows installer: the engine, SDK, LuaJIT and the MSVC runtime, plus the Qt GUI plugin and its Qt runtime as an optional feature | `scripts/build-windows.ps1 -Pack` (windows-2022, MSVC 2022, conan, WiX 5) |
 
 Plugins are found by the metadata embedded in their file (type, name,
 architecture, ABI minor), so the file names are free to carry the distribution

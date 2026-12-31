@@ -36,6 +36,10 @@ $buildDir = Join-Path $root "build/$BuildType"
 $preset = "conan-$($BuildType.ToLower())"
 
 $conanHome = if ($env:CONAN_HOME) { $env:CONAN_HOME } else { Join-Path $env:USERPROFILE '.conan2' }
+if (-not (Test-Path (Join-Path $conanHome 'profiles/default'))) {
+    & conan profile detect
+    if ($LASTEXITCODE -ne 0) { throw "conan profile detect failed ($LASTEXITCODE)" }
+}
 $defaultStorage = Join-Path $conanHome 'p'
 if (-not $ConanStorage) {
     if ($defaultStorage.Length -le 24) {
@@ -49,6 +53,7 @@ if (-not $ConanStorage) {
 $conanArgs = @(
     'install', '.',
     '-s', "build_type=$BuildType",
+    '-s', 'compiler.cppstd=17',
     '-o', "&:gui=$(if ($NoGui) { 'False' } else { 'True' })",
     '-o', '&:pq=False',
     '-d', 'scripts/conan_deploy',

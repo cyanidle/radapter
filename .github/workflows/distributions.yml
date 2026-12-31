@@ -121,8 +121,53 @@ jobs:
             out/libradapter_*-linux-*.so
           if-no-files-found: error
 
+  # Qt 6 and LuaJIT are built from conan sources here (~30 min on a runner), so
+  # the Windows MSI is built for tags only.
+  windows:
+    needs: guard
+    if: needs.guard.outputs.run == 'true' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.conan2
+            ~/cc
+          key: conan-windows-${{ hashFiles('conanfile.py') }}
+          restore-keys: conan-windows-
+
+      - name: Install conan and WiX
+        shell: pwsh
+        run: |
+          python -m pip install "conan==2.10.1"
+          dotnet tool install --global wix --version 5.0.1
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.1
+
+      - name: Build and package
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -Pack
+
+      - name: Stage the MSI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem build/Release/radapter-*-windows-*.msi | Copy-Item -Destination out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: out/radapter-*-windows-*.msi
+          if-no-files-found: error
+
   publish:
-    needs: [dist, test]
+    needs: [dist, test, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
@@ -171,6 +216,7 @@ jobs:
           path: |
             out/radapter-linux-*
             out/libradapter_*-linux-*.so
+            out/radapter-*-windows-*.msi
           if-no-files-found: error
 
       - name: Publish release
@@ -180,3 +226,4 @@ jobs:
           files: |
             out/radapter-linux-*
             out/libradapter_*-linux-*.so
+            out/radapter-*-windows-*.msi
