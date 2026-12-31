@@ -7,8 +7,6 @@
 -- config/argument error paths. Self-checking; skipped when mosquitto is not
 -- installed.
 
-local os = require "os"
-
 local PY = require("mocks.tools").python_with({ "mosquitto", "mosquitto_passwd" })
 if not PY then
     log.info("mqtt SKIPPED (mosquitto is not installed)")
@@ -141,24 +139,32 @@ dyn:Subscribe("dyn/sub", 1, function(granted) sub_cb = granted end)
 wait_for("subscribe callback", function() return sub_cb == 1 end)
 
 -- will: the broker publishes it when a connection dies without DISCONNECT.
--- keep_alive=2 makes mosquitto drop a silent client after 3 s, so block the
--- event loop (no PINGREQ) and let the broker publish the will.
-local dead = MqttClient {
-    url = URL,
-    format = "json",
-    keep_alive = 2,
-    reconnect_timeout = 60000,
-    will = { topic = "status/dead", payload = "offline", qos = 1 },
-}
-connected(dead)
+-- The will client is a child radapter process killed outright, so the
+-- connection drops at once; leaving it to a keepalive timeout would race the
+-- broker's keepalive scan (mosquitto 2.0.x scans every 5 s) against the
+-- client's own PINGREQ once the loop is free to run again.
 local watcher = MqttClient { url = URL, format = "text" }
 connected(watcher)
 local got_will = match_msg(watcher, function(m) return m["status/dead"] ~= nil end)
-assert(watcher:Subscribe("status/dead", 1):await() == 1)
-local t0 = os.clock()
-while os.clock() - t0 < 4.5 do end
-local wm = got_will:await()
-assert(wm["status/dead"] == "offline", "will: " .. tostring(wm["status/dead"]))
+assert(with_timeout(watcher:Subscribe("status/dead", 1), 3000):await() == 1)
+local dead = Process {
+    program = app_info().executable,
+    merge_stderr = true,
+    arguments = { "-e", string.format([[
+        local w = MqttClient { url = %q, format = "json",
+            will = { topic = "status/dead", payload = "offline", qos = 1 } }
+        match_msg(w.events, function(e) return e.state == "ConnectedState" end):await()
+        log.info("WILLCLIENT READY")
+    ]], URL) },
+}
+local dead_ready, dead_err = with_timeout(match_msg(dead, function(m)
+    return m.stdout and m.stdout:find("WILLCLIENT READY", 1, true)
+end), 3000):await()
+assert(dead_ready, "the will client did not connect: " .. tostring(dead_err))
+dead:Kill()
+local wm, werr = with_timeout(got_will, 3000):await()
+assert(wm ~= nil and wm["status/dead"] == "offline",
+    "will: " .. tostring(werr or tostring(wm and wm["status/dead"])))
 
 -- reconnect after the broker restarts, and the subscriptions come back
 local rc = MqttClient { url = URL, format = "json", reconnect_timeout = 100,

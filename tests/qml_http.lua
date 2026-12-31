@@ -37,9 +37,9 @@ http:Route("/", page:CreateHttpHandler())
 
 -- a shell page hosting panels: ?panel=<name> shows one of them, quoted as a JS string
 local shell = QmlPage { url = path, views = { nav = "nav" } }
-local shellHttp = HttpServer { port = PORT + 1 }
+local shellHttp = HttpServer { port = PORT + 2 }
 shellHttp:Route("/", shell:CreateHttpHandler())
-local shellClient = Http { base_url = "http://127.0.0.1:" .. (PORT + 1), response_format = "text" }
+local shellClient = Http { base_url = "http://127.0.0.1:" .. (PORT + 2), response_format = "text" }
 
 local client = Http { base_url = "http://127.0.0.1:" .. PORT, response_format = "text" }
 
