@@ -121,10 +121,40 @@ jobs:
             out/libradapter_*-linux-*.so
           if-no-files-found: error
 
-  # Runs beside `test` on every build. The first run builds Qt 6 and LuaJIT from
-  # conan sources (~30 min); the conan cache makes the later ones short.
-  windows:
+  # The conan dependencies (Qt 6 and LuaJIT built from sources on the first run)
+  # are a job of their own: the cache is saved when it succeeds, so a failed
+  # build or test run does not throw the ~hour-long Qt build away.
+  windows-deps:
     needs: guard
+    if: needs.guard.outputs.run == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.conan2
+            ~/cc
+          key: conan-windows-${{ hashFiles('conanfile.py') }}
+          restore-keys: conan-windows-
+
+      - name: Install conan
+        shell: pwsh
+        run: python -m pip install "conan==2.10.1"
+
+      - name: Install the conan dependencies
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -DepsOnly
+
+  # Runs beside `test` on every build; the conan cache makes it short once
+  # windows-deps has populated it.
+  windows:
+    needs: [guard, windows-deps]
     if: needs.guard.outputs.run == 'true'
     runs-on: windows-2022
     steps:

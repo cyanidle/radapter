@@ -12,6 +12,9 @@ runtime DLLs next to radapter.exe (scripts/conan_deploy.py) and runs the tests.
 ./scripts/build-windows.ps1 -NoGui -NoTests
 ./scripts/build-windows.ps1 -Pack
 
+.PARAMETER DepsOnly
+Build the conan dependencies and generate the toolchain, then stop.
+
 .PARAMETER ConanStorage
 Folder for the conan package cache. MSVC cannot open an include path longer
 than 259 characters and the Qt build's moc includes reach 235 characters below
@@ -26,7 +29,8 @@ param(
     [string]$ConanStorage = '',
     [switch]$Fresh,
     [switch]$NoTests,
-    [switch]$Pack
+    [switch]$Pack,
+    [switch]$DepsOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -67,6 +71,9 @@ if ($ConanStorage -ne $defaultStorage) {
 
 & conan @conanArgs
 if ($LASTEXITCODE -ne 0) { throw "conan install failed ($LASTEXITCODE)" }
+if ($DepsOnly) {
+    return
+}
 
 $conanbuild = Join-Path $buildDir 'generators/conanbuild.bat'
 $envDump = & cmd /c "`"$conanbuild`" >nul && set"
