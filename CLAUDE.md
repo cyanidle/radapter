@@ -84,6 +84,8 @@ runner plus `ctest`) and the `dist` matrix (one docker build per target and arch
 on a push to `main` `dist` is a test build with no artifacts, on a `v*` tag it uploads
 its artifacts and the `publish` job (needs `test` and `dist`) collects them into a
 `radapter-distributions` workflow artifact and a GitHub release with the binaries (the
+release body lists the non-merge commit subjects since the previous `v*` tag, excluding
+the version-bump commit; the
 tag must match
 `project(radapter VERSION ...)` in CMakeLists.txt — `scripts/version.sh` prints it, the
 CI tag job compares them). `scripts/release.sh [X.Y.Z]` cuts a release: bumps the version

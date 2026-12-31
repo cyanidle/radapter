@@ -126,6 +126,36 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate release notes from the commits since the previous tag
+        run: |
+          set -euo pipefail
+          previous="$(git tag --list 'v*' --sort=-v:refname | grep -vxF "$GITHUB_REF_NAME" | head -1 || true)"
+          if [ -n "$previous" ]; then
+            heading="Changes since $previous"
+            range="$previous..$GITHUB_REF_NAME"
+          else
+            heading="Changes"
+            range="$GITHUB_REF_NAME"
+          fi
+          log="$(mktemp)"
+          git log --no-merges --pretty=format:'- %s' "$range" > "$log"
+          bullets="$(grep -vE '^- release v[0-9]+\.[0-9]+\.[0-9]+$' "$log" || true)"
+          rm -f "$log"
+          {
+            echo "## $heading"
+            echo
+            if [ -n "$bullets" ]; then
+              printf '%s\n' "$bullets"
+            else
+              echo "- no user-facing changes"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
       - uses: actions/download-artifact@v4
         with:
           pattern: "*"
@@ -146,6 +176,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           files: |
             out/radapter-linux-*
             out/libradapter_*-linux-*.so
