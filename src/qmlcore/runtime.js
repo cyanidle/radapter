@@ -220,15 +220,14 @@
     this._define(field);
     var value = this[field];
     var out = [];
-    var push = function(row) {
-      out.push(row && typeof row === "object" && !Array.isArray(row) ? row : { value: row });
+    var asRow = function(raw) {
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : { value: raw };
     };
     if (Array.isArray(value)) {
-      for (var i = 0; i < value.length; i++) push(value[i]);
+      for (var i = 0; i < value.length; i++) out.push(asRow(value[i]));
     } else if (value && typeof value === "object") {
       for (var k in value) {
-        var raw = value[k];
-        var row = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : { value: raw };
+        var row = asRow(value[k]);
         if (!("key" in row)) {
           var copy = {};
           for (var f in row) copy[f] = row[f];

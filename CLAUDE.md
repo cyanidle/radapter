@@ -617,9 +617,12 @@ in the tree** (the root node's path is empty → flat messages):
   model, and a field a row has that no other had is just a new role. Without `keyField`
   the index is the identity. The model owns its field once created: everything pushed
   under it goes through the model (an empty list clears it), `rows()` on a key that
-  already arrived as a map adopts that map (and replaces the child node), `rows()` again
-  with another `keyField` warns and keeps the first. The browser runtime's `Node.rows`
-  returns a plain array instead (its repeater rebuilds) and adds the same `key` field.
+  already arrived as a map adopts that map (the child node it replaces is left orphaned
+  and unused), `rows()` again with another `keyField` warns and keeps the first. The
+  model is fed from inbound pushes only: a QML whole-field write still emits through
+  `updateValue`, a write into a row is the caller's `send`. The browser runtime's
+  `Node.rows` returns a plain array instead (its repeater rebuilds) and adds the same
+  `key` field.
 - **Events** — the second channel: `view:event(payload)` from Lua arrives on the node's
   `event(payload)` signal and never enters the state tree; `branch.send(msg)` goes out and
   `branch.received(msg)` carries state to QML. `send` wraps `msg` in the node's path and

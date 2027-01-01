@@ -136,7 +136,6 @@ private:
         QVector<int> changed;
         int const n = int(std::min(_rows.size(), next.size()));
         for (int i = 0; i < n; ++i) {
-            adoptRoles(next[size_t(i)]);
             if (_rows[size_t(i)].key != next[size_t(i)].key) {
                 continue;
             }
