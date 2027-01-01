@@ -99,6 +99,9 @@
   /// binding subscribes that node to it, exactly like QML does.
   var tracking = null;
 
+  /// A component may name a property after the model API (a panel's `rows`).
+  var shadowable = { rows: true, defaults: true };
+
   /// QML expressions read a property as `node.name`, and dotted names as
   /// `node.font.pixelSize`; storage is flat (`props["font.pixelSize"]`), so
   /// every property the node gets is also defined as an accessor.
@@ -106,7 +109,7 @@
     var dot = key.indexOf(".");
     if (dot < 0) {
       if (Object.prototype.hasOwnProperty.call(this, key)) return;
-      if (typeof this[key] === "function") return;
+      if (typeof this[key] === "function" && !shadowable[key]) return;
       var self = this;
       Object.defineProperty(this, key, {
         configurable: true,
