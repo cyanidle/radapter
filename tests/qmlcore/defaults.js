@@ -15,4 +15,19 @@ assert.strictEqual(node.props.regs.deep.x, 1);
 assert.strictEqual(node.props.regs.deep.y, 2);
 
 assert.throws(function() { node.defaults(5); });
+
+node.set("params", [{ key: "a", value: 1 }, { key: "b", value: 2 }]);
+var rows = node.rows("params", "key");
+assert.strictEqual(rows.length, 2);
+assert.strictEqual(rows[1].key, "b");
+assert.strictEqual(rows[1].value, 2);
+
+node.set("nums", [1, 2]);
+var nums = node.rows("nums");
+assert.deepStrictEqual(nums.map(function(r) { return r.value; }), [1, 2]);
+
+node.set("params", [{ key: "c", value: 3 }]);
+assert.strictEqual(node.rows("params", "key").length, 1);
+assert.strictEqual(node.rows("params", "key")[0].key, "c");
+
 console.log("runtime defaults OK");

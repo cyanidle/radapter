@@ -607,6 +607,15 @@ in the tree** (the root node's path is empty → flat messages):
   / `pipe(view, unwrap("regs"), src)`. Bind `model[key]` and let edits emit automatically (no
   manual send). `ModbusTable` takes its node via `model:` and binds `model[name]` per row —
   no holders, no delegate routing.
+- **Lists** — `model.rows(field [, keyField])` returns one stable `QAbstractListModel` per
+  field, fed by the array (or map) the node holds under that name: the row fields are the
+  roles, a scalar becomes the `value` role. With `keyField` the row is identified by that
+  field's value across updates — unchanged rows are only `dataChanged`, added/removed rows
+  are `rowsInserted`/`rowsRemoved`, so a delegate under the operator's finger stays alive;
+  a duplicate key logs a warning and the last row wins, a reordered set resets the model,
+  and a field a row has that no other had is just a new role. Without `keyField` the index
+  is the identity. The browser runtime's `Node.rows` returns a plain array instead (its
+  repeater rebuilds).
 - **Events** — the second channel: `view:event(payload)` from Lua arrives on the node's
   `event(payload)` signal and never enters the state tree; `branch.send(msg)` goes out and
   `branch.received(msg)` carries state to QML. `send` wraps `msg` in the node's path and

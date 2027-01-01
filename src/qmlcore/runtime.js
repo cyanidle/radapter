@@ -216,6 +216,21 @@
     }
   };
 
+  Node.prototype.rows = function(field, keyField) {
+    this._define(field);
+    var value = this[field];
+    var out = [];
+    var push = function(row) {
+      out.push(row && typeof row === "object" && !Array.isArray(row) ? row : { value: row });
+    };
+    if (Array.isArray(value)) {
+      for (var i = 0; i < value.length; i++) push(value[i]);
+    } else if (value && typeof value === "object") {
+      for (var k in value) push(value[k]);
+    }
+    return out;
+  };
+
   Node.prototype.changed = function(key) {
     if (this.type === "Repeater" && (key === "model" || key === "delegate")) this.rebuild();
     if (this.type === "Timer" && (key === "running" || key === "interval" || key === "repeat")) this.syncTimer();
