@@ -2,6 +2,7 @@ import QtQuick 2.7
 import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
 import QtQuick.Dialogs as Dialogs
+import "../../_lib/ui"
 ApplicationWindow {
     id: root
     visible: true

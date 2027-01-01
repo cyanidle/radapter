@@ -4,6 +4,7 @@ import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
 import "../configurator"   // DockHost / DockablePanel moved into configurator/
 import "tree.js" as Tree
+import "../../_lib/ui"
 // Node, Gauge, InfoDisplay are sibling .qml files (same-directory resolution).
 
 // Visualization (HMI) editor, embedded as a tab in the configurator. Edits a tree of

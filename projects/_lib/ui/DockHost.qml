@@ -3,25 +3,15 @@ import QtQuick.Window 2.13
 import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
 
-// Hosts a center content item plus DockablePanel children. Each panel docks to the left,
-// right or bottom edge — where several panels stack and each can be minimized so its siblings
-// expand (VSCode style) — or floats into its own window. Panels are moved/reordered by
-// dragging their header: a ghost follows the cursor, the target edge lights up and an
-// insertion line shows where it will land; release over an edge docks/reorders, over the
-// middle leaves it put, outside floats it.
-//
-// The edge slots themselves are stable SplitView children (only their visibility toggles, so
-// the outer resize stays correct); the panels within a slot are positioned manually, because
-// a SplitView leaves stale gaps when a child is reparented out to another edge.
 Item {
     id: host
     property var appWindow: null
     property Item centerContent: null
-    property var panels: []               // authoritative order; per-edge order is its subsequence
-    property string dropZone: ""          // "", "left", "right", "bottom", "out" while dragging
-    property int dropIndex: 0             // insertion index within dropZone's stack
-    property var draggingPanel: null      // the panel whose header is being dragged
-    property real ghostX: 0               // cursor position (host coords) for the drag ghost
+    property var panels: []
+    property string dropZone: ""
+    property int dropIndex: 0
+    property var draggingPanel: null
+    property real ghostX: 0
     property real ghostY: 0
     readonly property int headerH: 28
 
@@ -44,13 +34,8 @@ Item {
         return side === "left" ? leftSlot : side === "right" ? rightSlot : bottomSlot
     }
 
-    // ── layout ──────────────────────────────────────────────────────────────
-    // a bottom dock with everything minimized shrinks to a single header strip (bound on the
-    // slot's SplitView.maximumHeight, below) so it doesn't leave a tall empty band — the
-    // panels keep full width and show their titles
     property bool bottomCollapsed: false
-    // SplitView keeps a child's size and ignores later min/max changes; toggling the slot's
-    // visibility forces it to re-measure and honor the new clamp when collapse state flips
+
     onBottomCollapsedChanged: {
         if (panelsOn("bottom").length === 0) return
         bottomSlot.visible = false
@@ -74,7 +59,7 @@ Item {
         var slot = slotFor(side)
         var list = panelsOn(side)
         var horizontal = (side === "bottom")
-        // reparent + clear anchors, count minimized
+
         var nMin = 0
         for (var i = 0; i < list.length; i++) {
             var p = list[i]
@@ -85,11 +70,7 @@ Item {
         }
         var nExp = list.length - nMin
         if (horizontal) {
-            // bottom dock stacks panels along x. A minimized panel collapses to a narrow
-            // header strip and the expanded ones share the freed width (mirror of the
-            // vertical accordion below, which collapses height instead). When every panel
-            // is minimized the slot itself collapses to a header strip (bottomCollapsed),
-            // so split the full width evenly to show all titles.
+
             var collapsedW = 130
             var x = 0
             if (nExp === 0) {
@@ -123,8 +104,6 @@ Item {
         }
     }
 
-    // ── move / dock / float ───────────────────────────────────────────────
-    // place `panel` on `side` so it becomes that edge's panel #edgeIndex (clamped).
     function movePanel(panel, side, edgeIndex) {
         var arr = []
         for (var i = 0; i < panels.length; i++) if (panels[i] !== panel) arr.push(panels[i])
@@ -156,7 +135,6 @@ Item {
         win.show(); win.raise(); win.requestActivate()
     }
 
-    // ── drag-and-drop docking via a panel's header ─────────────────────────
     function beginPanelDrag(panel) { draggingPanel = panel; dropZone = ""; dropIndex = 0 }
     function updatePanelDrag(gx, gy) {
         if (!draggingPanel) return
@@ -173,19 +151,18 @@ Item {
     }
     function zoneForPoint(x, y) {
         if (x < -50 || y < -50 || x > width + 50 || y > height + 50) return "out"
-        // over an existing edge stack -> that edge (enables reorder within it)
+
         if (overSlot(rightSlot, x, y))  return "right"
         if (overSlot(leftSlot, x, y))   return "left"
         if (overSlot(bottomSlot, x, y)) return "bottom"
-        // else an edge band creates / moves to a new edge
+
         var band = 90
         if (y > height - band) return "bottom"
         if (x < band) return "left"
         if (x > width - band) return "right"
         return ""
     }
-    // insertion index within `side`'s stack for the current cursor position (excludes the
-    // panel being dragged so the math is the post-removal index movePanel expects)
+
     function dropIndexFor(side) {
         var slot = slotFor(side)
         var lp = slot.mapFromItem(host, ghostX, ghostY)
@@ -211,10 +188,9 @@ Item {
             radapter.note("dock:docked|" + p.title + "|" + z)
         }
         else if (z === "out" && p.side !== "float") floatPanel(p)
-        // z === "" → middle: leave the panel where it is
+
     }
 
-    // ── drag-to-edge snapping for a floating window ─────────────────────────
     function updateDrag(win) {
         if (!win.tracking) return
         dropZone = zoneFor(win)
@@ -276,8 +252,6 @@ Item {
         }
     }
 
-    // translucent preview of the target edge — uses slot geometry when the slot is
-    // visible (panels already on that edge), or the preferred width/height when empty
     Rectangle {
         visible: host.dropZone === "left" || host.dropZone === "right" || host.dropZone === "bottom"
         z: 9998
@@ -292,14 +266,13 @@ Item {
         height: host.dropZone === "bottom" ? (bottomSlot.visible ? bottomSlot.height : 240) : host.height
     }
 
-    // thin insertion line shown when reordering within an existing slot stack
     Rectangle {
         visible: host.draggingPanel !== null && host.dropZone !== "" && host.dropZone !== "out"
                  && host.dropZone === host.draggingPanel.side
                  && (host.dropZone === "left" || host.dropZone === "right" || host.dropZone === "bottom")
         z: 9999
         color: "#2196f3"
-        // Position the line where the dragged panel would land in the stack
+
         x: host.dropZone === "bottom" ? insertLinePos() : (host.dropZone === "right" ? rightSlot.x : leftSlot.x)
         y: host.dropZone === "bottom" ? bottomSlot.y : insertLinePos()
         width: host.dropZone === "bottom" ? 2 : (host.dropZone === "right" ? rightSlot.width : leftSlot.width)
@@ -313,7 +286,7 @@ Item {
         var on = panelsOn(host.dropZone)
         for (var i = 0; i < on.length; i++) if (on[i] !== host.draggingPanel) list.push(on[i])
         if (host.dropIndex >= list.length) {
-            // after last panel
+
             var last = list[list.length - 1]
             if (host.dropZone === "bottom")
                 return last ? (last.x + last.width) : 0
@@ -324,7 +297,6 @@ Item {
         return host.dropZone === "bottom" ? p.x : p.y
     }
 
-    // a small ghost that follows the cursor while a panel header is being dragged
     DragGhost {
         visible: host.draggingPanel !== null
         label: host.draggingPanel ? host.draggingPanel.title : ""

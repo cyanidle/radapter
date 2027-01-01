@@ -1,15 +1,12 @@
 import QtQuick 2.13
 import QtQuick.Controls 2.13
 
-// The little label chip that follows the cursor while a panel/tab is being dragged. Shared
-// by DockHost (edge docking) and DetachableTabs (tab groups); the host drives `cx`/`cy` from
-// the global cursor mapped into its own coordinates, and toggles `visible` while dragging.
 Rectangle {
     id: ghost
     property string label: ""
-    property real cx: 0           // cursor center (host coords)
+    property real cx: 0
     property real cy: 0
-    property int fixedWidth: 0    // >0 pins the width (dock); else auto-size to the title
+    property int fixedWidth: 0
 
     z: 10000
     width: fixedWidth > 0 ? fixedWidth : Math.min(text.implicitWidth + 20, 220)

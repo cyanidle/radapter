@@ -123,7 +123,7 @@ ColumnLayout {
             values: cfg.values
             schemas: cfg.schemas
             context: cfg.context
-            customForms: cfg.customForms
+            overrides: cfg.customForms
             path: cfg.type + "."
             onChanged: cfg.changed()
         }

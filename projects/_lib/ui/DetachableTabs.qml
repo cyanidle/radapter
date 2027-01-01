@@ -4,11 +4,6 @@ import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
 import Qt.labs.settings
 
-// VSCode-style tab groups. Each group is a column (tab bar + content) inside a
-// single horizontal SplitView, which handles resize handles between columns natively.
-// Columns are created/destroyed on demand via createObject/destroy — no arbitrary cap.
-// Dragging a tab to the left/right third of any column creates a new group on that side;
-// dragging between group bars moves it. Empty groups auto-collapse.
 Item {
     id: tabs
     onWidthChanged: Qt.callLater(relayout)
@@ -16,12 +11,9 @@ Item {
     property var appWindow: null
     property var panelList: []
 
-    // Disable when the Lua side sets the global context property persistUi to false
-    // (e.g. golden tests pass this to avoid QSettings I/O interfering with replay).
     readonly property bool _persistActive: typeof persistUi === "undefined" || persistUi
     property bool _tabRestored: false
 
-    // ── tab state persistence ───────────────────────────────────────────────
     onGroupsChanged: _scheduleTabSave()
 
     Settings {
@@ -58,14 +50,12 @@ Item {
             if (!savedGroups || !savedGroups.length) return false
             var savedDetached = JSON.parse(tabCfg.detachedJson) || []
 
-            // Validate: panel count must match
             var total = 0
             for (var g = 0; g < savedGroups.length; g++)
                 total += savedGroups[g].tabs ? savedGroups[g].tabs.length : 0
             total += savedDetached.length
             if (total !== panelList.length) return false
 
-            // Validate: all indices in range
             for (var g2 = 0; g2 < savedGroups.length; g2++) {
                 var tlist = savedGroups[g2].tabs
                 if (!tlist) return false
@@ -78,10 +68,9 @@ Item {
                 if (savedDetached[d] < 0 || savedDetached[d] >= panelList.length) return false
 
             groups = savedGroups
-            groups = groups  // force notification
+            groups = groups
             relayout()
 
-            // Re-detach panels that were detached (WindowSettings handles geometry)
             for (var d2 = 0; d2 < savedDetached.length; d2++) {
                 var idx = savedDetached[d2]
                 if (!panelList[idx].detached && panelList[idx].detachable)
@@ -93,15 +82,13 @@ Item {
         }
     }
 
-    // ── group model ──────────────────────────────────────────────────────
     property var groups: [{tabs: [], active: -1}]
     readonly property bool isSplit: groups.length >= 2
 
-    property var colItems: []    // created column Items (children of contentSplit)
-    property var barLoaders: []  // Loader per column
-    property var contentItems: [] // content Item per column
+    property var colItems: []
+    property var barLoaders: []
+    property var contentItems: []
 
-    // ── drag state ───────────────────────────────────────────────────────
     property int dragPanelIdx: -1
     property int dragFromGroup: -1
     property bool dragging: false
@@ -117,7 +104,6 @@ Item {
     readonly property int dragThreshold: 6
     readonly property real edgeFrac: 0.40
 
-    // ── column component ─────────────────────────────────────────────────
     Component {
         id: colComp
         Item {
@@ -141,7 +127,6 @@ Item {
         }
     }
 
-    // ── collect panels ───────────────────────────────────────────────────
     Component.onCompleted: {
         var arr = []
         for (var i = 0; i < tabs.children.length; i++)
@@ -155,10 +140,9 @@ Item {
         if (!_restoreTabState())
             relayout()
         _tabRestored = true
-        _scheduleTabSave()   // persist the initial (or restored) state
+        _scheduleTabSave()
     }
 
-    // ── helpers ──────────────────────────────────────────────────────────
     function groupOf(panelIdx) {
         for (var g = 0; g < groups.length; g++)
             if (groups[g].tabs.indexOf(panelIdx) >= 0) return g
@@ -166,16 +150,14 @@ Item {
     }
     function isDocked(panelIdx) { return groupOf(panelIdx) >= 0 }
 
-    // ── layout ───────────────────────────────────────────────────────────
     function relayout() {
-        // Hide all docked panels; they'll be re-shown when placed
+
         for (var i = 0; i < panelList.length; i++)
             if (!panelList[i].detached && isDocked(i)) panelList[i].visible = false
 
         var n = groups.length
         var availW = contentSplit.width
 
-        // Ensure we have exactly n columns
         while (colItems.length < n) {
             var col = colComp.createObject(contentSplit, {"SplitView.preferredWidth": availW / (colItems.length + 1)})
             colItems.push(col)
@@ -188,7 +170,6 @@ Item {
             last.destroy()
         }
 
-        // Rebalance widths equally when group count changes
         for (var g = 0; g < n; g++) {
             var colItem = colItems[g]
             if (!colItem) continue
@@ -209,7 +190,7 @@ Item {
                     }(g))
                 }
             }
-            // Show active panel in this group
+
             var gg = groups[g]
             if (gg.active >= 0 && gg.active < panelList.length && !panelList[gg.active].detached) {
                 var panel = panelList[gg.active]
@@ -219,7 +200,6 @@ Item {
         }
     }
 
-    // ── group mutations ──────────────────────────────────────────────────
     function groupAdd(groupIdx, panelIdx) {
         if (panelIdx < 0 || panelIdx >= panelList.length) return
         if (panelList[panelIdx].detached) return
@@ -250,8 +230,7 @@ Item {
         g.tabs.splice(oi, 1)
         if (g.active === panelIdx) g.active = g.tabs.length > 0 ? g.tabs[0] : -1
         if (g.tabs.length === 0 && groups.length > 1) {
-            // Distribute the empty group's splitter space to neighbours by
-            // removing it — remaining items reflow naturally
+
             groups.splice(groupIdx, 1)
         }
         groups = groups
@@ -301,7 +280,6 @@ Item {
         relayout()
     }
 
-    // ── panel lifecycle ──────────────────────────────────────────────────
     function select(panelIdx) {
         if (panelIdx < 0 || panelIdx >= panelList.length) return
         var panel = panelList[panelIdx]
@@ -335,7 +313,6 @@ Item {
         relayout()
     }
 
-    // ── detach / redock / raise ──────────────────────────────────────────
     function _detachAt(panelIdx, gx, gy) {
         var panel = panelList[panelIdx]
         if (!panel || !panel.detachable) return
@@ -368,7 +345,6 @@ Item {
         w.requestActivate()
     }
 
-    // ── drag handling ────────────────────────────────────────────────────
     function beginDrag(panelIdx, fromGroup, localX, localY) {
         dragPanelIdx = panelIdx; dragFromGroup = fromGroup
         dragStartX = localX; dragStartY = localY
@@ -483,7 +459,6 @@ Item {
         return gx < w.x || gy < w.y || gx > w.x + w.width || gy > w.y + w.height
     }
 
-    // ── float window component ───────────────────────────────────────────
     Component {
         id: floatComp
         ApplicationWindow {
@@ -512,9 +487,6 @@ Item {
         }
     }
 
-    // ══════════════════════════════════════════════════════════════════════
-    // Tab-bar component
-    // ══════════════════════════════════════════════════════════════════════
     Component {
         id: tabBarComp
         Row {
@@ -601,11 +573,6 @@ Item {
         }
     }
 
-    // ══════════════════════════════════════════════════════════════════════
-    // Visual tree
-    // ══════════════════════════════════════════════════════════════════════
-
-    // ── detached tab ghosts ───────────────────────────────────────────
     Loader {
         id: detachedLoader
         anchors { left: parent.left; right: parent.right; top: parent.top }
@@ -629,18 +596,12 @@ Item {
         }
     }
 
-    // ── content area — single SplitView, N children, native resize handles
     SplitView {
         id: contentSplit
         anchors { left: parent.left; right: parent.right; top: detachedLoader.bottom; bottom: parent.bottom }
         orientation: Qt.Horizontal
-        // SplitView handles are draggable by default — they appear between
-        // each pair of child items and are visible as thin bars.
-    }
 
-    // ══════════════════════════════════════════════════════════════════════
-    // Drag overlays
-    // ══════════════════════════════════════════════════════════════════════
+    }
 
     Rectangle {
         visible: tabs.dragging && tabs.dropZone === "left-edge"
@@ -734,7 +695,6 @@ Item {
         var c = colItems[g]; return c ? c.width : parent.width / 2
     }
 
-    // Tab-bar insertion line
     Rectangle {
         visible: tabs.dragging && tabs.dropTargetGroup >= 0 && tabs.dropZone === "bar"
         z: 9999; x: barInsertLineGlobalX(); y: barInsertLineY()
@@ -764,7 +724,6 @@ Item {
         return gp.x
     }
 
-    // drag ghost
     DragGhost {
         visible: tabs.dragging
         label: dragTitle()
