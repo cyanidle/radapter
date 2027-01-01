@@ -133,7 +133,8 @@ function make_service(request, responce, timeout) end
 ---@field ref string
 
 ---A buildable object: a worker or shared device.
----`config` may contain RadRef values (e.g. a Modbus master's `device`).
+---`config` may contain RadRef values (e.g. a Modbus master's `device`); a
+---nested `{ type, config }` table is built inline and never named.
 ---@class RadObjectEntry
 ---@field type string -- name of the global factory (e.g. "ModbusMaster", "TcpModbusDevice")
 ---@field config table?

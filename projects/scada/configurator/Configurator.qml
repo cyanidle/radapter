@@ -1,19 +1,7 @@
 import QtQuick 2.7
 import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
-import QtQuick.Dialogs as Dialogs   // aliased so `Dialog` stays QtQuick.Controls' Dialog
-// configurator components (WorkerGraph, WorkerConfigurator, ConfigContext, …) are sibling
-// .qml files in this directory and resolve by name without an import.
-
-// Multi-object graph configurator. The Lua side sends the worker schemas (filtered to
-// the supported families). The toolbar adds workers; the WorkerGraph canvas shows every
-// configured object grouped by type, each with a badge of how many pipes touch it.
-// Clicking a node opens it in the WorkerConfigurator panel below; dragging a node's nub
-// onto another worker links them into a pipe. A live preview shows the authored
-// declarative config (objects + pipes), ready for declare.build / declare.save_to.
-// The canvas, editor and preview are arranged in SplitViews so the panes are resizable.
-//
-// A menubar (File menu) provides New, Open, Save, and Save As project operations.
+import QtQuick.Dialogs as Dialogs
 ApplicationWindow {
     id: root
     visible: true

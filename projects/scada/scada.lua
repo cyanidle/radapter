@@ -145,8 +145,10 @@ end
 
 local function mode_run()
     local path = assert(args[2], "usage: scada.lua run <config.json>")
+    ---@type ScadaConfig
     local cfg = declare.load { path = path }
-    local built = declare.build(cfg)
+    local built, ctl = declare.build(cfg)
+    on_shutdown(function() ctl.stop() end)
     local n = 0
     for _ in pairs(built) do n = n + 1 end
     log.info("scada: built {} object(s) from {}", n, path)

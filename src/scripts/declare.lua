@@ -269,7 +269,7 @@ end
 local function read_file(path)
     local f, err = io.open(path, "r")
     if not f then
-        error("declare: could not open '" .. path .. "': " .. tostring(err), 3)
+        error("declare: " .. tostring(err), 3)
     end
     local data = f:read("*a")
     f:close()
@@ -279,7 +279,7 @@ end
 local function write_file(path, data)
     local f, err = io.open(path, "w")
     if not f then
-        error("declare: could not open '" .. path .. "' for writing: " .. tostring(err), 3)
+        error("declare: " .. tostring(err), 3)
     end
     f:write(data)
     f:close()
