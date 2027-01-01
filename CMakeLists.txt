@@ -17,7 +17,9 @@ if (CMAKE_HOST_WIN32 AND NOT PATCH_EXECUTABLE)
     if (GIT_EXECUTABLE)
         get_filename_component(_git_bin "${GIT_EXECUTABLE}" DIRECTORY)
         get_filename_component(_git_root "${_git_bin}" DIRECTORY)
-        find_program(RADAPTER_GIT_PATCH patch HINTS "${_git_root}/usr/bin" NO_DEFAULT_PATH)
+        get_filename_component(_git_root_up "${_git_root}" DIRECTORY)
+        find_program(RADAPTER_GIT_PATCH patch
+            HINTS "${_git_root}/usr/bin" "${_git_root_up}/usr/bin" NO_DEFAULT_PATH)
         if (RADAPTER_GIT_PATCH)
             set(PATCH_EXECUTABLE "${RADAPTER_GIT_PATCH}" CACHE FILEPATH
                 "patch program used for CPM PATCHES")

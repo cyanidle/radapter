@@ -1,3 +1,2 @@
-# Patches are applied to upstream sources with GNU patch; a CRLF checkout
-# breaks hunks on Windows.
+# A CRLF checkout breaks the hunks when the patches are applied.
 *.patch text eol=lf

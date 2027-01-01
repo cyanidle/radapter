@@ -110,8 +110,8 @@ CI tag job compares them). `scripts/release.sh [X.Y.Z]` cuts a release: bumps th
 in CMakeLists.txt (default: current patch + 1), commits on `main`, tags `v<version>` and
 pushes both. Because both refs are pushed back to back, the `guard` job debounces a
 branch push: it waits a minute and skips the run when a tag points at its commit, so a
-release builds once — in the tag run (`test`, `dist` and `windows` need `guard`; a
-workflow dispatch and a tag push run unconditionally). `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
+release builds once — in the tag run (`guard` gates `test`, `dist`, `windows-deps` and
+`windows`; a workflow dispatch and a tag push run unconditionally). `DOCKER_CACHE=gha` makes the script pass `--cache-from/--cache-to
 type=gha` with a scope per target/arch, which keeps the image layers and the CPM source
 cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow runs. The
 files land in `out/` under their release names, unstripped:
