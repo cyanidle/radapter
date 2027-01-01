@@ -11,7 +11,10 @@ local function fake_worker(cfg)
     w.name = cfg.name
     w.cfg = cfg
     w.inbox = inbox
-    w.destroy = function(self) destroyed[#destroyed + 1] = self.name end
+    w.shutdown = function(self)
+        destroyed[#destroyed + 1] = self.cfg.name or "inline"
+        return promise(function(done) done(true) end)
+    end
     return w
 end
 
@@ -120,6 +123,7 @@ assert(built.slave.inbox[5] == 7, "the on pipe unwraps the field")
 ctl.stop():await()
 assert(destroyed[1] == "slave" and destroyed[2] == "master",
     "workers are destroyed in reverse build order: " .. table.concat(destroyed, ","))
+assert(destroyed[3] == "inline", "an inline object is stopped too: " .. table.concat(destroyed, ","))
 built.master { value = 9 }
 assert(#built.slave.inbox == 5, "stop cancels the pipes")
 

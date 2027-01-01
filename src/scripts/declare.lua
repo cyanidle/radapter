@@ -178,7 +178,13 @@ function M.build(config, opts)
 
     local objects = config.objects or {}
     local built, order, connects = {}, {}, {}
-    local resolve, instantiate, stop
+    local resolve, instantiate, spawn, stop
+
+    spawn = function(type_name, cfg, name)
+        local worker = _G[type_name](cfg)
+        order[#order + 1] = { name = name, worker = worker }
+        return worker
+    end
 
     instantiate = function(name)
         local worker = built[name]
@@ -186,9 +192,8 @@ function M.build(config, opts)
         local entry = objects[name]
         local cfg = resolve(entry.config or {})
         cfg.name = cfg.name or name
-        worker = _G[entry.type](cfg)
+        worker = spawn(entry.type, cfg, name)
         built[name] = worker
-        order[#order + 1] = { name = name, worker = worker }
         return worker
     end
 
@@ -196,7 +201,7 @@ function M.build(config, opts)
         if type(value) ~= "table" then return value end
         if type(value.ref) == "string" then return instantiate(value.ref) end
         if is_inline_object(value) then
-            return _G[value.type](resolve(value.config))
+            return spawn(value.type, resolve(value.config), value.type)
         end
         local out = {}
         for k, v in pairs(value) do out[k] = resolve(v) end
@@ -206,21 +211,15 @@ function M.build(config, opts)
     local stopped = nil
     stop = function()
         if stopped ~= nil then return stopped end
-        for i = #connects, 1, -1 do
-            if connects[i] ~= nil then connects[i]() end
-        end
+        for i = #connects, 1, -1 do connects[i]() end
         local pending = {}
         for i = #order, 1, -1 do
             local entry = order[i]
-            local w = entry.worker
-            local method = w ~= nil and (w.shutdown or w.destroy) or nil
-            if method ~= nil then
-                local ok, res = pcall(method, w)
-                if not ok then
-                    log.warn("declare: stopping '{}' failed: {}", entry.name, res)
-                elseif w.shutdown ~= nil then
-                    pending[#pending + 1] = res
-                end
+            local ok, res = pcall(function() return entry.worker:shutdown() end)
+            if not ok then
+                log.warn("declare: stopping '{}' failed: {}", entry.name, res)
+            elseif res ~= nil then
+                pending[#pending + 1] = res
             end
         end
         stopped = gather(pending)
@@ -292,11 +291,14 @@ local function redis(params)
         host = params.host,
         port = params.port,
         db = params.db,
+        enable_keyevents = false,
     }
 end
 
 function M.load(params)
-    assert(type(params) == "table", "declare.load: params table expected")
+    if type(params) ~= "table" then
+        error("declare.load: params table expected", 2)
+    end
     if params.path ~= nil then
         return json_decode(read_file(params.path))
     end
@@ -304,57 +306,60 @@ function M.load(params)
         error("declare.load: provide 'path' or 'key'", 2)
     end
     local cache = redis(params)
-    local ok, res = pcall(function()
-        local flat = cache:Exec("HGETALL", { params.key }):await()
-        local config = { objects = {}, pipes = {} }
-        for i = 1, #flat, 2 do
-            local field, value = flat[i], flat[i + 1]
-            if field:sub(1, 1) == "@" then
-                config[field:sub(2)] = json_decode(value)
-            else
-                config.objects[field] = json_decode(value)
-            end
-        end
-        return config
-    end)
+    local flat, err = cache:Exec("HGETALL", { params.key }):await()
     cache:shutdown():await()
-    if not ok then error(res, 2) end
-    return res
+    if err ~= nil then
+        error("declare.load: " .. params.key .. ": " .. tostring(err), 2)
+    end
+    local config = { objects = {}, pipes = {} }
+    for i = 1, #flat, 2 do
+        local field, value = flat[i], flat[i + 1]
+        if field:sub(1, 1) == "@" then
+            config[field:sub(2)] = json_decode(value)
+        else
+            config.objects[field] = json_decode(value)
+        end
+    end
+    return config
 end
 
 function M.save(params)
-    assert(type(params) == "table", "declare.save: params table expected")
+    if type(params) ~= "table" then
+        error("declare.save: params table expected", 2)
+    end
     local config = params.config
-    assert(type(config) == "table", "declare.save: 'config' table expected")
+    if type(config) ~= "table" then
+        error("declare.save: 'config' table expected", 2)
+    end
     if params.path == nil and params.key == nil then
         error("declare.save: provide 'path' and/or 'key'", 2)
     end
     if params.path ~= nil then
         write_file(params.path, json_encode(config, { pretty = true }))
     end
-    if params.key ~= nil then
-        local cache = redis(params)
-        local ok, err = pcall(function()
-            local objects = config.objects or {}
-            local fields = {}
-            for _, name in ipairs(sorted(objects)) do
-                fields[#fields + 1] = name
-                fields[#fields + 1] = json_encode(objects[name])
-            end
-            fields[#fields + 1] = "@pipes"
-            fields[#fields + 1] = json_encode(config.pipes or {})
-            for _, k in ipairs(sorted(config)) do
-                if k ~= "objects" and k ~= "pipes" then
-                    fields[#fields + 1] = "@" .. tostring(k)
-                    fields[#fields + 1] = json_encode(config[k])
-                end
-            end
-            cache:Exec("DEL", { params.key }):await()
-            table.insert(fields, 1, params.key)
-            cache:Exec("HSET", fields):await()
-        end)
-        cache:shutdown():await()
-        if not ok then error(err, 2) end
+    if params.key == nil then return end
+    local objects = config.objects or {}
+    local fields = { params.key }
+    for _, name in ipairs(sorted(objects)) do
+        fields[#fields + 1] = name
+        fields[#fields + 1] = json_encode(objects[name])
+    end
+    fields[#fields + 1] = "@pipes"
+    fields[#fields + 1] = json_encode(config.pipes or {})
+    for _, k in ipairs(sorted(config)) do
+        if k ~= "objects" and k ~= "pipes" then
+            fields[#fields + 1] = "@" .. tostring(k)
+            fields[#fields + 1] = json_encode(config[k])
+        end
+    end
+    local cache = redis(params)
+    local _, err = cache:Exec("DEL", { params.key }):await()
+    if err == nil then
+        _, err = cache:Exec("HSET", fields):await()
+    end
+    cache:shutdown():await()
+    if err ~= nil then
+        error("declare.save: " .. params.key .. ": " .. tostring(err), 2)
     end
 end
 

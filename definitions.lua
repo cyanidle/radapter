@@ -156,6 +156,9 @@ function make_service(request, responce, timeout) end
 ---@class declare
 local declare = {}
 
+---@class DeclareCtl
+---@field stop fun(): promise<any> -- cancels the pipes, shuts the workers down; resolves when they are gone, so the same names can be built again
+
 ---Validate a config without building it: unknown factory types, dangling or
 ---cyclic references, malformed pipes. Returns the problems found, empty when
 ---the config is buildable.
@@ -165,12 +168,14 @@ function declare.check(config) end
 
 ---Instantiate every object of a config and wire its pipes. Objects are built
 ---in sorted-name order, a `{ ref = "name" }` value resolves to the built
----object it names. Returns the name-to-worker map and a control handle whose
----`stop()` cancels the pipes and destroys the workers in reverse build order.
+---object it names; `only` restricts the build to the named objects and their
+---dependencies, dropping the pipes whose other end was not built. Returns the
+---name-to-worker map and a control handle whose `stop()` shuts the workers
+---down (inline objects included) in reverse build order.
 ---@param config RadConfig
 ---@param opts { only?: string[]|table<string, boolean>, pipes?: boolean }?
 ---@return table<string, any> built
----@return { stop: fun() } ctl
+---@return DeclareCtl ctl
 function declare.build(config, opts) end
 
 ---Read a config document from a JSON file (`path`) or from a Redis hash
