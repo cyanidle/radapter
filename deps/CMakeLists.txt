@@ -615,10 +615,12 @@ if (NOT TARGET radapter::websockets)
     file(READ "${libwebsockets_SOURCE_DIR}/lib/tls/openssl/openssl-tls.c" _lws_tls_src)
     if (NOT _lws_tls_src MATCHES "SSL library cleanup skipped")
         set(_lws_patch "${CMAKE_CURRENT_LIST_DIR}/libwebsockets-ssl-cleanup.patch")
-        find_program(RADAPTER_PATCH_EXECUTABLE patch)
-        if (RADAPTER_PATCH_EXECUTABLE)
+        if (NOT PATCH_EXECUTABLE)
+            find_program(PATCH_EXECUTABLE patch)
+        endif()
+        if (PATCH_EXECUTABLE)
             execute_process(
-                COMMAND "${RADAPTER_PATCH_EXECUTABLE}" -p1 -s -i "${_lws_patch}"
+                COMMAND "${PATCH_EXECUTABLE}" -p1 -s -i "${_lws_patch}"
                 WORKING_DIRECTORY "${libwebsockets_SOURCE_DIR}"
                 RESULT_VARIABLE _lws_patch_rc)
         else()
