@@ -209,6 +209,7 @@ Instance::Instance() :
 
     set_preload(L, "socket.core", luaopen_socket_core);
     set_preload(L, "socket", builtin::protect<load_embedded_module>);
+    set_preload(L, "declare", builtin::protect<load_embedded_module>);
 
     for (size_t i{}; i < builtin::plugins::selectedCount; ++i) {
         auto const& plugin = builtin::plugins::selected[i];

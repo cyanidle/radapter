@@ -136,7 +136,7 @@ function make_service(request, responce, timeout) end
 ---`config` may contain RadRef values (e.g. a Modbus master's `device`).
 ---@class RadObjectEntry
 ---@field type string -- name of the global factory (e.g. "ModbusMaster", "TcpModbusDevice")
----@field config table
+---@field config table?
 
 ---A connection between two objects. Optional transform: at most one of
 ---wrap/unwrap/on (a field key). With none, it is a direct pipe.
@@ -146,6 +146,44 @@ function make_service(request, responce, timeout) end
 ---@field wrap string?
 ---@field unwrap string?
 ---@field on string?
+
+---The declarative document: the objects to build and the pipes between them.
+---Any other top-level key is preserved by a save/load round trip.
+---@class RadConfig
+---@field objects table<string, RadObjectEntry>
+---@field pipes RadPipe[]?
+
+---@class declare
+local declare = {}
+
+---Validate a config without building it: unknown factory types, dangling or
+---cyclic references, malformed pipes. Returns the problems found, empty when
+---the config is buildable.
+---@param config RadConfig
+---@return string[]
+function declare.check(config) end
+
+---Instantiate every object of a config and wire its pipes. Objects are built
+---in sorted-name order, a `{ ref = "name" }` value resolves to the built
+---object it names. Returns the name-to-worker map and a control handle whose
+---`stop()` cancels the pipes and destroys the workers in reverse build order.
+---@param config RadConfig
+---@param opts { only?: string[]|table<string, boolean>, pipes?: boolean }?
+---@return table<string, any> built
+---@return { stop: fun() } ctl
+function declare.build(config, opts) end
+
+---Read a config document from a JSON file (`path`) or from a Redis hash
+---(`key` with `host`/`port`/`db`): one hash field per object, `@name` fields
+---for the other top-level keys.
+---@param params { path?: string, key?: string, host?: string, port?: integer, db?: integer }
+---@return RadConfig
+function declare.load(params) end
+
+---Write a config document to a JSON file (`path`) and/or a Redis hash (`key`
+---with `host`/`port`/`db`).
+---@param params { path?: string, key?: string, host?: string, port?: integer, db?: integer, config: RadConfig }
+function declare.save(params) end
 
 
 ---@enum (key) loggingLevel

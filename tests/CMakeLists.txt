@@ -98,7 +98,7 @@ file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.lua")
 set(_radapter_slow_tests
     redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
     builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
-    websocket_edge mqtt mqtt_server mqtt_server_cli)
+    websocket_edge mqtt mqtt_server mqtt_server_cli declare)
 # tests built on pseudo-terminals, /bin/sh, POSIX tools and signals
 set(_radapter_posix_only_tests
     can_slcan local_edge modbus_rtu serial serial_edge plugin_meta

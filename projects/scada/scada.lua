@@ -19,190 +19,7 @@
 --   build/bin/radapter --gui --gui-record projects/scada/goldens/<name>.json \
 --       projects/scada/scada.lua config ui-no-persist
 
--- ═══════════════════════════════════════════════════════════════════════════════
--- Declarative config helpers (inlined from declare.lua)
--- ═══════════════════════════════════════════════════════════════════════════════
-
-local function resolver(instantiate)
-    local function resolve(v)
-        if type(v) ~= "table" then
-            return v
-        end
-        if type(v.ref) == "string" then
-            return instantiate(v.ref)
-        end
-        if type(v.type) == "string" and type(v.config) == "table"
-            and type(_G[v.type]) == "function" then
-            local factory = _G[v.type]
-            return factory(resolve(v.config))
-        end
-        local out = {}
-        for k, val in pairs(v) do
-            out[k] = resolve(val)
-        end
-        return out
-    end
-    return resolve
-end
-
-local function build(config)
-    assert(type(config) == "table", "config table expected")
-    local objects = config.objects or {}
-    local built = {}
-    local building = {}
-    local resolve
-
-    local function instantiate(name)
-        local existing = built[name]
-        if existing ~= nil then
-            return existing
-        end
-        if building[name] then
-            error("dependency cycle while building object '" .. name .. "'")
-        end
-        local entry = objects[name]
-        if type(entry) ~= "table" then
-            error("unknown object reference: '" .. name .. "'")
-        end
-        local factory = _G[entry.type]
-        if type(factory) ~= "function" then
-            error("object '" .. name .. "' has unknown type '" .. tostring(entry.type) .. "'")
-        end
-        building[name] = true
-        local cfg = resolve(entry.config or {})
-        cfg.name = cfg.name or name
-        local obj = factory(cfg)
-        building[name] = nil
-        built[name] = obj
-        return obj
-    end
-
-    resolve = resolver(instantiate)
-
-    for name in pairs(objects) do
-        instantiate(name)
-    end
-
-    for i, p in ipairs(config.pipes or {}) do
-        local from = built[p.from]
-        local to = built[p.to]
-        assert(from, "pipe #" .. i .. ": unknown source '" .. tostring(p.from) .. "'")
-        assert(to, "pipe #" .. i .. ": unknown target '" .. tostring(p.to) .. "'")
-        if p.wrap then
-            pipe(from, wrap(p.wrap), to)
-        elseif p.unwrap then
-            pipe(from, unwrap(p.unwrap), to)
-        elseif p.on then
-            on(from, p.on, to)
-        else
-            pipe(from, to)
-        end
-    end
-
-    return built
-end
-
-local PIPES_FIELD = "@pipes"
-local VIZ_FIELD = "@visualization"
-
-local function read_file(path)
-    local f, err = io.open(path, "r")
-    if not f then
-        error("could not open '" .. path .. "': " .. tostring(err))
-    end
-    local data = f:read("*a")
-    f:close()
-    return data
-end
-
-local function write_file(path, data)
-    local f, err = io.open(path, "w")
-    if not f then
-        error("could not open '" .. path .. "' for writing: " .. tostring(err))
-    end
-    f:write(data)
-    f:close()
-end
-
-local function redis_conn(params)
-    return RedisCache {
-        name = "config_io",
-        host = params.host,
-        port = params.port,
-        db = params.db,
-    }
-end
-
-local function save_to(params)
-    assert(type(params) == "table", "params table expected")
-    local config = params.config
-    assert(type(config) == "table", "save_to: 'config' table required")
-
-    if params.path then
-        write_file(params.path, json_encode(config))
-    end
-
-    if params.key then
-        local cache = redis_conn(params)
-        local ok, err = pcall(function()
-            local fields = {}
-            for name, entry in pairs(config.objects or {}) do
-                fields[#fields + 1] = name
-                fields[#fields + 1] = json_encode(entry)
-            end
-            fields[#fields + 1] = PIPES_FIELD
-            fields[#fields + 1] = json_encode(config.pipes or {})
-            if config.visualization then
-                fields[#fields + 1] = VIZ_FIELD
-                fields[#fields + 1] = json_encode(config.visualization)
-            end
-            cache:Exec("DEL " .. params.key):await()
-            cache:Exec("HSET " .. params.key, fields):await()
-        end)
-        cache:destroy()
-        if not ok then error(err) end
-    end
-
-    if not params.path and not params.key then
-        error("save_to: provide 'path' (file) and/or 'key' (redis)")
-    end
-end
-
-local function read(params)
-    assert(type(params) == "table", "params table expected")
-
-    if params.path then
-        return json_decode(read_file(params.path))
-    elseif params.key then
-        local cache = redis_conn(params)
-        local ok, res = pcall(function()
-            local flat = cache:Exec("HGETALL " .. params.key):await()
-            local objects = {}
-            local pipes = {}
-            local visualization = nil
-            for i = 1, #flat, 2 do
-                local field, value = flat[i], flat[i + 1]
-                if field == PIPES_FIELD then
-                    pipes = json_decode(value)
-                elseif field == VIZ_FIELD then
-                    visualization = json_decode(value)
-                else
-                    objects[field] = json_decode(value)
-                end
-            end
-            return { objects = objects, pipes = pipes, visualization = visualization }
-        end)
-        cache:destroy()
-        if not ok then error(res) end
-        return res
-    else
-        error("read: provide 'path' (file) or 'key' (redis)")
-    end
-end
-
-local function load_from(params)
-    return build(read(params))
-end
+local declare = require "declare"
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- Shared data: worker families, schemas, default config
@@ -269,18 +86,19 @@ local function mode_run_stdin()
         link { log = entry }
     end)
 
-    local built = nil
+    local built, ctl = nil, nil
 
     pipe(link, function(msg)
         if msg.shutdown then
             log.info("runner: shutdown requested by configurator")
             shutdown()
         elseif msg.config ~= nil then
-            if built then
-                log.warn("runner: replacing the running config")
+            if ctl then
+                ctl.stop():await()
+                log.info("runner: stopped the previous config")
             end
             local config = msg.config
-            built = build(config)
+            built, ctl = declare.build(config)
             local n = 0
             for _ in pairs(built) do n = n + 1 end
             log.info("runner: built {} object(s) from received config", n)
@@ -327,8 +145,8 @@ end
 
 local function mode_run()
     local path = assert(args[2], "usage: scada.lua run <config.json>")
-    local cfg = read({ path = path })
-    local built = build(cfg)
+    local cfg = declare.load { path = path }
+    local built = declare.build(cfg)
     local n = 0
     for _ in pairs(built) do n = n + 1 end
     log.info("scada: built {} object(s) from {}", n, path)
@@ -451,7 +269,7 @@ local function configurator_gui(autostart_runner)
         if msg.save_file then
             local path = msg.save_file
             if msg.config then current_config = msg.config end
-            local ok, err = pcall(save_to, { path = path, config = current_config })
+            local ok, err = pcall(declare.save, { path = path, config = current_config })
             if ok then
                 view { save_ok = path }
                 log.info("Saved project to {}", path)
@@ -461,7 +279,7 @@ local function configurator_gui(autostart_runner)
             end
         elseif msg.open_file then
             local path = msg.open_file
-            local ok, cfg = pcall(read, { path = path })
+            local ok, cfg = pcall(declare.load, { path = path })
             if ok then
                 current_config = cfg
                 view { config = cfg }

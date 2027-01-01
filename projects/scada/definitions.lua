@@ -23,22 +23,5 @@
 ---@class RadVisualization
 ---@field root RadVizNode
 
----@class RadConfig
----@field objects table<string, RadObjectEntry>
----@field pipes RadPipe[]?
+---@class ScadaConfig: RadConfig
 ---@field visualization RadVisualization? -- operator HMI authored by the scada configurator
-
----@class RadSaveParams
----@field config RadConfig
----@field path string? -- write whole config as JSON to this file
----@field key string? -- write config as a Redis hash under this key (one field per object)
----@field host string?
----@field port number?
----@field db number?
-
----@class RadLoadParams
----@field path string? -- read config JSON from this file
----@field key string? -- read config from a Redis hash under this key
----@field host string?
----@field port number?
----@field db number?

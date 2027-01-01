@@ -232,8 +232,12 @@ def dispatch(cmd, args, writer):
     if cmd == 'DEL':
         n = 0
         for k in args[1:]:
-            n += int(k in kv)
-            kv.pop(k, None)
+            found = kv.pop(k, None) is not None
+            found = hashes.pop(k, None) is not None or found
+            found = streams.pop(k, None) is not None or found
+            if found:
+                publish_keyevent('del', k)
+            n += int(found)
         return n
     if cmd == 'HGETALL':
         if len(args) != 2:

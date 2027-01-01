@@ -574,15 +574,17 @@ Under JIT/cross builds the scripts ship as source; a cross build needs a host-bu
 `radapter-embed` via `-DRADAPTER_EMBED_TOOL=<path>`.
 `builtins.lua` defines the pipeline primitives; `async.lua` provides the promise
 plumbing (`promise:await()` suspends the current fiber; there are no Lua coroutines —
-every Lua entry already runs on a fiber); `mobdebug*.lua` is the remote debugger; `socket.lua` is luasocket glue.
-Non-fundamental modules (e.g. `declare`) are **not** embedded — they live next to the
-project that uses them and are `require`d from disk: `EvalFile` prepends the running
-script's directory to `package.path`, so a script resolves sibling modules.
+every Lua entry already runs on a fiber); `mobdebug*.lua` is the remote debugger; `socket.lua` is luasocket glue;
+`declare.lua` is the declarative config builder, registered in `package.preload` so
+`require "declare"` returns it (`check`/`build`/`load`/`save` — see `definitions.lua`).
+Other project modules are **not** embedded — they live next to the project that uses them
+and are `require`d from disk: `EvalFile` prepends the running script's directory to
+`package.path`, so a script resolves sibling modules.
 
 **No QML is embedded.** Reusable QML components live with the project/example that uses
 them and resolve by **same-directory** lookup — sibling `.qml` files are usable as types
 without any import (no `qmldir`, no `qrc:/`). `projects/scada/` holds the schema-driven
-configurator (its QML + the `declare`/`runner` Lua); `examples/modbus/` holds `ModbusTable`
+configurator (its QML + the runner Lua); `examples/modbus/` holds `ModbusTable`
 and the Modbus demos. Load a project's window from Lua with `QML { url = "./Foo.qml" }`.
 
 The GUI worker (`plugins/gui/gui.cpp`) exposes a `radapter` context object whose
@@ -953,10 +955,17 @@ nested described structs all compose recursively.
   the SDK as source text (`radapter::Definitions()` in `include/radapter/utils.hpp`) and
   `radapter --definitions` prints it.
 
-- Comments: write no comments in C++ sources unless the WHY is non-obvious (hidden
-  constraint, subtle invariant, workaround for a specific bug). Never describe what the code
-  does — well-named identifiers do that. Lua scripts under `examples/` are public-facing
-  documentation and may carry header comments and usage instructions.
+- **Comments are forbidden.** This covers C++, Lua, QML, JS and CMake alike. No
+  what-the-code-does lines, no file/module/class headers, no doc blocks, no section banners
+  (`// ── Tree ───`), no provenance or history ("previously", "now", "was fixed", "moved
+  from"), no TODOs without an issue, no commented-out code (git remembers it). A comment is
+  a line every future reader pays for and that goes stale the moment the code moves —
+  well-named identifiers and small functions say the same thing for free.
+  The only exception is **one** short line that stops a future reader from "fixing" a
+  non-obvious invariant, hidden constraint or workaround for a specific bug. Nothing else.
+  `definitions.lua` (`---@class`/`---@field`) is the API contract for the LSP and is
+  required; `examples/` may carry a short usage header (how to run it, what it shows) and
+  nothing inline. When editing a file, delete every comment you touch.
 
 - Logging: `worker->Info/Warn/Error/Debug("fmt {}", args)` (fmtlib syntax) or
   `inst->Info(category, ...)`. From Lua: `log.info(...)`, `log "msg"`, `log.set_level(...)`,
