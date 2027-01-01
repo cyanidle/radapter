@@ -591,20 +591,26 @@ The GUI worker (`plugins/gui/gui.cpp`) exposes a `radapter` context object whose
 `radapter.model` is the root of a tree of `GuiModel` nodes (a `QQmlPropertyMap` subclass).
 Both data channels map onto the worker's `OnMsg`/`SendMsg` and are **scoped to a node's path
 in the tree** (the root node's path is empty → flat messages):
-- **State** — `model.branch("regs")` gets/creates a nested node; `model[key]` is a reactive
-  value (use `ensure(key)` to make a key bindable before data arrives). Inbound messages are
-  merged in via `applyIncoming` (C++ `insert`, so no echo); a QML write to a key goes through
+- **State** — `view { ... }` / `pipe(src, view)` merges into the node's properties via
+  `applyIncoming` (C++ `insert`, so no echo) and fires the node's `received(msg)` signal.
+  `model.branch("regs")` gets/creates a nested node; `model[key]` is a reactive value.
+  `model.defaults({ key = value, ... })` (called once, `Component.onCompleted`) inserts the
+  keys the node does not have yet — nested maps become child nodes — so bindings read
+  `model.key` directly instead of an `ensure(key)` list plus `model && model.x ? … : d`
+  guards (`ensure(key)` still exists for a single key). `view:reset(state)` clears the node
+  and applies `state` (load another project). A QML write to a key goes through
   `updateValue`, which auto-emits the change wrapped in the node's path (a write to the `regs`
   node's `enable` emits `{regs={enable=..}}`) — symmetric with `pipe(src, wrap("regs"), view)`
   / `pipe(view, unwrap("regs"), src)`. Bind `model[key]` and let edits emit automatically (no
   manual send). `ModbusTable` takes its node via `model:` and binds `model[name]` per row —
   no holders, no delegate routing.
-- **Events** — `branch.send(msg)` (out) and the `branch.received(msg)` signal (in), for
-  streams/RPC that aren't state (chat log, request/response). `send` wraps `msg` in the
-  node's path and `received` fires on each node with the inbound sub-message scoped to it, so
-  a nested component is addressed correctly without a manual prefix. `radapter.model.send` /
-  `radapter.model.received` (root node) are the flat/global form. (It's `send`, not `emit` —
-  `emit` is a reserved Qt macro and can't be a method name.)
+- **Events** — the second channel: `view:event(payload)` from Lua arrives on the node's
+  `event(payload)` signal and never enters the state tree; `branch.send(msg)` goes out and
+  `branch.received(msg)` carries state to QML. `send` wraps `msg` in the node's path and
+  both signals fire on each node with the inbound sub-message scoped to it, so a nested
+  component is addressed correctly without a manual prefix. `radapter.model.send` /
+  `radapter.model.received` / `radapter.model.event` (root node) are the flat/global form.
+  (It's `send`, not `emit` — `emit` is a reserved Qt macro and can't be a method name.)
 - **Functions** — callables cross the bridge in both directions, always as
   promise-returning callables:
   - **Lua → QML**: a Lua function in a message value or in a `QML{}` global property

@@ -98,7 +98,7 @@ file(GLOB RADAPTER_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.lua")
 set(_radapter_slow_tests
     redis_mock pq_mock stdio stdio_edge instance_api http_script plugin_meta
     builtins_edge local_edge serial_edge process_edge httpserver_edge http_edge
-    websocket_edge mqtt mqtt_server mqtt_server_cli declare)
+    websocket_edge mqtt mqtt_server mqtt_server_cli declare qml_model)
 # tests built on pseudo-terminals, /bin/sh, POSIX tools and signals
 set(_radapter_posix_only_tests
     can_slcan local_edge modbus_rtu serial serial_edge plugin_meta
@@ -165,7 +165,8 @@ foreach(test_file ${RADAPTER_TESTS})
         OR test_name IN_LIST _radapter_slow_tests)
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 30)
     endif()
-    if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record")
+    if(test_name STREQUAL "reload" OR test_name STREQUAL "gui_record"
+        OR test_name STREQUAL "qml_model")
         set_tests_properties("${test_name}" PROPERTIES TIMEOUT 60
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${_qt_qml_env}")
     endif()

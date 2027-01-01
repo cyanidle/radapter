@@ -71,17 +71,46 @@ public:
         if (!contains(key)) QQmlPropertyMap::insert(key, QVariant{});
     }
 
+    Q_INVOKABLE void defaults(QJSValue const& values);
+
     Q_INVOKABLE void send(QJSValue const& msg);
 
     void applyIncoming(QVariant const& msg);
 
+    void emitEvent(QVariant const& payload) {
+        emit event(payload);
+    }
+
+    void reset(QVariant const& state) {
+        for (auto const& key: keys()) {
+            QQmlPropertyMap::clear(key);
+        }
+        if (state.isValid()) {
+            applyIncoming(state);
+        }
+    }
+
 signals:
     void received(QVariant const& msg);
+    void event(QVariant const& payload);
 
 protected:
     QVariant updateValue(const QString& key, const QVariant& input) override;
 
 private:
+    void applyDefaults(QVariantMap const& values) {
+        for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+            if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
+                if (contains(it.key()) && !value(it.key()).value<QObject*>()) {
+                    continue;
+                }
+                branch(it.key())->applyDefaults(it.value().toMap());
+            } else if (!contains(it.key())) {
+                QQmlPropertyMap::insert(it.key(), it.value());
+            }
+        }
+    }
+
     GuiModel* childNode(QString const& key) {
         if (auto existing = qobject_cast<GuiModel*>(value(key).value<QObject*>())) {
             return existing;
@@ -289,6 +318,13 @@ void GuiModel::emitModelChange(QVariant payload) {
     });
 }
 
+void GuiModel::defaults(QJSValue const& values) {
+    if (!values.isObject()) {
+        Raise("defaults: object expected");
+    }
+    applyDefaults(PlainVariant(values, FindUi(_session->Id())).toMap());
+}
+
 void GuiModel::applyIncoming(QVariant const& msg) {
     auto map = msg.toMap();
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
@@ -398,11 +434,48 @@ public:
             }
         });
     }
+
+    Value Event(vector<Value> const& args) {
+        if (args.empty()) {
+            Raise("event: payload expected");
+        }
+        auto q = ToQVariant(args[0]);
+        auto session = _session;
+        auto viewId = _viewId;
+        PostQt([session, viewId, q = std::move(q)]() mutable {
+            if (auto* ui = FindUi(session->Id())) {
+                if (auto* v = ui->View(viewId)) {
+                    v->model->emitEvent(MaterializeForQml(q, *ui));
+                }
+            }
+        });
+        return {};
+    }
+
+    Value Reset(vector<Value> const& args) {
+        QVariant q;
+        if (!args.empty()) {
+            q = ToQVariant(args[0]);
+        }
+        auto session = _session;
+        auto viewId = _viewId;
+        PostQt([session, viewId, q = std::move(q)]() mutable {
+            if (auto* ui = FindUi(session->Id())) {
+                if (auto* v = ui->View(viewId)) {
+                    v->model->reset(q);
+                }
+            }
+        });
+        return {};
+    }
 };
 
 void RegisterQmlWorker(Instance* inst)
 {
-    inst->RegisterWorker<QMLWorker>("QML");
+    inst->RegisterWorker<QMLWorker>("QML", {
+        {"event", AsExtraMethod<&QMLWorker::Event>},
+        {"reset", AsExtraMethod<&QMLWorker::Reset>},
+    });
     inst->RegisterSchema<QMLConfig>("QML");
 }
 

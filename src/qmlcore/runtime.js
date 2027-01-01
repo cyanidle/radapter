@@ -194,6 +194,12 @@
     this.changed(key);
   };
 
+  Node.prototype.defaults = function(values) {
+    for (var key in values) {
+      if (this.props[key] === undefined) this._assign(key, values[key]);
+    }
+  };
+
   Node.prototype.changed = function(key) {
     if (this.type === "Repeater" && (key === "model" || key === "delegate")) this.rebuild();
     if (this.type === "Timer" && (key === "running" || key === "interval" || key === "repeat")) this.syncTimer();

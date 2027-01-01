@@ -689,6 +689,15 @@ QMLWorker = {}
 ---@return string
 function QMLWorker:dir() end
 
+---Send an event to the window: it arrives on the model node's `event` signal
+---and never enters the state tree.
+---@param payload any
+function QMLWorker:event(payload) end
+
+---Drop the window model's state and apply `state` when given — the reload path.
+---@param state table?
+function QMLWorker:reset(state) end
+
 ---@class QMLParams
 ---@field url string local path, or an http(s) URL to fetch the QML over the network
 ---(remote same-directory components need a `qmldir`). A relative url resolves against the
