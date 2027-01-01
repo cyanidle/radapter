@@ -216,31 +216,111 @@
     }
   };
 
-  Node.prototype.rows = function(field, keyField) {
-    this._define(field);
-    var value = this[field];
-    var out = [];
+  function toRows(value, keyField) {
+    var ids = [];
+    var rows = [];
     var asRow = function(raw) {
       return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : { value: raw };
     };
     if (Array.isArray(value)) {
-      for (var i = 0; i < value.length; i++) out.push(asRow(value[i]));
+      for (var i = 0; i < value.length; i++) {
+        var row = asRow(value[i]);
+        ids.push(keyField && row[keyField] !== undefined ? String(row[keyField]) : String(i));
+        rows.push(row);
+      }
     } else if (value && typeof value === "object") {
       for (var k in value) {
-        var row = asRow(value[k]);
-        if (!("key" in row)) {
+        var mapped = asRow(value[k]);
+        if (!("key" in mapped)) {
           var copy = {};
-          for (var f in row) copy[f] = row[f];
+          for (var f in mapped) copy[f] = mapped[f];
           copy.key = k;
-          row = copy;
+          mapped = copy;
         }
-        out.push(row);
+        ids.push(k);
+        rows.push(mapped);
       }
     }
-    return out;
+    return { ids: ids, rows: rows };
+  }
+
+  function sameIds(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function sameRow(a, b) {
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return a === b;
+    for (var k in a) if (!(k in b) || !same(a[k], b[k])) return false;
+    for (var j in b) if (!(j in a)) return false;
+    return true;
+  }
+
+  function setDelegateRow(delegate, row) {
+    delegate.set("model", row);
+    if (row && typeof row === "object") {
+      for (var key in row) delegate.set(key, row[key]);
+    }
+  }
+
+  /// The rows of one field as a model a Repeater can drive: the same rows the
+  /// array form gave, but the row objects are updated in place when only their
+  /// values moved, so a delegate under the operator's finger survives a push.
+  function RowsModel(owner, field, keyField) {
+    this.type = "Rows";
+    this.field = field;
+    this.keyField = keyField;
+    this.rows = [];
+    this.ids = [];
+    this.subs = [];
+    this.repeater = null;
+    this.owner = owner;
+  }
+
+  RowsModel.prototype.sync = function(value) {
+    var next = toRows(value, this.keyField);
+    if (!sameIds(this.ids, next.ids)) {
+      this.ids = next.ids;
+      this.rows = next.rows;
+      var subs = this.subs.slice();
+      for (var i = 0; i < subs.length; ++i) subs[i]();
+      return;
+    }
+    var delegates = this.repeater && this.repeater.delegates;
+    for (var r = 0; r < next.rows.length; ++r) {
+      if (sameRow(this.rows[r], next.rows[r])) continue;
+      this.rows[r] = next.rows[r];
+      if (delegates && delegates[r]) setDelegateRow(delegates[r], next.rows[r]);
+    }
+  };
+
+  Object.defineProperty(RowsModel.prototype, "count", {
+    configurable: true, enumerable: true, get: function() { return this.rows.length; }
+  });
+
+  Object.defineProperty(RowsModel.prototype, "length", {
+    configurable: true, enumerable: true, get: function() { return this.rows.length; }
+  });
+
+  Node.prototype.rows = function(field, keyField) {
+    this._define(field);
+    keyField = keyField || "";
+    if (!this._rowModels) this._rowModels = {};
+    var model = this._rowModels[field];
+    if (!model) {
+      model = new RowsModel(this, field, keyField);
+      this._rowModels[field] = model;
+      model.sync(this[field]);
+    } else if (model.keyField !== keyField) {
+      console.warn("model.rows: '" + field + "' already has keyField '" + model.keyField +
+                   "', ignoring '" + keyField + "'");
+    }
+    return model;
   };
 
   Node.prototype.changed = function(key) {
+    if (key && this._rowModels && this._rowModels[key]) this._rowModels[key].sync(this.props[key]);
     if (this.type === "Repeater" && (key === "model" || key === "delegate")) this.rebuild();
     if (this.type === "Timer" && (key === "running" || key === "interval" || key === "repeat")) this.syncTimer();
     if (this.type === "Chart") this.drawChart();
@@ -1181,11 +1261,12 @@
     var delegate = this.props.delegate;
     var owner = this.parent;
     if (!owner || !delegate) return;
-    if (model && model.type === "ListModel" && !this.modelSub) {
+    if (model && (model.type === "ListModel" || model.type === "Rows") && this.modelModel !== model) {
       var self = this;
+      this.modelModel = model;
       this.modelSub = function() { self.rebuild(); };
       model.subs.push(this.modelSub);
-      // `setProperty` reaches its delegates through the repeater
+      // an in-place row update reaches its delegates through the repeater
       model.repeater = this;
     }
     if (this.delegates) {
@@ -1193,7 +1274,7 @@
     }
     this.delegates = [];
     var rows = [];
-    if (model && model.type === "ListModel") rows = model.rows;
+    if (model && model.rows && model.type !== undefined) rows = model.rows;
     else if (model && typeof model.length === "number") rows = Array.prototype.slice.call(model);
     else if (typeof model === "number") {
       for (var n = 0; n < model; ++n) rows.push(n);

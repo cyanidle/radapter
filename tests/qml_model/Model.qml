@@ -50,6 +50,15 @@ Window {
         return out
     }
 
+    function rowExtras() {
+        var out = {}
+        for (var i = 0; i < rowsRepeater.count; i++) {
+            var item = rowsRepeater.itemAt(i)
+            if (item.rowExtra !== undefined) out[item.rowKey] = item.rowExtra
+        }
+        return out
+    }
+
     function indexedValues() {
         var out = []
         for (var i = 0; i < numsRepeater.count; i++) out.push(numsRepeater.itemAt(i).rowValue)
@@ -86,6 +95,7 @@ Window {
                 n: payload.snapshot,
                 order: root.rowOrder(),
                 values: root.rowValues(),
+                extras: root.rowExtras(),
                 indexed: root.indexedValues(),
                 indexed_created: root.createdIndexed,
                 indexed_destroyed: root.destroyedIndexed,
@@ -124,6 +134,7 @@ Window {
 
                 property string rowKey: model.key
                 property var rowValue: model.value
+                property var rowExtra: model.extra
 
                 Component.onCompleted: root.created += 1
 

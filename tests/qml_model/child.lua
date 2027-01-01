@@ -157,5 +157,13 @@ local s21 = snapshot(21, function() view { boxes = { w = { on = true } } } end)
 assert(keySet(s21.boxes) == "w", "the converted rows follow the next push: " .. keySet(s21.boxes))
 assert(s21.boxes_created == 2, "the converted rows keep their delegates: " .. s21.boxes_created)
 
+local s22 = snapshot(22, function()
+    view { params = { { key = "a", value = 2 }, { key = "m", value = 9 }, { key = "x", value = 7, extra = 5 } } }
+end)
+assert(order_text(s22) == "a,m,x", "a row with a new field still lands: " .. order_text(s22))
+assert(s22.created == 10 and s22.destroyed == 7,
+    "the rows are built once: " .. s22.created .. "/" .. s22.destroyed)
+assert(s22.extras.x == nil, "a field past the first push never reaches a delegate: " .. tostring(s22.extras.x))
+
 print("CHILD OK")
 shutdown()

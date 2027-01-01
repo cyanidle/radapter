@@ -84,6 +84,10 @@ public:
         if (_rows.isEmpty() && next.isEmpty()) {
             return;
         }
+        if (!next.isEmpty()) {
+            adoptRoles(next);
+            _rolesOpen = false;
+        }
         if (!sameRelativeOrder(next)) {
             reset(next);
             return;
@@ -102,9 +106,6 @@ private:
     void reset(QVector<Row> const& next) {
         beginResetModel();
         _rows = next;
-        for (auto const& row: _rows) {
-            adoptRoles(row);
-        }
         endResetModel();
     }
 
@@ -122,7 +123,6 @@ private:
 
     void insertAdded(QVector<Row> const& next) {
         for (int i = 0; i < int(next.size()); ++i) {
-            adoptRoles(next[size_t(i)]);
             if (i < int(_rows.size()) && _rows[size_t(i)].key == next[size_t(i)].key) {
                 continue;
             }
@@ -249,14 +249,27 @@ private:
         return before == after;
     }
 
-    void adoptRoles(Row const& row) {
-        for (auto it = row.fields.constBegin(); it != row.fields.constEnd(); ++it) {
-            if (_ids.contains(it.key())) {
-                continue;
+    // QML asks a model for its roles once, so the roles are fixed by the first
+    // push: a field that no row had back then never reaches a delegate
+    void adoptRoles(QVector<Row> const& rows) {
+        for (auto const& row: rows) {
+            for (auto it = row.fields.constBegin(); it != row.fields.constEnd(); ++it) {
+                auto const& name = it.key();
+                if (_ids.contains(name)) {
+                    continue;
+                }
+                if (!_rolesOpen) {
+                    if (!_ignored.contains(name)) {
+                        _ignored.insert(name);
+                        qWarning("model.rows: '%s' arrived after the roles were fixed, ignoring it",
+                                 name.toUtf8().constData());
+                    }
+                    continue;
+                }
+                auto id = int(Qt::UserRole) + _names.size() + 1;
+                _ids.insert(name, id);
+                _names.insert(id, name);
             }
-            auto id = int(Qt::UserRole) + _names.size() + 1;
-            _ids.insert(it.key(), id);
-            _names.insert(id, it.key());
         }
     }
 
@@ -264,6 +277,8 @@ private:
     QVector<Row> _rows;
     QHash<int, QString> _names;
     QHash<QString, int> _ids;
+    QSet<QString> _ignored;
+    bool _rolesOpen = true;
 };
 
 // A reactive node in the GUI data model, mirroring the radapter message tree:

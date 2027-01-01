@@ -614,7 +614,8 @@ in the tree** (the root node's path is empty → flat messages):
   that field's value across updates — unchanged rows are only `dataChanged`, added/removed
   rows are `rowsInserted`/`rowsRemoved`, so a delegate under the operator's finger stays
   alive; a duplicate key logs a warning and the last row wins, a reordered set resets the
-  model, and a field a row has that no other had is just a new role. Without `keyField`
+  model. QML asks a model for its roles once, so they are fixed by the first push: a
+  field no row had back then is warned about and ignored. Without `keyField`
   the index is the identity. The model owns its field once created: everything pushed
   under it goes through the model (an empty list clears it), `rows()` on a key that
   already arrived as a map adopts that map (the child node it replaces is left orphaned

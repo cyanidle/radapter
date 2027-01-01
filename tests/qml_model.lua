@@ -27,5 +27,7 @@ assert(proc:State() == "not_running", "the qml_model child did not finish: " .. 
 assert(exit_code == 0, "qml_model child exit code " .. tostring(exit_code) .. ": " .. buf)
 assert(buf:find("CHILD OK", 1, true), "qml_model child output: " .. buf)
 assert(buf:find("duplicate key", 1, true), "a duplicate key is warned about: " .. buf)
+assert(buf:find("arrived after the roles were fixed", 1, true),
+    "a field past the first push is warned about: " .. buf)
 print("qml_model: ok")
 shutdown()
