@@ -194,9 +194,25 @@
     this.changed(key);
   };
 
+  function fillDefaults(current, value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return current === undefined ? value : current;
+    }
+    if (current !== undefined && (current === null || typeof current !== "object" || Array.isArray(current))) {
+      return current;
+    }
+    var out = {};
+    for (var key in current || {}) out[key] = current[key];
+    for (var name in value) out[name] = fillDefaults(out[name], value[name]);
+    return out;
+  }
+
   Node.prototype.defaults = function(values) {
+    if (!values || typeof values !== "object") throw new Error("model.defaults: object expected");
     for (var key in values) {
-      if (this.props[key] === undefined) this._assign(key, values[key]);
+      var before = this.props[key];
+      var merged = fillDefaults(before, values[key]);
+      if (merged !== before) this._assign(key, merged);
     }
   };
 

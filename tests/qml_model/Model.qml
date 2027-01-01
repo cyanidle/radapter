@@ -7,14 +7,17 @@ Window {
     width: 200
     height: 100
 
+    property string boundStatus: radapter.model.status || "unset"
     property string defaultStatus: ""
+    property string boundAtDefaults: ""
     property string lastKind: ""
     property int events: 0
     property int received: 0
 
     Component.onCompleted: {
-        radapter.model.defaults({ status: "idle", extra: "keep" })
+        radapter.model.defaults({ status: "idle", extra: "keep", regs: { enable: false } })
         root.defaultStatus = radapter.model.status
+        root.boundAtDefaults = root.boundStatus
         radapter.model.event.connect(root.onEvent)
         radapter.model.received.connect(root.onReceived)
     }
@@ -29,8 +32,12 @@ Window {
         if (payload.want_report) {
             radapter.model.send({ report: {
                 default: root.defaultStatus,
+                bound: root.boundStatus,
+                bound_at_defaults: root.boundAtDefaults,
                 status: radapter.model.status,
-                extra: radapter.model.extra === undefined ? "gone" : radapter.model.extra,
+                extra: radapter.model.extra,
+                nested: radapter.model.regs.enable,
+                only_state: radapter.model.only_state === undefined ? "gone" : radapter.model.only_state,
                 events: root.events,
                 kind: root.lastKind,
                 received: root.received,

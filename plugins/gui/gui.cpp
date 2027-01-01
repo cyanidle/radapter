@@ -82,9 +82,8 @@ public:
     }
 
     void reset(QVariant const& state) {
-        for (auto const& key: keys()) {
-            QQmlPropertyMap::clear(key);
-        }
+        clearState();
+        applyDefaults();
         if (state.isValid()) {
             applyIncoming(state);
         }
@@ -98,17 +97,44 @@ protected:
     QVariant updateValue(const QString& key, const QVariant& input) override;
 
 private:
-    void applyDefaults(QVariantMap const& values) {
+    void recordDefaults(QVariantMap const& values) {
         for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
+            _defaults.insert(it.key(), it.value());
+            if (VariantTypeId(it.value()) == QMetaType::QVariantMap && isNamespace(it.key())) {
+                branch(it.key())->recordDefaults(it.value().toMap());
+            }
+        }
+    }
+
+    void applyDefaults() {
+        for (auto it = _defaults.constBegin(); it != _defaults.constEnd(); ++it) {
             if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
-                if (contains(it.key()) && !value(it.key()).value<QObject*>()) {
-                    continue;
+                if (isNamespace(it.key())) {
+                    branch(it.key())->applyDefaults();
                 }
-                branch(it.key())->applyDefaults(it.value().toMap());
-            } else if (!contains(it.key())) {
+            } else if (!hasValue(it.key())) {
                 QQmlPropertyMap::insert(it.key(), it.value());
             }
         }
+    }
+
+    void clearState() {
+        for (auto const& key: keys()) {
+            if (auto* child = qobject_cast<GuiModel*>(value(key).value<QObject*>())) {
+                child->reset(QVariant{});
+            } else {
+                QQmlPropertyMap::clear(key);
+            }
+        }
+    }
+
+    // a QML read of an unknown key already created it, holding an invalid value
+    bool hasValue(QString const& key) const {
+        return contains(key) && value(key).isValid();
+    }
+
+    bool isNamespace(QString const& key) const {
+        return !hasValue(key) || value(key).value<QObject*>();
     }
 
     GuiModel* childNode(QString const& key) {
@@ -121,6 +147,7 @@ private:
     QVariant wrapPath(QVariant payload) const;
     void emitModelChange(QVariant payload);
 
+    QVariantMap _defaults;
     SessionPtr _session;
     WorkerHandle _worker;
     GuiModel* _up;
@@ -322,7 +349,8 @@ void GuiModel::defaults(QJSValue const& values) {
     if (!values.isObject()) {
         Raise("defaults: object expected");
     }
-    applyDefaults(PlainVariant(values, FindUi(_session->Id())).toMap());
+    recordDefaults(PlainVariant(values, FindUi(_session->Id())).toMap());
+    applyDefaults();
 }
 
 void GuiModel::applyIncoming(QVariant const& msg) {

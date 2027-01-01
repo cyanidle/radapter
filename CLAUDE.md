@@ -595,10 +595,13 @@ in the tree** (the root node's path is empty → flat messages):
   `applyIncoming` (C++ `insert`, so no echo) and fires the node's `received(msg)` signal.
   `model.branch("regs")` gets/creates a nested node; `model[key]` is a reactive value.
   `model.defaults({ key = value, ... })` (called once, `Component.onCompleted`) inserts the
-  keys the node does not have yet — nested maps become child nodes — so bindings read
+  keys the node does not have yet — nested maps become child nodes, and a key a QML read
+  already created with an invalid value still counts as missing — so bindings read
   `model.key` directly instead of an `ensure(key)` list plus `model && model.x ? … : d`
-  guards (`ensure(key)` still exists for a single key). `view:reset(state)` clears the node
-  and applies `state` (load another project). A QML write to a key goes through
+  guards (`ensure(key)` still exists for a single key). Defaults are remembered: the node
+  re-applies them after `view:reset(state)`, which clears its state (child nodes are
+  emptied, not dropped) and applies `state` (load another project). A QML write to a key
+  goes through
   `updateValue`, which auto-emits the change wrapped in the node's path (a write to the `regs`
   node's `enable` emits `{regs={enable=..}}`) — symmetric with `pipe(src, wrap("regs"), view)`
   / `pipe(view, unwrap("regs"), src)`. Bind `model[key]` and let edits emit automatically (no
