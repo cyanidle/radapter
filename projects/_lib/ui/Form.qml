@@ -73,7 +73,6 @@ ColumnLayout {
         return ks
     }
     readonly property var fieldKeys: schema ? sortedKeys() : []
-    onFieldKeysChanged: console.log("FIELDS", path, JSON.stringify(fieldKeys), Object.keys(schema || {}).join("|"))
 
     function isLeaf(key, fs) {
         if (customFormFor(key) !== undefined) return false
