@@ -30,4 +30,20 @@ node.set("params", [{ key: "c", value: 3 }]);
 assert.strictEqual(node.rows("params", "key").length, 1);
 assert.strictEqual(node.rows("params", "key")[0].key, "c");
 
+node.set("wheels", { left: { speed: 1 }, right: { speed: 2 } });
+var wheels = node.rows("wheels");
+assert.strictEqual(wheels.length, 2);
+assert.strictEqual(wheels[0].key, "left");
+assert.strictEqual(wheels[1].speed, 2);
+assert.strictEqual(node.props.wheels.left.key, undefined);
+
+node.set("counts", { a: 1, b: 2 });
+var counts = node.rows("counts");
+assert.strictEqual(counts.length, 2);
+assert.strictEqual(counts[0].key, "a");
+assert.strictEqual(counts[0].value, 1);
+
+node.set("wheels", {});
+assert.strictEqual(node.rows("wheels").length, 0);
+
 console.log("runtime defaults OK");

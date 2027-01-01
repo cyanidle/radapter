@@ -226,7 +226,17 @@
     if (Array.isArray(value)) {
       for (var i = 0; i < value.length; i++) push(value[i]);
     } else if (value && typeof value === "object") {
-      for (var k in value) push(value[k]);
+      for (var k in value) {
+        var raw = value[k];
+        var row = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : { value: raw };
+        if (!("key" in row)) {
+          var copy = {};
+          for (var f in row) copy[f] = row[f];
+          copy.key = k;
+          row = copy;
+        }
+        out.push(row);
+      }
     }
     return out;
   };

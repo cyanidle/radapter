@@ -99,5 +99,63 @@ local s10 = snapshot(10, function() view { nums = { 10, 2 } } end)
 assert(#s10.indexed == 2 and s10.indexed_created == 3 and s10.indexed_destroyed == 1,
     "an indexed removal drops one delegate: " .. s10.indexed_created .. "/" .. s10.indexed_destroyed)
 
+local s11 = snapshot(11, function() view { params = { { key = "a", value = 2 }, { key = "m", value = 9 } } } end)
+assert(order_text(s11) == "a,m", "an appended key lands last: " .. order_text(s11))
+assert(s11.created == 6 and s11.destroyed == 4,
+    "an append builds one delegate: " .. s11.created .. "/" .. s11.destroyed)
+
+local s12 = snapshot(12, function()
+    view { params = { { key = "a", value = 2 }, { key = "x", value = 7 }, { key = "m", value = 9 } } }
+end)
+assert(order_text(s12) == "a,x,m", "a key inserted in the middle keeps the order: " .. order_text(s12))
+assert(s12.created == 7 and s12.destroyed == 4,
+    "a middle insert builds one delegate: " .. s12.created .. "/" .. s12.destroyed)
+assert(s12.values.x == 7, "the inserted row has its value: " .. tostring(s12.values.x))
+
+local s13 = snapshot(13, function() view { params = { { key = "a", value = 2 }, { key = "m", value = 9 } } } end)
+assert(order_text(s13) == "a,m", "a middle removal keeps the order: " .. order_text(s13))
+assert(s13.created == 7 and s13.destroyed == 5,
+    "a middle removal drops one delegate: " .. s13.created .. "/" .. s13.destroyed)
+
+local s14 = snapshot(14, function() view { params = {} } end)
+assert(order_text(s14) == "", "an empty list clears the rows: " .. order_text(s14))
+assert(s14.created == 7 and s14.destroyed == 7,
+    "an empty list drops every delegate: " .. s14.created .. "/" .. s14.destroyed)
+
+local s15 = snapshot(15, function() view { wheels = { left = { speed = 1 }, right = { speed = 2 } } } end)
+assert(table.concat(s15.wheels_order, ",") == "left,right", "map keys become rows: " .. table.concat(s15.wheels_order, ","))
+assert(s15.wheels_created == 2 and s15.wheels_destroyed == 0,
+    "map rows are built: " .. s15.wheels_created .. "/" .. s15.wheels_destroyed)
+assert(s15.wheels.left == 1 and s15.wheels.right == 2, "map row fields arrive")
+
+local s16 = snapshot(16, function() view { wheels = { left = { speed = 5 }, right = { speed = 2 } } } end)
+assert(s16.wheels_created == 2 and s16.wheels_destroyed == 0,
+    "a map row change keeps the delegates: " .. s16.wheels_created .. "/" .. s16.wheels_destroyed)
+assert(s16.wheels.left == 5, "the map row sees the new value: " .. tostring(s16.wheels.left))
+
+local s17 = snapshot(17, function() view { wheels = { right = { speed = 2 } } } end)
+assert(table.concat(s17.wheels_order, ",") == "right", "a dropped map key leaves: " .. table.concat(s17.wheels_order, ","))
+assert(s17.wheels_created == 2 and s17.wheels_destroyed == 1,
+    "a dropped map key drops one delegate: " .. s17.wheels_created .. "/" .. s17.wheels_destroyed)
+
+local function keySet(list)
+    local copy = {}
+    for i, k in ipairs(list) do copy[i] = k end
+    table.sort(copy)
+    return table.concat(copy, ",")
+end
+
+snapshot(18, function() view { boxes = { q = { on = true }, w = { on = false } } } end)
+snapshot(19)
+
+local s20 = snapshot(20)
+assert(keySet(s20.boxes) == "q,w",
+    "rows() over an already pushed map sees its keys: " .. keySet(s20.boxes))
+assert(s20.boxes_created == 2, "rows() over a pushed map builds the delegates: " .. s20.boxes_created)
+
+local s21 = snapshot(21, function() view { boxes = { w = { on = true } } } end)
+assert(keySet(s21.boxes) == "w", "the converted rows follow the next push: " .. keySet(s21.boxes))
+assert(s21.boxes_created == 2, "the converted rows keep their delegates: " .. s21.boxes_created)
+
 print("CHILD OK")
 shutdown()

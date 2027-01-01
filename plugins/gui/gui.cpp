@@ -52,6 +52,10 @@ public:
     explicit GuiRows(QString keyField, QObject* parent = nullptr) :
         QAbstractListModel(parent), _keyField(std::move(keyField)) {}
 
+    QString keyField() const {
+        return _keyField;
+    }
+
     int rowCount(QModelIndex const& parent = {}) const override {
         return parent.isValid() ? 0 : int(_rows.size());
     }
@@ -64,11 +68,15 @@ public:
         if (name.isEmpty()) {
             return {};
         }
-        return _rows[size_t(index.row())].fields.value(QString::fromUtf8(name));
+        return _rows[size_t(index.row())].fields.value(name);
     }
 
     QHash<int, QByteArray> roleNames() const override {
-        return _names;
+        QHash<int, QByteArray> out;
+        for (auto it = _names.constBegin(); it != _names.constEnd(); ++it) {
+            out.insert(it.key(), it.value().toUtf8());
+        }
+        return out;
     }
 
     void apply(QVariant const& value) {
@@ -76,48 +84,13 @@ public:
         if (_rows.isEmpty() && next.isEmpty()) {
             return;
         }
-        if (sameKeys(next)) {
-            update(next);
-            return;
-        }
         if (!sameRelativeOrder(next)) {
-            beginResetModel();
-            _rows = next;
-            for (auto const& row: _rows) {
-                adoptRoles(row);
-            }
-            endResetModel();
+            reset(next);
             return;
         }
-        QSet<QString> const keptKeys = keysOf(next);
-        for (int i = int(_rows.size()) - 1; i >= 0; --i) {
-            if (keptKeys.contains(_rows[size_t(i)].key)) {
-                continue;
-            }
-            beginRemoveRows({}, i, i);
-            _rows.remove(i);
-            endRemoveRows();
-        }
-        int firstChanged = -1, lastChanged = -1;
-        for (int i = 0; i < int(next.size()); ++i) {
-            adoptRoles(next[size_t(i)]);
-            if (i < int(_rows.size()) && _rows[size_t(i)].key == next[size_t(i)].key) {
-                if (_rows[size_t(i)].fields != next[size_t(i)].fields) {
-                    _rows[size_t(i)].fields = next[size_t(i)].fields;
-                    if (firstChanged < 0) {
-                        firstChanged = i;
-                    }
-                    lastChanged = i;
-                }
-                continue;
-            }
-            beginInsertRows({}, i, i);
-            _rows.insert(i, next[size_t(i)]);
-            endInsertRows();
-        }
-        if (firstChanged >= 0) {
-            emit dataChanged(index(firstChanged), index(lastChanged));
-        }
+        removeMissing(next);
+        insertAdded(next);
+        applyFields(next);
     }
 
 private:
@@ -126,19 +99,83 @@ private:
         QVariantMap fields;
     };
 
+    void reset(QVector<Row> const& next) {
+        beginResetModel();
+        _rows = next;
+        for (auto const& row: _rows) {
+            adoptRoles(row);
+        }
+        endResetModel();
+    }
+
+    void removeMissing(QVector<Row> const& next) {
+        QSet<QString> const kept = keysOf(next);
+        for (int i = int(_rows.size()) - 1; i >= 0; --i) {
+            if (kept.contains(_rows[size_t(i)].key)) {
+                continue;
+            }
+            beginRemoveRows({}, i, i);
+            _rows.remove(i);
+            endRemoveRows();
+        }
+    }
+
+    void insertAdded(QVector<Row> const& next) {
+        for (int i = 0; i < int(next.size()); ++i) {
+            adoptRoles(next[size_t(i)]);
+            if (i < int(_rows.size()) && _rows[size_t(i)].key == next[size_t(i)].key) {
+                continue;
+            }
+            beginInsertRows({}, i, i);
+            _rows.insert(i, next[size_t(i)]);
+            endInsertRows();
+        }
+    }
+
+    void applyFields(QVector<Row> const& next) {
+        QVector<int> changed;
+        int const n = int(std::min(_rows.size(), next.size()));
+        for (int i = 0; i < n; ++i) {
+            adoptRoles(next[size_t(i)]);
+            if (_rows[size_t(i)].key != next[size_t(i)].key) {
+                continue;
+            }
+            if (_rows[size_t(i)].fields == next[size_t(i)].fields) {
+                continue;
+            }
+            _rows[size_t(i)].fields = next[size_t(i)].fields;
+            changed.push_back(i);
+        }
+        for (int i = 0; i < changed.size(); ) {
+            int first = changed[i];
+            int last = first;
+            int j = i + 1;
+            while (j < changed.size() && changed[j] == last + 1) {
+                last = changed[j];
+                ++j;
+            }
+            emit dataChanged(index(first), index(last));
+            i = j;
+        }
+    }
+
     QVector<Row> build(QVariant const& value) const {
         QVector<Row> rows;
-        if (value.typeId() == QMetaType::QVariantList) {
+        if (VariantTypeId(value) == QMetaType::QVariantList) {
             auto list = value.toList();
             for (int i = 0; i < list.size(); ++i) {
-                bool isMap = list[i].typeId() == QMetaType::QVariantMap;
+                bool isMap = VariantTypeId(list[i]) == QMetaType::QVariantMap;
                 rows.push_back(makeRow(list[i], isMap ? keyOf(list[i].toMap(), i)
                                                       : "#" + QString::number(i)));
             }
-        } else if (value.typeId() == QMetaType::QVariantMap) {
+        } else if (VariantTypeId(value) == QMetaType::QVariantMap) {
             auto map = value.toMap();
             for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
-                rows.push_back(makeRow(it.value(), it.key()));
+                auto row = makeRow(it.value(), it.key());
+                if (!row.fields.contains("key")) {
+                    row.fields.insert("key", it.key());
+                }
+                rows.push_back(row);
             }
         }
         QSet<QString> seen;
@@ -170,7 +207,7 @@ private:
     Row makeRow(QVariant const& value, QString key) const {
         Row row;
         row.key = std::move(key);
-        row.fields = value.typeId() == QMetaType::QVariantMap
+        row.fields = VariantTypeId(value) == QMetaType::QVariantMap
             ? value.toMap() : QVariantMap{{"value", value}};
         return row;
     }
@@ -196,18 +233,6 @@ private:
         return out;
     }
 
-    bool sameKeys(QVector<Row> const& next) const {
-        if (_rows.size() != next.size()) {
-            return false;
-        }
-        for (int i = 0; i < int(next.size()); ++i) {
-            if (_rows[size_t(i)].key != next[size_t(i)].key) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     bool sameRelativeOrder(QVector<Row> const& next) const {
         auto const nextKeys = keysOf(next);
         auto const oldKeys = keysOf(_rows);
@@ -225,40 +250,21 @@ private:
         return before == after;
     }
 
-    void update(QVector<Row> const& next) {
-        int first = -1, last = -1;
-        for (int i = 0; i < int(next.size()); ++i) {
-            adoptRoles(next[size_t(i)]);
-            if (_rows[size_t(i)].fields == next[size_t(i)].fields) {
-                continue;
-            }
-            _rows[size_t(i)].fields = next[size_t(i)].fields;
-            if (first < 0) {
-                first = i;
-            }
-            last = i;
-        }
-        if (first >= 0) {
-            emit dataChanged(index(first), index(last));
-        }
-    }
-
     void adoptRoles(Row const& row) {
         for (auto it = row.fields.constBegin(); it != row.fields.constEnd(); ++it) {
-            auto name = it.key().toUtf8();
-            if (_ids.contains(name)) {
+            if (_ids.contains(it.key())) {
                 continue;
             }
             auto id = int(Qt::UserRole) + _names.size() + 1;
-            _ids.insert(name, id);
-            _names.insert(id, name);
+            _ids.insert(it.key(), id);
+            _names.insert(id, it.key());
         }
     }
 
     QString _keyField;
     QVector<Row> _rows;
-    QHash<int, QByteArray> _names;
-    QHash<QByteArray, int> _ids;
+    QHash<int, QString> _names;
+    QHash<QString, int> _ids;
 };
 
 // A reactive node in the GUI data model, mirroring the radapter message tree:
@@ -324,19 +330,43 @@ protected:
 private:
     QAbstractListModel* rowsOf(QString const& field, QString const& keyField) {
         if (auto* model = _rows.value(field)) {
+            if (model->keyField() != keyField) {
+                qWarning("model.rows: '%s' already has keyField '%s', ignoring '%s'",
+                         field.toUtf8().constData(), model->keyField().toUtf8().constData(),
+                         keyField.toUtf8().constData());
+            }
             return model;
         }
         auto* model = new GuiRows(keyField, this);
         _rows.insert(field, model);
-        if (contains(field)) {
+        if (auto* child = qobject_cast<GuiModel*>(value(field).value<QObject*>())) {
+            auto state = child->stateMap();
+            QQmlPropertyMap::insert(field, state);
+            model->apply(state);
+        } else if (contains(field)) {
             model->apply(value(field));
         }
         return model;
     }
 
+    QVariantMap stateMap() {
+        QVariantMap out;
+        for (auto const& key: keys()) {
+            if (auto* child = qobject_cast<GuiModel*>(value(key).value<QObject*>())) {
+                out.insert(key, child->stateMap());
+            } else if (hasValue(key)) {
+                out.insert(key, value(key));
+            }
+        }
+        return out;
+    }
+
     void recordDefaults(QVariantMap const& values) {
         for (auto it = values.constBegin(); it != values.constEnd(); ++it) {
             _defaults.insert(it.key(), it.value());
+            if (_rows.contains(it.key())) {
+                continue;
+            }
             if (VariantTypeId(it.value()) == QMetaType::QVariantMap && isNamespace(it.key())) {
                 branch(it.key())->recordDefaults(it.value().toMap());
             }
@@ -345,7 +375,12 @@ private:
 
     void applyDefaults() {
         for (auto it = _defaults.constBegin(); it != _defaults.constEnd(); ++it) {
-            if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
+            if (auto* model = _rows.value(it.key())) {
+                if (!hasValue(it.key())) {
+                    QQmlPropertyMap::insert(it.key(), it.value());
+                    model->apply(it.value());
+                }
+            } else if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
                 if (isNamespace(it.key())) {
                     auto* child = branch(it.key());
                     child->recordDefaults(it.value().toMap());
@@ -353,9 +388,6 @@ private:
                 }
             } else if (!hasValue(it.key())) {
                 QQmlPropertyMap::insert(it.key(), it.value());
-                if (auto* model = _rows.value(it.key())) {
-                    model->apply(it.value());
-                }
             }
         }
     }
@@ -602,6 +634,13 @@ void GuiModel::defaults(QJSValue const& values) {
 void GuiModel::applyIncoming(QVariant const& msg) {
     auto map = msg.toMap();
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        if (auto* model = _rows.value(it.key())) {
+            auto* ui = FindUi(_session->Id());
+            auto v = ui ? MaterializeForQml(it.value(), *ui) : it.value();
+            QQmlPropertyMap::insert(it.key(), v);
+            model->apply(v);
+            continue;
+        }
         if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
             // fill the child first, then publish it: a QML binding on this key
             // must not see a half-filled node and latch onto an empty one
@@ -614,9 +653,6 @@ void GuiModel::applyIncoming(QVariant const& msg) {
             auto* ui = FindUi(_session->Id());
             auto v = ui ? MaterializeForQml(it.value(), *ui) : it.value();
             QQmlPropertyMap::insert(it.key(), v);
-            if (auto* model = _rows.value(it.key())) {
-                model->apply(v);
-            }
         }
     }
     emit received(msg);
