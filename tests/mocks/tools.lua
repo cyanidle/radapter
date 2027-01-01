@@ -2,8 +2,9 @@
 
 local tools = {}
 
-local function probe(interp, code)
-    local proc = Process { program = interp, arguments = { "-c", code }, autostart = false }
+-- Returns true when `program` starts and exits with code 0.
+function tools.runs(program, ...)
+    local proc = Process { program = program, arguments = { ... }, autostart = false }
     local ok = nil
     pipe(proc.events, function(ev)
         if ev.finished then ok = ev.exit_code == 0 end
@@ -15,6 +16,10 @@ local function probe(interp, code)
         sleep(20)
     end
     return false
+end
+
+local function probe(interp, code)
+    return tools.runs(interp, "-c", code)
 end
 
 -- Returns a python interpreter that can import nothing but has all `names`

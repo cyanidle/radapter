@@ -110,7 +110,9 @@ private:
         for (auto it = _defaults.constBegin(); it != _defaults.constEnd(); ++it) {
             if (VariantTypeId(it.value()) == QMetaType::QVariantMap) {
                 if (isNamespace(it.key())) {
-                    branch(it.key())->applyDefaults();
+                    auto* child = branch(it.key());
+                    child->recordDefaults(it.value().toMap());
+                    child->applyDefaults();
                 }
             } else if (!hasValue(it.key())) {
                 QQmlPropertyMap::insert(it.key(), it.value());
@@ -134,7 +136,7 @@ private:
     }
 
     bool isNamespace(QString const& key) const {
-        return !hasValue(key) || value(key).value<QObject*>();
+        return !hasValue(key) || qobject_cast<GuiModel*>(value(key).value<QObject*>()) != nullptr;
     }
 
     GuiModel* childNode(QString const& key) {

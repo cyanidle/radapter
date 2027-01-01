@@ -686,15 +686,13 @@ function RtuModbusServer(params) end
 ---callable returning a promise: `local res, err = fn(x):await()`.
 QMLWorker = {}
 
----@return string
-function QMLWorker:dir() end
-
 ---Send an event to the window: it arrives on the model node's `event` signal
 ---and never enters the state tree.
 ---@param payload any
 function QMLWorker:event(payload) end
 
----Drop the window model's state and apply `state` when given — the reload path.
+---Drop the window model's state, re-apply the node's `defaults`, then apply
+---`state` when given.
 ---@param state table?
 function QMLWorker:reset(state) end
 
