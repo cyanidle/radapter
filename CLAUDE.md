@@ -117,10 +117,11 @@ cache of the Dockerfiles (`--mount=type=cache,target=/cpm`) between workflow run
 files land in `out/` under their release names, unstripped:
 `radapter-linux-{x86_64,aarch64}` (static musl, mimalloc),
 `libradapter_qt{6,5}-linux-{x86_64,aarch64}.so`, `libradapter_pq-linux-{x86_64,aarch64}.so`.
-A `windows` job runs beside `test` on every build (`windows-2022`, conan + WiX 5,
-`scripts/build-windows.ps1 -Pack`, which runs ctest on the MSVC build too); Qt 6 and
-LuaJIT are built from conan sources on the first run (~30 min) and the conan cache
-(`~/.conan2`, `~/cc`) keeps the later ones short. On a tag it publishes
+`windows-deps` (`scripts/build-windows.ps1 -DepsOnly`) installs the conan dependencies —
+Qt 6 and LuaJIT are built from conan sources on the first run (~30 min), the conan cache
+(`~/.conan2`, `~/cc`) keeps the later ones short — and `windows` builds beside `test` on
+every build (`windows-2022`, conan + WiX 5, `scripts/build-windows.ps1 -Pack`, which runs
+ctest on the MSVC build too). On a tag `windows` publishes
 `radapter-<version>-windows-x86_64.msi` (the Qt GUI is an optional installer feature);
 `publish` needs `test`, `dist` and `windows`. The ROS 2 plugin is a project of its own and not part of the
 distributions.
