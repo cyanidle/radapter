@@ -10,8 +10,6 @@ ColumnLayout {
     property string worker: ""
 
     readonly property var rows: {
-        var rev = context ? context.revision : 0
-        if (rev < 0) return []
         var out = []
         var ps = context ? context.pipes : []
         for (var i = 0; i < ps.length; i++)

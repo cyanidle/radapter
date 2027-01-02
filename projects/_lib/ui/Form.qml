@@ -191,7 +191,7 @@ ColumnLayout {
             options: form.isEnum(fschema) ? fschema : null
             kind: form.kindOf(fschema)
             hint: form.hintFor(form.schema[fkey])
-            onEdited: form.setVal(fkey, newValue)
+            onEdited: function (newValue) { form.setVal(fkey, newValue) }
             onCleared: form.clearVal(fkey)
         }
     }

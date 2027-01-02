@@ -33,13 +33,16 @@ qt:press(math.floor(g.x + g.w), math.floor(g.y + g.h / 2))
 qt:wait(120)
 qt:move(math.floor(i.x + i.w / 2), math.floor(i.y + i.h / 2))
 qt:wait(120)
-qt:release(math.floor(i.x + i.w / 2), math.floor(i.y + i.h / 2))
+qt:move(math.floor(i.x + 4), math.floor(i.y + i.h / 2))
+qt:wait(120)
+qt:release(math.floor(i.x + 4), math.floor(i.y + i.h / 2))
 qt:wait(400)
 local conns = state().viz.connections
 assert(#conns == 1, "a port drag creates a connection: " .. json_encode(conns))
 local conn = conns[1]
 assert(conn.from == gauge.id and conn.to == info.id, "the connection joins the two nodes")
-assert(conn.fromPort == "right" and conn.toPort, "the ports are recorded: " .. json_encode(conn))
+assert(conn.fromPort == "right" and conn.toPort == "left",
+    "the drop picks the nearest port: " .. json_encode(conn))
 
 local p1x, p1y = g.x + g.w + 24, g.y + g.h / 2
 local p2x, p2y = i.x - 24, i.y + i.h / 2
@@ -87,13 +90,17 @@ assert(#kids() == 3, "redo brings it back")
 local c = qt:center("divider_root_0")
 qt:press(math.floor(c[1]), math.floor(c[2]))
 qt:wait(120)
-qt:move(math.floor(c[1]), math.floor(c[2]) - 40)
+qt:move(math.floor(c[1]), math.floor(c[2]) - 60)
 qt:wait(120)
-qt:release(math.floor(c[1]), math.floor(c[2]) - 40)
+qt:move(math.floor(c[1]), math.floor(c[2]) - 120)
+qt:wait(120)
+qt:release(math.floor(c[1]), math.floor(c[2]) - 120)
 qt:wait(450)
 local split = kids()
 assert(split[1].stretch and split[2].stretch, "the divider handle sets the weights: " .. json_encode(split))
 assert(math.abs(split[1].stretch + split[2].stretch - 4) < 0.001, "the weights share one sum")
+assert(split[1].stretch < split[2].stretch,
+    "dragging the divider up shrinks the first child: " .. json_encode(split))
 local laySplit = layout()
 assert(laySplit[kids()[2].id].h > 64, "the weight grows the second row child")
 

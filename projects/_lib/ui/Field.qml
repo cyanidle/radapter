@@ -70,6 +70,7 @@ RowLayout {
 
     TextField {
         id: editor
+        objectName: "field_" + field.name
         visible: !field.isBool && !field.isEnum
         Layout.fillWidth: true
         placeholderText: field.hasDefault ? String(field.defaultValue) : field.kind

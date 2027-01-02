@@ -58,12 +58,25 @@ local function has_visualization(config)
     return viz and viz.root and viz.root.children and #viz.root.children > 0
 end
 
-function M.editor(view)
-    local editor = require("scada.app.editor").new(view)
+function M.editor(view, schemas, config)
+    local editor = require("scada.app.editor").new(view, schemas or M.schemas(), config or default_config)
     pipe(view, function(msg)
-        if msg.hmi then editor:handle(msg.hmi) end
+        if msg.hmi then editor:handle(msg.hmi)
+        elseif msg.cfg then editor:handle(msg.cfg) end
     end)
     return editor
+end
+
+local function module_file(name)
+    local rel = name:gsub("%.", "/")
+    for tpl in package.path:gmatch("[^;]+") do
+        local path = tpl:gsub("%?", rel)
+        local f = io.open(path, "r")
+        if f then
+            f:close()
+            return path
+        end
+    end
 end
 
 function M.open(autostart_runner)
@@ -84,11 +97,13 @@ function M.open(autostart_runner)
         },
     }
 
-    view { schemas = schemas, pickable = pickable, config = default_config }
+    view { schemas = schemas, pickable = pickable }
 
-    M.editor(view)
+    local editor = M.editor(view, schemas, default_config)
 
-    local SELF = SCRIPT_DIR:gsub("/app$", "") .. "/scada.lua"
+    local config_path = module_file("scada.app.config")
+    local root = config_path and config_path:match("^(.*)/app/config%.lua$")
+    local SELF = assert(root and root .. "/scada.lua", "scada: cannot locate scada.lua")
     local active = nil
 
     local function stop_runner()
@@ -132,19 +147,16 @@ function M.open(autostart_runner)
         end)
     end
 
-    local current_config = default_config
-
     pipe(view, function(msg)
         if msg.run then
-            start_runner(msg.run)
+            start_runner(editor:to_config())
         elseif msg.stop then
             stop_runner()
         elseif msg.send_to and active then
             active.proc { send_to = msg.send_to, msg = msg.msg }
         elseif msg.save_file then
             local path = msg.save_file
-            if msg.config then current_config = msg.config end
-            local ok, err = pcall(require("declare").save, { path = path, config = current_config })
+            local ok, err = pcall(require("declare").save, { path = path, config = editor:to_config() })
             if ok then
                 view { save_ok = path }
                 log.info("Saved project to {}", path)
@@ -156,16 +168,15 @@ function M.open(autostart_runner)
             local path = msg.open_file
             local ok, cfg = pcall(require("declare").load, { path = path })
             if ok then
-                current_config = cfg
-                view { config = cfg }
+                editor:load(cfg)
                 view { open_ok = path }
                 log.info("Loaded project from {}", path)
             else
                 view { open_err = path, open_msg = tostring(cfg) }
                 log.error("Failed to open {}: {}", path, cfg)
             end
-        elseif msg.config then
-            current_config = msg.config
+        elseif msg.new_file then
+            editor:load({})
         end
     end)
 

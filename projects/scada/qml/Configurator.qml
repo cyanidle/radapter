@@ -5,6 +5,7 @@ import "../../_lib/ui"
 
 Item {
     id: page
+    objectName: "configurator"
 
     property var context: null
     property var schemas: ({})
@@ -14,16 +15,12 @@ Item {
     property var liveQuality: ({})
     property bool runnerLive: false
     property bool runReady: false
-    property string lastJson: ""
+
+    readonly property string lastJson:
+        JSON.stringify({ objects: page.context.objects, pipes: page.context.pipes,
+                         visualization: JSON.parse(radapter.model.viz_json || "{}") }, null, 2)
 
     signal runRequested()
-
-    function refreshPreview() {
-        var _rev = page.context.revision
-        page.lastJson = JSON.stringify({ objects: page.context.objects,
-                                         pipes: page.context.pipes,
-                                         visualization: page.context.visualization }, null, 2)
-    }
 
     function uniqueName(type) {
         var base = type.charAt(0).toLowerCase() + type.slice(1)
@@ -36,12 +33,10 @@ Item {
         if (!type.length) return
         var n = uniqueName(type)
         page.context.put(n, type, {})
-        configurator.select(n)
+        configurator.select(n, type)
         graph.selected = n
         radapter.note("worker:added|" + type + "|" + n)
     }
-
-    Component.onCompleted: page.context.changed.connect(refreshPreview)
 
     ColumnLayout {
         anchors.fill: parent
@@ -96,8 +91,8 @@ Item {
                 connectableTypes: page.pickable
                 liveValues: page.liveValues
                 runnerLive: page.runnerLive
-                onNodeClicked: configurator.select(name)
-                onNodeRemoved: if (configurator.registeredName === name) configurator.clear()
+                onNodeClicked: function (name) { configurator.select(name) }
+                onNodeRemoved: function (name) { if (configurator.registeredName === name) configurator.clear() }
                 onSelectionCleared: configurator.clear()
             }
 
@@ -130,7 +125,6 @@ Item {
                             schemas: page.schemas
                             context: page.context
                             customForms: page.formOverrides
-                            onChanged: page.context.bump()
                         }
                     }
                 }

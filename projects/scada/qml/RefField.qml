@@ -21,7 +21,7 @@ RowLayout {
     function allowedTypes() { return allowedMap[className] || Object.keys(schemas) }
     function candidates() { return context ? context.ofTypes(allowedTypes()) : [] }
 
-    function modelList() { return ((context ? context.revision : 0) >= 0 ? candidates() : []).concat(["＋ New…"]) }
+    function modelList() { return candidates().concat(["＋ New…"]) }
 
     function currentRefIndex() {
         var cur = ref.values[ref.valueKey]
@@ -47,7 +47,7 @@ RowLayout {
     Binding {
         target: combo
         property: "currentIndex"
-        value: (ref.context ? ref.context.revision : 0) >= 0 ? ref.currentRefIndex() : -1
+        value: ref.currentRefIndex()
     }
 
     Dialog {
@@ -59,11 +59,9 @@ RowLayout {
         x: (ApplicationWindow.window ? ApplicationWindow.window.width - width : 0) / 2
         y: 40
         property var devValues: ({})
-        readonly property string nameError: {
-            var _rev = ref.context ? ref.context.revision : 0
-            return ref.context ? ref.context.nameError(nameField.text, "")
-                               : (nameField.text.trim().length ? "" : "Name is required")
-        }
+        readonly property string nameError:
+            ref.context ? ref.context.nameError(nameField.text, "")
+                        : (nameField.text.trim().length ? "" : "Name is required")
 
         function syncOk() { var b = standardButton(Dialog.Ok); if (b) b.enabled = (nameError.length === 0) }
 

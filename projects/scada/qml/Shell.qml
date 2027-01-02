@@ -29,27 +29,13 @@ ApplicationWindow {
     function dirOf(p) { return p.replace(/[\/\\][^\/\\]*$/, "") }
     function urlToPath(u) { return decodeURIComponent(String(u).replace(/^file:\/\//, "")) }
 
-    ConfigContext { id: sharedContext; schemas: shell.schemas }
+    ConfigContext { id: sharedContext }
 
-    function projectConfig() {
-        var pipes = sharedContext.pipes.map(function (p) {
-            var out = {}
-            for (var k in p) if (k !== "id") out[k] = p[k]
-            return out
-        })
-        return { objects: sharedContext.objects, pipes: pipes,
-                 visualization: sharedContext.visualization }
-    }
-
-    readonly property bool runReady:
-        sharedContext.revision >= 0
-        && sharedContext.schemas !== undefined
-        && Object.keys(sharedContext.objects).length > 0
-        && sharedContext.allComplete()
+    readonly property bool runReady: sharedContext.runReady
 
     function startRun() {
         radapter.note("runner:start_requested")
-        radapter.model.send({ run: shell.projectConfig() })
+        radapter.model.send({ run: true })
     }
 
     Dialogs.FileDialog {
@@ -71,7 +57,7 @@ ApplicationWindow {
             var path = shell.urlToPath(selectedFile)
             if (path.indexOf(".json") === -1) path = path + ".json"
             shell.projectPath = path
-            radapter.model.send({ save_file: path, config: shell.projectConfig() })
+            radapter.model.send({ save_file: path })
         }
     }
 
@@ -83,7 +69,7 @@ ApplicationWindow {
 
     function saveProject() {
         if (shell.projectPath.length > 0) {
-            radapter.model.send({ save_file: shell.projectPath, config: shell.projectConfig() })
+            radapter.model.send({ save_file: shell.projectPath })
             radapter.note("app:save_requested|" + shell.projectPath)
         } else {
             saveProjectAs()
@@ -103,7 +89,7 @@ ApplicationWindow {
     }
 
     function newProject() {
-        sharedContext.load({ objects: {}, pipes: [], visualization: { root: { type: "Column", spacing: 8, children: [] } } })
+        radapter.model.send({ new_file: true })
         shell.projectPath = ""
         radapter.note("app:new_project")
     }
@@ -111,11 +97,6 @@ ApplicationWindow {
     function onMsg(msg) {
         if (msg.schemas !== undefined) shell.schemas = msg.schemas
         if (msg.pickable !== undefined) shell.pickable = msg.pickable
-        if (msg.config !== undefined) sharedContext.load(msg.config)
-        if (msg.hmi_json !== undefined) {
-            var hmi = JSON.parse(msg.hmi_json)
-            sharedContext.setVisualization(hmi.viz)
-        }
         if (msg.run_state !== undefined) {
             shell.runState = String(msg.run_state)
             radapter.note("runner:state|" + shell.runState)
@@ -251,7 +232,7 @@ ApplicationWindow {
         }
     }
 
-    DetachableTabs {
+    Tabs {
         id: tabs
         anchors.fill: parent
         appWindow: shell

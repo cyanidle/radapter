@@ -126,9 +126,98 @@ assert(#problems > 0, "a dangling reference is a config error")
 local pushed = {}
 local view = setmetatable({}, { __call = function(_, msg) pushed[#pushed + 1] = msg end })
 local Editor = require "scada.app.editor"
-local editor = Editor.new(view)
-local function pushedState() return json_decode(pushed[#pushed].hmi_json) end
-assert(#pushed == 1 and pushed[1].hmi_json, "the editor pushes its state on creation")
+local modbusSlave = {
+    name = { ["[optional]"] = "string" },
+    category = { ["[optional]"] = "string" },
+    slave_id = "ushort",
+    device = "radapter::modbus::SlaveDevice",
+    registers = { ["[has_default]"] = { ["<key>"] = { index = "int" } }, default = {} },
+}
+local redisStream = {
+    name = { ["[optional]"] = "string" },
+    category = { ["[optional]"] = "string" },
+    stream_key = "string",
+}
+local schemas = {
+    ModbusSlave = modbusSlave,
+    RedisStream = redisStream,
+}
+local editor = Editor.new(view, schemas, {
+    objects = {
+        slave1 = { type = "ModbusSlave", config = { slave_id = 1,
+            registers = { holding = { status = { index = 0 }, setpoint = { index = 1 } } } } },
+        stream1 = { type = "RedisStream", config = { stream_key = "s" } },
+    },
+    pipes = { { from = "slave1", to = "stream1" } },
+})
+local function parsedViz(msg) return json_decode(msg.viz_json) end
+local function pushedState()
+    local msg = pushed[#pushed]
+    return { viz = parsedViz(msg), objects = msg.object_list, pipes = msg.config_pipes }
+end
+local function objectMap(msg)
+    local out = {}
+    for _, o in ipairs(msg.object_list) do out[o.name] = o end
+    return out
+end
+local function named(list, name)
+    for _, e in ipairs(list) do if e.name == name then return e.fields end end
+    return nil
+end
+assert(#pushed == 1 and pushed[1].object_list, "the model pushes the whole project on creation")
+assert(pushed[1].pipes == nil, "the payload carries config_pipes, not pipes")
+assert(#pushed[1].config_pipes == 1 and pushed[1].config_pipes[1].id == "p1",
+    "a loaded pipe gets a stable id")
+assert(pushed[1].run_ready == false, "a missing required field blocks the run")
+assert(#named(pushed[1].missing_list, "slave1") > 0, "the missing fields are named")
+assert(pushed[1].tag_options[1] == "slave1:setpoint" and pushed[1].tag_options[2] == "slave1:status",
+    "the model derives the tag candidates: " .. json_encode(pushed[1].tag_options))
+assert(named(pushed[1].field_list, "slave1") ~= nil, "the model derives the sender field names")
+
+assert(editor:handle({ op = "obj_put", name = "slave1", type = "ModbusSlave",
+    config = { slave_id = 1, device = { ref = "srv" }, registers = { holding = { status = { index = 0 } } } } }))
+assert(pushed[#pushed].run_ready == true, "a complete object set is runnable")
+assert(editor:handle({ op = "obj_put", name = "srv", type = "RedisStream", config = { stream_key = "k" } }))
+assert(objectMap(pushed[#pushed]).srv ~= nil)
+assert(editor:handle({ op = "obj_remove", name = "srv" }))
+assert(objectMap(pushed[#pushed]).srv == nil)
+assert(editor:handle({ op = "obj_rename", from = "stream1", to = "stream2" }))
+assert(pushed[#pushed].config_pipes[1].to == "stream2", "renaming rewrites the pipes")
+assert(editor:handle({ op = "obj_rename", from = "slave1", to = "stream2" }) == false,
+    "renaming onto a taken name is refused")
+assert(editor:handle({ op = "undo" }), "a rename is one undo step")
+assert(objectMap(pushed[#pushed]).stream1 ~= nil, "undo brings the old name back")
+assert(editor:handle({ op = "obj_put", name = "stream9", type = "RedisStream", config = { stream_key = "k9" } }))
+assert(editor:handle({ op = "pipe_add", from = "slave1", to = "stream9" }))
+assert(#pushed[#pushed].config_pipes == 2, "a pipe is added")
+local pipeId = pushed[#pushed].config_pipes[2].id
+assert(editor:handle({ op = "pipe_add", from = "slave1", to = "stream9" }) == false,
+    "a duplicate pipe is refused")
+assert(editor:handle({ op = "pipe_dir", id = pipeId, kind = "wrap", key = "a:b" }))
+assert(pushed[#pushed].config_pipes[2].wrap == "a:b")
+assert(editor:handle({ op = "pipe_dir", id = pipeId, kind = "wrap", key = "a:b" }) == false,
+    "an unchanged directive is refused")
+assert(editor:handle({ op = "pipe_dir", id = pipeId, kind = "pipe" }))
+assert(pushed[#pushed].config_pipes[2].wrap == nil, "a plain pipe drops the directive")
+assert(editor:handle({ op = "pipe_remove", id = pipeId }))
+assert(#pushed[#pushed].config_pipes == 1)
+assert(editor:handle({ op = "undo" }))
+assert(#pushed[#pushed].config_pipes == 2, "undo brings the pipe back")
+assert(editor:handle({ op = "obj_remove", name = "slave1" }))
+assert(#pushed[#pushed].config_pipes == 0, "removing an object drops its pipes")
+assert(editor:handle({ op = "undo" }))
+local saved = editor:to_config()
+assert(saved.objects.slave1 ~= nil and #saved.pipes == 2 and saved.pipes[1].id == nil,
+    "the saved config never carries internal pipe ids")
+assert(saved.visualization.root ~= nil)
+
+local editor2 = Editor.new(view, schemas, {})
+assert(#pushed[#pushed].object_list == 0 and pushed[#pushed].run_ready == false,
+    "an empty project is not runnable")
+editor2:load({ objects = { a = { type = "RedisStream", config = {} } }, pipes = {} })
+assert(objectMap(pushed[#pushed]).a ~= nil, "loading a project resets the model")
+assert(pushed[#pushed].can_undo == false, "loading starts a fresh undo history")
+
 assert(editor:handle({ op = "add", type = "Gauge", parent = "root" }))
 local gaugeId = pushedState().viz.root.children[1].id
 assert(gaugeId, "an op pushes the new tree")

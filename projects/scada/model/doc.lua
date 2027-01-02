@@ -10,12 +10,15 @@ end
 
 function Doc:init(opts)
     opts = opts or {}
+    self.objects = opts.objects or {}
+    self.pipes = opts.pipes or {}
     self.visualization = opts.visualization or { root = empty_root() }
     self.visualization.connections = self.visualization.connections or {}
     self.connections = self.visualization.connections
     self._undo = {}
     self._redo = {}
     self._seq = opts.seq or 0
+    self._pipe_seq = 0
     self:normalize()
 end
 
@@ -42,7 +45,17 @@ function Doc:normalize()
     for _, c in ipairs(self.connections) do
         if c.id == nil then c.id = self:new_id("c") end
     end
+    for _, p in ipairs(self.pipes) do
+        if p.id == nil then p.id = self:new_pipe_id() end
+        local n = p.id:match("^p(%d+)$")
+        if n and tonumber(n) > self._pipe_seq then self._pipe_seq = tonumber(n) end
+    end
     return self
+end
+
+function Doc:new_pipe_id()
+    self._pipe_seq = self._pipe_seq + 1
+    return "p" .. tostring(self._pipe_seq)
 end
 
 function Doc:find(id)
@@ -81,14 +94,23 @@ local function copy(value)
 end
 
 function Doc:snapshot()
-    return copy({ visualization = self.visualization, seq = self._seq })
+    return copy({
+        objects = self.objects,
+        pipes = self.pipes,
+        visualization = self.visualization,
+        seq = self._seq,
+        pipe_seq = self._pipe_seq,
+    })
 end
 
 local function restore(doc, snap)
+    doc.objects = copy(snap.objects)
+    doc.pipes = copy(snap.pipes)
     doc.visualization = copy(snap.visualization)
     doc.visualization.connections = doc.visualization.connections or {}
     doc.connections = doc.visualization.connections
     doc._seq = snap.seq
+    doc._pipe_seq = snap.pipe_seq
 end
 
 function Doc:begin()
@@ -252,7 +274,140 @@ function Doc:connections_of(node_id)
 end
 
 function Doc:to_config()
-    return copy({ visualization = self.visualization })
+    local pipes = {}
+    for i, p in ipairs(self.pipes) do
+        local out = {}
+        for k, v in pairs(p) do
+            if k ~= "id" then out[k] = v end
+        end
+        pipes[i] = out
+    end
+    return copy({ objects = self.objects, pipes = pipes, visualization = self.visualization })
+end
+
+local DIRECTIVES = { "wrap", "unwrap", "on" }
+
+local function directive_fields(p)
+    for _, d in ipairs(DIRECTIVES) do
+        if p[d] ~= nil then return d, p[d] end
+    end
+    return nil
+end
+
+function Doc:put_object(name, obj_type, config)
+    if name == nil or name == "" or obj_type == nil then return false end
+    self:begin()
+    self.objects[name] = { type = obj_type, config = copy(config or {}) }
+    return true
+end
+
+function Doc:remove_object(name)
+    if self.objects[name] == nil then return false end
+    self:begin()
+    self.objects[name] = nil
+    local kept = {}
+    for _, p in ipairs(self.pipes) do
+        if p.from ~= name and p.to ~= name then kept[#kept + 1] = p end
+    end
+    self.pipes = kept
+    return true
+end
+
+function Doc:rename_object(from, to)
+    if self.objects[from] == nil or from == to then return false end
+    if to == nil or to == "" or self.objects[to] ~= nil then return false end
+    self:begin()
+    self.objects[to] = self.objects[from]
+    self.objects[from] = nil
+    for _, p in ipairs(self.pipes) do
+        if p.from == from then p.from = to end
+        if p.to == from then p.to = to end
+    end
+    return true
+end
+
+function Doc:pipe_of(id)
+    for _, p in ipairs(self.pipes) do
+        if p.id == id then return p end
+    end
+end
+
+function Doc:has_pipe(from, to, kind, key)
+    for _, p in ipairs(self.pipes) do
+        if p.from == from and p.to == to then
+            local d, k = directive_fields(p)
+            if kind == nil or kind == "pipe" or kind == "" then
+                if d == nil then return true end
+            elseif d == kind and k == key then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function Doc:add_pipe(from, to, kind, key)
+    if from == nil or to == nil or from == to then return false end
+    if self.objects[from] == nil or self.objects[to] == nil then return false end
+    if kind ~= nil and kind ~= "" and kind ~= "pipe" then
+        local ok = false
+        for _, d in ipairs(DIRECTIVES) do if d == kind then ok = true end end
+        if not ok then return false end
+        key = tostring(key or ""):match("^%s*(.-)%s*$")
+        if key == "" then return false end
+    else
+        kind, key = nil, nil
+    end
+    if self:has_pipe(from, to, kind, key) then return false end
+    self:begin()
+    local p = { id = self:new_pipe_id(), from = from, to = to }
+    if kind then p[kind] = key end
+    self.pipes[#self.pipes + 1] = p
+    return p
+end
+
+function Doc:remove_pipe(id)
+    for i, p in ipairs(self.pipes) do
+        if p.id == id then
+            self:begin()
+            table.remove(self.pipes, i)
+            return true
+        end
+    end
+    return false
+end
+
+function Doc:set_pipe_directive(id, kind, key)
+    local p = self:pipe_of(id)
+    if not p then return false end
+    local next_kind, next_key = nil, nil
+    if kind ~= nil and kind ~= "" and kind ~= "pipe" then
+        local ok = false
+        for _, d in ipairs(DIRECTIVES) do if d == kind then ok = true end end
+        if not ok then return false end
+        next_key = tostring(key or ""):match("^%s*(.-)%s*$")
+        if next_key == "" then return false end
+        next_kind = kind
+    end
+    local cur_kind, cur_key = directive_fields(p)
+    if cur_kind == next_kind and cur_key == next_key then return false end
+    self:begin()
+    for _, d in ipairs(DIRECTIVES) do p[d] = nil end
+    if next_kind then p[next_kind] = next_key end
+    return true
+end
+
+function Doc:load(config)
+    local opts = config or {}
+    self.objects = copy(opts.objects or {})
+    self.pipes = copy(opts.pipes or {})
+    self.visualization = copy(opts.visualization or { root = empty_root() })
+    self.visualization.connections = self.visualization.connections or {}
+    self.connections = self.visualization.connections
+    self._undo, self._redo = {}, {}
+    self._seq, self._pipe_seq = 0, 0
+    self:normalize()
+    return self
 end
 
 return Doc

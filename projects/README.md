@@ -65,7 +65,7 @@ projects/<name>/
 | `_lib/ui/Pane.qml` | a titled container |
 | `_lib/ui/DockHost.qml` | edge-docking host with floating and minimized panels |
 | `_lib/ui/DockablePanel.qml` | a panel hosted by `DockHost` |
-| `_lib/ui/DetachableTabs.qml` | tab groups, detachable panels |
+| `_lib/ui/Tabs.qml` | tab bar; a panel opens as its own window on demand (`⤢` / Dock back) |
 | `_lib/ui/WindowSettings.qml` | window geometry persistence |
 | `_lib/ui/DragGhost.qml` | the drag chip both dock components show |
 

@@ -4,6 +4,7 @@ import QtQuick.Layouts 1.3
 
 Item {
     id: graph
+    objectName: "workerGraph"
     focus: true
 
     property var context: null
@@ -21,19 +22,71 @@ Item {
 
     property var cardItems: ({})
 
-    property int pipeRev: context ? context.revision : 0
-    onPipeRevChanged: repaintArrows()
     onSelectedChanged: repaintArrows()
+
+    Connections {
+        target: graph.context
+        function onPipesChanged() { graph.repaintArrows() }
+    }
+
+    property string linkFrom: ""
+    property string linkTarget: ""
+    readonly property string pipesText: JSON.stringify(context && context.pipes ? context.pipes : [])
 
     signal nodeClicked(string name)
     signal nodeRemoved(string name)
     signal selectionCleared()
 
     function isConnectable(name) {
+        if (!name.length) return false
+        var o = context ? context.get(name) : undefined
+        if (o === undefined) return false
         if (connectableTypes.length === 0) return true
-        return connectableTypes.indexOf(context.get(name).type) >= 0
+        return connectableTypes.indexOf(o.type) >= 0
     }
     function beginPipe(from, to) { dirPopup.begin(from, to) }
+
+    function cardAt(x, y) {
+        for (var name in cardItems) {
+            var it = cardItems[name]
+            if (!it) continue
+            var p = it.mapToItem(graph, 0, 0)
+            if (x >= p.x && y >= p.y && x <= p.x + it.width && y <= p.y + it.height) return name
+        }
+        return ""
+    }
+    function nubPressed(name, item) {
+        var p = item.mapToItem(graph, item.width / 2, item.height / 2)
+        linkFrom = name
+        linkTarget = ""
+        linkX1 = p.x
+        linkY1 = p.y
+        linkX2 = p.x
+        linkY2 = p.y
+        linking = true
+    }
+    function nubMoved(x, y) {
+        if (!linking) return
+        linkX2 = x
+        linkY2 = y
+        var hit = cardAt(x, y)
+        linkTarget = hit !== linkFrom && isConnectable(hit) ? hit : ""
+    }
+    function nubReleased(x, y) {
+        if (!linking) return
+        nubMoved(x, y)
+        linking = false
+        var from = linkFrom
+        var to = linkTarget
+        linkFrom = ""
+        linkTarget = ""
+        if (from && to) beginPipe(from, to)
+    }
+    function cancelLink() {
+        linking = false
+        linkFrom = ""
+        linkTarget = ""
+    }
     function clearSelection() { selected = ""; selectionCleared(); radapter.note("graph:selection_cleared") }
 
     function registerCard(name, item) { cardItems[name] = item; repaintArrows() }
@@ -98,8 +151,6 @@ Item {
     }
 
     readonly property var groups: {
-        var rev = context ? context.revision : 0
-        if (rev < 0) return []
         var objs = context ? context.objects : ({})
         var byType = ({})
         for (var name in objs) {
@@ -130,7 +181,8 @@ Item {
     }
 
     Keys.onEscapePressed: {
-        if (!dirPopup.opened) graph.clearSelection()
+        if (graph.linking) graph.cancelLink()
+        else if (!dirPopup.opened) graph.clearSelection()
     }
 
     Rectangle {
@@ -262,13 +314,13 @@ Item {
             objectName: "card_" + nodeName
             property string nodeName: modelData
             property bool connectable: graph.isConnectable(nodeName)
+            readonly property string typeName: {
+                var o = graph.context ? graph.context.get(nodeName) : undefined
+                return o ? o.type : ""
+            }
 
-            property int conns: (graph.context && graph.context.revision >= 0)
-                                ? graph.context.connectionCount(nodeName) : 0
-
-            property var missing: (graph.context && graph.context.revision >= 0
-                                   && graph.context.schemas !== undefined)
-                                  ? graph.context.missingRequired(nodeName) : []
+            property int conns: graph.context ? graph.context.connectionCount(nodeName) : 0
+            property var missing: graph.context ? graph.context.missingRequired(nodeName) : []
             property bool invalid: missing.length > 0
 
             width: 168
@@ -282,23 +334,12 @@ Item {
 
             color: card.connectable ? "#ffffff" : "#f0f0f5"
             border.width: (nodeName === graph.selected || card.invalid) ? 2 : 1
-            border.color: (dropArea.containsDrag && card.connectable) ? "#fb8c00"
+            border.color: (graph.linkTarget === card.nodeName) ? "#fb8c00"
                           : card.invalid ? "#d32f2f"
                           : (nodeName === graph.selected ? "#1e88e5" : "#ccc")
 
             ToolTip.visible: clickMA.containsMouse && card.invalid
             ToolTip.text: "Missing required: " + card.missing.join(", ")
-
-            DropArea {
-                id: dropArea
-                anchors.fill: parent
-                keys: ["rad-pipe"]
-                onDropped: {
-                    var src = drop.source ? drop.source.sourceName : ""
-                    if (src && src !== card.nodeName && card.connectable)
-                        graph.beginPipe(src, card.nodeName)
-                }
-            }
 
             MouseArea {
                 id: clickMA
@@ -323,7 +364,7 @@ Item {
                         Layout.fillWidth: true
                     }
                     Label {
-                        text: graph.context.get(card.nodeName).type + (card.connectable ? "" : "  · device")
+                        text: card.typeName + (card.connectable ? "" : "  · device")
                         font.pixelSize: 10
                         color: "#888"
                         elide: Text.ElideRight
@@ -361,61 +402,37 @@ Item {
             Rectangle {
                 id: nub
                 visible: card.connectable
+                objectName: "nub_" + card.nodeName
                 width: 14; height: 14; radius: 7
-
-                color: dragMA.drag.active ? "transparent" : "#1e88e5"
-                border.color: dragMA.drag.active ? "transparent" : "white"
+                color: nubMouse.pressed || graph.linkFrom === card.nodeName ? "#fb8c00" : "#1e88e5"
+                border.color: "white"
                 border.width: 2
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.right: parent.right
                 anchors.rightMargin: 3
 
-                Label {
-                    anchors.centerIn: parent
-                    visible: nub.dragging
-                    text: "➤"
-                    color: "#fb8c00"
-                    font.pixelSize: 18
-                    font.bold: true
-                    rotation: graph.linkAngle
-                }
-
-                property string sourceName: card.nodeName
-                Drag.active: dragMA.drag.active
-                Drag.keys: ["rad-pipe"]
-                Drag.hotSpot.x: width / 2
-                Drag.hotSpot.y: height / 2
-
-                property bool dragging: dragMA.drag.active
-                onDraggingChanged: {
-                    if (dragging) {
-                        var p = card.mapToItem(graph, card.width, card.height / 2)
-                        graph.linkX1 = p.x; graph.linkY1 = p.y
-                        graph.linkX2 = p.x; graph.linkY2 = p.y
-                        graph.linking = true
-                    } else {
-                        graph.linking = false
-                    }
-                }
-                onXChanged: if (dragging) graph.linkX2 = x + width / 2
-                onYChanged: if (dragging) graph.linkY2 = y + height / 2
-
-                states: State {
-                    when: dragMA.drag.active
-                    ParentChange { target: nub; parent: graph }
-                    AnchorChanges {
-                        target: nub
-                        anchors.verticalCenter: undefined
-                        anchors.right: undefined
-                    }
-                }
-
                 MouseArea {
-                    id: dragMA
+                    id: nubMouse
                     anchors.fill: parent
+                    hoverEnabled: true
+                    preventStealing: true
                     cursorShape: Qt.CrossCursor
-                    drag.target: nub
-                    onReleased: nub.Drag.drop()
+                    onPressed: function (mouse) {
+                        var p = mapToItem(graph, mouse.x, mouse.y)
+                        graph.nubPressed(card.nodeName, nub)
+                        graph.nubMoved(p.x, p.y)
+                        mouse.accepted = true
+                    }
+                    onPositionChanged: function (mouse) {
+                        if (!pressed) return
+                        var p = mapToItem(graph, mouse.x, mouse.y)
+                        graph.nubMoved(p.x, p.y)
+                    }
+                    onReleased: function (mouse) {
+                        var p = mapToItem(graph, mouse.x, mouse.y)
+                        graph.nubReleased(p.x, p.y)
+                    }
+                    onCanceled: graph.cancelLink()
                 }
             }
         }
@@ -481,15 +498,15 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: "Cancel"; onClicked: dirPopup.close() }
+                Button { objectName: "pipe_cancel"; text: "Cancel"; onClicked: dirPopup.close() }
                 Button {
+                    objectName: "pipe_connect"
                     text: "Connect"
                     enabled: kindBox.currentIndex === 0 || keyField.text.trim().length > 0
                     onClicked: {
                         var d = kindBox.model[kindBox.currentIndex]
-                        var ok = graph.context.addPipe(dirPopup.fromName, dirPopup.toName,
-                                              { kind: d.kind, key: keyField.text })
-                        if (ok) {
+                        if (graph.context.addPipe(dirPopup.fromName, dirPopup.toName,
+                                                  d.kind, keyField.text) !== false) {
                             radapter.note("graph:pipe_connected|" + dirPopup.fromName + "|"
                                           + dirPopup.toName + "|" + d.kind
                                           + (keyField.text ? ":" + keyField.text : ""))

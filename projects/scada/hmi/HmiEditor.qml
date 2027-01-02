@@ -15,14 +15,14 @@ Item {
     property var liveQuality: undefined
     property bool live: false
 
-    readonly property var candidateTags: (context && context.revision >= 0) ? context.candidateTags() : []
+    readonly property var candidateTags: context ? context.candidateTags() : []
 
-    property var state: radapter.model.hmi_json
-        ? JSON.parse(radapter.model.hmi_json)
-        : ({ viz: { root: { id: "root", type: "Column", spacing: 8, children: [] }, connections: [] },
-             can_undo: false, can_redo: false })
-    readonly property var viz: state.viz
-    readonly property string stateText: JSON.stringify(state)
+    readonly property var viz: radapter.model.viz_json
+        ? JSON.parse(radapter.model.viz_json)
+        : ({ root: { id: "root", type: "Column", spacing: 8, children: [] }, connections: [] })
+    readonly property bool canUndo: radapter.model.can_undo === true
+    readonly property bool canRedo: radapter.model.can_redo === true
+    readonly property string stateText: JSON.stringify({ viz: viz, can_undo: canUndo, can_redo: canRedo })
     readonly property string layoutText: {
         var out = {}
         for (var id in rects) {
@@ -32,7 +32,7 @@ Item {
         }
         return JSON.stringify(out)
     }
-    readonly property var connections: state.viz && state.viz.connections ? state.viz.connections : []
+    readonly property var connections: viz && viz.connections ? viz.connections : []
 
     property string selectedId: "root"
     property string selectedConn: ""
@@ -49,7 +49,7 @@ Item {
 
     function clone(o) { return JSON.parse(JSON.stringify(o)) }
 
-    onStateChanged: fields = fieldsFor(selectedId)
+    onVizChanged: fields = fieldsFor(selectedId)
 
     function findNode(id, node, parent, index) {
         node = node || (viz && viz.root)
@@ -219,6 +219,19 @@ Item {
             index: before ? f.index : f.index + 1,
             zone: before ? "before" : "after", type: r.type, rect: r, horizontal: horizontal
         }
+    }
+
+    function portDots() {
+        var out = []
+        var names = pipes.ports
+        for (var id in rects) {
+            if (isContainerType(rects[id].type)) continue
+            for (var i = 0; i < names.length; i++) {
+                var p = pipes.portPoint(id, names[i])
+                if (p) out.push({ id: id, port: names[i], x: p.x, y: p.y })
+            }
+        }
+        return out
     }
 
     function dividers() {
@@ -413,6 +426,7 @@ Item {
                             id: palMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            preventStealing: true
                             property real px: 0
                             property real py: 0
                             property bool moved: false
@@ -422,13 +436,15 @@ Item {
                                 if (!moved && Math.abs(mouse.x - px) + Math.abs(mouse.y - py) < 6) return
                                 if (!moved) {
                                     moved = true
-                                    editor.beginDrag("add", { type: label, label: label },
-                                                     mapToItem(editor, px, py))
+                                    var start = mapToItem(editor, px, py)
+                                    editor.beginDrag("add", { type: label, label: label }, start.x, start.y)
                                 }
-                                editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+                                var p = mapToItem(editor, mouse.x, mouse.y)
+                                editor.dragTo(p.x, p.y)
                             }
                             onReleased: function (mouse) {
-                                if (moved) editor.endDrag(mapToItem(editor, mouse.x, mouse.y))
+                                var p = mapToItem(editor, mouse.x, mouse.y)
+                                if (moved) editor.endDrag(p.x, p.y)
                                 else editor.addChildToSelected(label)
                             }
                         }
@@ -437,13 +453,13 @@ Item {
                 Item { Layout.fillWidth: true }
                 Rectangle {
                     width: 8; height: 8; radius: 4
-                    color: editor.state.can_undo ? "#fb8c00" : "transparent"
+                    color: editor.canUndo ? "#fb8c00" : "transparent"
                     ToolTip.visible: tipHover.hovered
                     ToolTip.text: "modified"
                     HoverHandler { id: tipHover }
                 }
-                Button { text: "↶"; enabled: !!editor.state.can_undo; onClicked: editor.cmd({ op: "undo" }) }
-                Button { text: "↷"; enabled: !!editor.state.can_redo; onClicked: editor.cmd({ op: "redo" }) }
+                Button { text: "↶"; enabled: editor.canUndo; onClicked: editor.cmd({ op: "undo" }) }
+                Button { text: "↷"; enabled: editor.canRedo; onClicked: editor.cmd({ op: "redo" }) }
                 Row {
                     visible: editor.live
                     spacing: 4
@@ -491,6 +507,7 @@ Item {
                             }
                             MouseArea {
                                 anchors.fill: parent
+                                preventStealing: true
                                 property real px: 0
                                 property real py: 0
                                 property bool moved: false
@@ -501,13 +518,16 @@ Item {
                                     if (!moved) {
                                         moved = true
                                         editor.select(model.id)
+                                        var start = mapToItem(editor, px, py)
                                         editor.beginDrag("move", { id: model.id, label: model.label },
-                                                         mapToItem(editor, px, py))
+                                                         start.x, start.y)
                                     }
-                                    editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+                                    var p = mapToItem(editor, mouse.x, mouse.y)
+                                    editor.dragTo(p.x, p.y)
                                 }
                                 onReleased: function (mouse) {
-                                    if (moved) editor.endDrag(mapToItem(editor, mouse.x, mouse.y))
+                                    var p = mapToItem(editor, mouse.x, mouse.y)
+                                    if (moved) editor.endDrag(p.x, p.y)
                                     else { editor.select(model.id); treeList.forceActiveFocus() }
                                 }
                             }
@@ -578,34 +598,37 @@ Item {
                                 }
 
                                 Repeater {
-                                    model: ["left", "right", "top", "bottom"]
-                                    delegate: Item {
-                                        property var r: editor.selectedRect()
-                                        property var p: r ? pipes.portPoint(editor.selectedId, modelData) : null
-                                        visible: p !== null
-                                        x: p ? p.x - 6 : 0
-                                        y: p ? p.y - 6 : 0
+                                    model: editor.portDots()
+                                    delegate: Rectangle {
+                                        objectName: "port_" + modelData.id + "_" + modelData.port
+                                        x: modelData.x - 6
+                                        y: modelData.y - 6
                                         width: 12
                                         height: 12
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            radius: 6
-                                            color: "#ffffff"
-                                            border.color: "#1565c0"
-                                            border.width: 2
-                                        }
+                                        radius: 6
+                                        color: "#ffffff"
+                                        border.color: "#1565c0"
+                                        border.width: 2
+                                        opacity: modelData.id === editor.selectedId || dotMouse.containsMouse
+                                                 || (editor.rubber !== null && editor.rubber.from === modelData.id) ? 1 : 0.5
                                         MouseArea {
+                                            id: dotMouse
                                             anchors.fill: parent
+                                            hoverEnabled: true
+                                            preventStealing: true
+                                            cursorShape: Qt.CrossCursor
                                             onPressed: function (mouse) {
-                                                editor.beginPortDrag(editor.selectedId, modelData,
-                                                    mapToItem(canvasRoot, mouse.x, mouse.y))
+                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
+                                                editor.beginPortDrag(modelData.id, modelData.port, p.x, p.y)
                                                 mouse.accepted = true
                                             }
                                             onPositionChanged: function (mouse) {
-                                                editor.portDragTo(mapToItem(canvasRoot, mouse.x, mouse.y))
+                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
+                                                editor.portDragTo(p.x, p.y)
                                             }
                                             onReleased: function (mouse) {
-                                                editor.endPortDrag(mapToItem(canvasRoot, mouse.x, mouse.y))
+                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
+                                                editor.endPortDrag(p.x, p.y)
                                             }
                                         }
                                     }
@@ -626,13 +649,15 @@ Item {
                                             id: divMouse
                                             anchors.fill: parent
                                             hoverEnabled: true
+                                            preventStealing: true
                                             cursorShape: modelData.horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
                                             onPressed: function (mouse) {
-                                                editor.beginDividerDrag(modelData,
-                                                    mapToItem(canvasRoot, mouse.x, mouse.y))
+                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
+                                                editor.beginDividerDrag(modelData, p.x, p.y)
                                             }
                                             onPositionChanged: function (mouse) {
-                                                editor.dividerTo(mapToItem(canvasRoot, mouse.x, mouse.y))
+                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
+                                                editor.dividerTo(p.x, p.y)
                                             }
                                             onReleased: editor.endDividerDrag()
                                         }
@@ -810,11 +835,13 @@ Item {
 
     Rectangle {
         id: floatingBar
-        visible: editor.selectedId.length > 0 && editor.selectedId !== "root" && editor.drag === null
+        visible: editor.selectedId.length > 0 && editor.selectedId !== "root"
+                 && editor.drag === null && editor.rubber === null
         z: 900
         property var r: editor.selectedRect()
-        x: r ? Math.max(4, Math.min(editor.width - width - 4, canvasFlick.x + r.x)) : 0
-        y: r ? canvasFlick.y + Math.max(4, r.y - 34) : 0
+        property var at: r ? canvasRoot.mapToItem(editor, r.x, r.y) : ({ x: 0, y: 0 })
+        x: r ? Math.max(4, Math.min(editor.width - width - 4, at.x)) : 0
+        y: r ? Math.max(4, at.y - 34) : 0
         width: barRow.implicitWidth + 8
         height: 28
         radius: 4

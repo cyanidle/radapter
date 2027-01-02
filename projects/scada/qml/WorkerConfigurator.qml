@@ -17,43 +17,31 @@ ColumnLayout {
 
     signal changed()
 
+    Timer {
+        id: sync
+        interval: 150
+        onTriggered: cfg.flush()
+    }
+
     function name() { return nameField.text.trim() }
     function setName(name) { nameField.text = name }
 
-    readonly property string nameError: {
-        var _rev = context ? context.revision : 0
-        return context ? context.nameError(nameField.text, registeredName)
-                       : (nameField.text.trim().length ? "" : "Name is required")
-    }
+    readonly property string nameError:
+        context ? context.nameError(nameField.text, registeredName)
+                : (nameField.text.trim().length ? "" : "Name is required")
     readonly property bool nameOk: nameError.length === 0
 
-    function register() {
-        if (!context || loading) return
-        var n = name()
-        var ok = n.length > 0 && (!context.has(n) || n === registeredName)
-        if (!ok) {
-            if (registeredName.length) { context.remove(registeredName); registeredName = "" }
-            return
-        }
-        if (registeredName.length && registeredName !== n) {
-            radapter.note("configurator:renamed|" + registeredName + "|" + n)
-            context.rename(registeredName, n)
-        }
-        context.put(n, cfg.type, values)
-        registeredName = n
-    }
-
-    function select(name) {
+    function select(name, type) {
         var o = context.get(name)
         loading = true
         registeredName = name
         setName(name)
-        values = o.config
-        cfg.type = o.type
+        cfg.type = o ? o.type : (type || "")
+        values = o ? JSON.parse(JSON.stringify(o.config || {})) : ({})
         loading = false
         formLoader.reload()
         changed()
-        radapter.note("configurator:selected|" + name + "|" + o.type)
+        radapter.note("configurator:selected|" + name + "|" + cfg.type)
     }
 
     function clear() {
@@ -68,7 +56,31 @@ ColumnLayout {
         radapter.note("configurator:cleared")
     }
 
-    onTypeChanged: { if (loading) return; radapter.note("configurator:type_changed|" + cfg.type); values = {}; register(); formLoader.reload(); changed() }
+    function touch() { if (!loading) sync.restart() }
+
+    function flush() {
+        if (!context || loading) return
+        var n = name()
+        if (n.length === 0 || (context.has(n) && n !== registeredName)) {
+            if (registeredName.length) { context.remove(registeredName); registeredName = "" }
+            return
+        }
+        if (registeredName.length && registeredName !== n) {
+            radapter.note("configurator:renamed|" + registeredName + "|" + n)
+            context.rename(registeredName, n)
+        }
+        registeredName = n
+        context.put(n, cfg.type, values)
+    }
+
+    onTypeChanged: {
+        if (loading) return
+        radapter.note("configurator:type_changed|" + cfg.type)
+        values = {}
+        formLoader.reload()
+        changed()
+        touch()
+    }
 
     RowLayout {
         Layout.fillWidth: true
@@ -79,9 +91,10 @@ ColumnLayout {
             spacing: 1
             TextField {
                 id: nameField
+                objectName: "nameField"
                 Layout.fillWidth: true
                 placeholderText: "my_worker"
-                onTextChanged: { cfg.register(); cfg.changed() }
+                onTextChanged: { cfg.touch(); cfg.changed() }
             }
             Label {
                 text: cfg.nameError
@@ -110,7 +123,7 @@ ColumnLayout {
             context: cfg.context
             overrides: cfg.customForms
             path: cfg.type + "."
-            onChanged: cfg.changed()
+            onChanged: { cfg.changed(); cfg.touch() }
         }
     }
 

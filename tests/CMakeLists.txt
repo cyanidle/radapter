@@ -191,6 +191,11 @@ if (RADAPTER_GUI_BOOL)
         WORKING_DIRECTORY ${RADAPTER_ROOT})
     set_tests_properties(scada_hmi PROPERTIES TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${_qt_qml_env}")
+    add_test(NAME scada_ui
+        COMMAND radapter --gui ${RADAPTER_ROOT}/projects/scada/tests/ui.lua
+        WORKING_DIRECTORY ${RADAPTER_ROOT})
+    set_tests_properties(scada_ui PROPERTIES TIMEOUT 120
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${_qt_qml_env}")
 endif()
 
 add_custom_target(scada
