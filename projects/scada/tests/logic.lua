@@ -38,6 +38,19 @@ local expected_parent_index
 for i, child in ipairs(root.children) do if child.id == wrapped.id then expected_parent_index = i end end
 assert(expected_parent_index, "the wrapper takes the node's slot")
 
+local grouped = doc:group_node(info.id, "root", 1, "Column")
+assert(grouped and grouped.type == "Column" and grouped.children[1].id == info.id,
+    "grouping moves the node into a fresh container at the slot")
+assert(root.children[1].id == grouped.id, "the fresh container lands at the requested index")
+assert(doc:group_node(row.id, row.id, 1, "Row") == false, "a node never groups into itself")
+local added_wrapper = doc:insert_container("root", 1, "Row", { type = "Spacer" })
+assert(added_wrapper and added_wrapper.type == "Row" and added_wrapper.children[1].type == "Spacer",
+    "a fresh node can arrive already wrapped")
+assert(#root.children >= 3, "the wrapped node lands in the root")
+doc:move_node(info.id, "root", nil)
+doc:remove_node(grouped.id)
+doc:remove_node(added_wrapper.id)
+
 local before = #doc.connections
 local conn = doc:add_connection { from = gauge.id, to = info.id, fromPort = "right", toPort = "left" }
 assert(conn.id and conn.kind == "pipe" and #doc.connections == before + 1)
@@ -230,9 +243,18 @@ assert(editor:handle({ op = "conn_prop", id = connId, key = "color", value = "#f
 assert(pushedState().viz.connections[1].color == "#f00")
 assert(editor:handle({ op = "conn_prop", id = connId, key = "color", value = nil }))
 assert(pushedState().viz.connections[1].color == nil, "an empty property clears the field")
-assert(editor:handle({ op = "split", a = gaugeId, b = infoId, ratio = 0.25 }))
-local weights = pushedState().viz.root.children
-assert(weights[1].stretch == 1 and weights[2].stretch == 3, "a split shares the weight sum 4")
+assert(editor:handle({ op = "group", id = infoId, parent = "root", index = 1, type = "Row" }))
+local grouped = pushedState().viz.root.children
+assert(grouped[1].type == "Row" and grouped[1].children[1].id == infoId,
+    "a group wraps the node into a new container")
+assert(editor:handle({ op = "undo" }), "grouping is one undo step")
+assert(pushedState().viz.root.children[1].id == gaugeId, "undo restores the flat tree")
+
+assert(editor:handle({ op = "add", type = "Spacer", parent = "root", index = 1, wrap = "Column" }))
+local wrappedAdd = pushedState().viz.root.children
+assert(wrappedAdd[1].type == "Column" and wrappedAdd[1].children[1].type == "Spacer",
+    "an add can arrive already wrapped")
+assert(editor:handle({ op = "undo" }))
 local pushes = #pushed
 assert(editor:handle({ op = "copy", id = gaugeId }) == false and #pushed == pushes,
     "copying does not touch the document")

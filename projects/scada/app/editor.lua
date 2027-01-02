@@ -113,9 +113,14 @@ function Editor:handle(cmd)
     if op == "add" then
         local node = self:make(cmd.type)
         if cmd.id then node.id = cmd.id end
-        doc:add_node(cmd.parent or "root", as_int(cmd.index), node)
+        if cmd.wrap then
+            doc:begin()
+            changed = doc:insert_container(cmd.parent or "root", as_int(cmd.index), cmd.wrap, node) ~= false
+        else
+            doc:add_node(cmd.parent or "root", as_int(cmd.index), node)
+            changed = true
+        end
         self.last_added = node.id
-        changed = true
     elseif op == "remove" then
         changed = doc:remove_node(cmd.id)
     elseif op == "duplicate" then
@@ -139,11 +144,15 @@ function Editor:handle(cmd)
         changed = wrapper ~= false
         if wrapper then self.last_added = wrapper.id end
     elseif op == "move" then
-        changed = doc:move_node(cmd.id, cmd.parent or "root", as_int(cmd.index))
+        if cmd.wrap then
+            changed = doc:group_node(cmd.id, cmd.parent or "root", as_int(cmd.index), cmd.wrap) ~= false
+        else
+            changed = doc:move_node(cmd.id, cmd.parent or "root", as_int(cmd.index))
+        end
     elseif op == "prop" then
         changed = doc:set_prop(cmd.id, cmd.key, cmd.value)
-    elseif op == "split" then
-        changed = doc:set_weights(cmd.a, cmd.b, cmd.ratio)
+    elseif op == "group" then
+        changed = doc:group_node(cmd.id, cmd.parent or "root", as_int(cmd.index), cmd.type or "Row") ~= false
     elseif op == "connect" then
         local conn = doc:add_connection {
             from = cmd.from, to = cmd.to,

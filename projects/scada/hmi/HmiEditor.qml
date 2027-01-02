@@ -36,6 +36,10 @@ Item {
 
     property string selectedId: "root"
     property string selectedConn: ""
+    readonly property bool selectedIsContainer: {
+        var f = findNode(selectedId)
+        return !!f && isContainerType(f.node.type)
+    }
     property var rects: ({})
     property var fields: []
     property var drag: null
@@ -191,9 +195,98 @@ Item {
         var t = dropTargetInfo()
         return t ? (t[name] === undefined ? "" : t[name]) : ""
     }
+    function dropBand() {
+        var t = dropTargetInfo()
+        return t && t.band ? t.band : null
+    }
+    function dropWrap() {
+        var t = dropTargetInfo()
+        return t && t.wrap ? t.wrap : ""
+    }
+    function dropSlot() {
+        var z = dropField("zone")
+        return z === "before" || z === "after"
+    }
+    function slotLine() {
+        var r = dropRect()
+        if (dropField("horizontal"))
+            return { x: dropField("zone") === "before" ? r.x - 2 : r.x + r.w - 2, y: r.y, w: 4, h: r.h }
+        return { x: r.x, y: dropField("zone") === "before" ? r.y - 2 : r.y + r.h - 2, w: r.w, h: 4 }
+    }
+    function slotBand() {
+        var r = dropRect()
+        var d = 22
+        if (dropField("horizontal"))
+            return { x: dropField("zone") === "before" ? r.x - d : r.x + r.w, y: r.y, w: d, h: r.h }
+        return { x: r.x, y: dropField("zone") === "before" ? r.y - d : r.y + r.h, w: r.w, h: d }
+    }
+
+    function slotIndex(containerId, x, y) {
+        var node = nodeAt(containerId)
+        if (!node || !node.children) return 1
+        var horizontal = node.type === "Row" || node.type === "Flow"
+        var count = 0
+        for (var i = 0; i < node.children.length; i++) {
+            var r = rects[node.children[i].id]
+            if (!r) continue
+            var mid = horizontal ? r.x + r.w / 2 : r.y + r.h / 2
+            if ((horizontal ? x : y) > mid) count = i + 1
+        }
+        return count + 1
+    }
+
+    function newBand(containerId, idx, stacked) {
+        var a = rects[containerId]
+        var node = nodeAt(containerId)
+        var kids = (node && node.children) || []
+        var size = 34
+        var prev = idx > 1 ? rects[kids[idx - 2] ? kids[idx - 2].id : ""] : null
+        var first = kids.length > 0 ? rects[kids[0].id] : null
+        if (stacked) {
+            var y = a.y
+            if (prev) y = prev.y + prev.h
+            else if (first) y = first.y - size
+            return { x: a.x, y: Math.max(0, y), w: a.w, h: size }
+        }
+        var x = a.x
+        if (prev) x = prev.x + prev.w
+        else if (first) x = first.x - size
+        return { x: Math.max(0, x), y: a.y, w: size, h: a.h }
+    }
+
+    function edgeZone(containerId, x, y) {
+        var ar = rects[containerId]
+        var node = nodeAt(containerId)
+        if (!ar || !node || !isContainerType(node.type)) return null
+        var stacked = node.type !== "Row" && node.type !== "Flow"
+        var edge = 26
+        var nearX = x - ar.x < edge || (ar.x + ar.w) - x < edge
+        var nearY = y - ar.y < edge || (ar.y + ar.h) - y < edge
+        if (stacked && nearX && ar.w > edge * 3) {
+            var rowIdx = slotIndex(containerId, x, y)
+            return { id: containerId, parent: containerId, index: rowIdx, zone: "newRow", wrap: "Row",
+                     type: node.type, rect: ar, horizontal: false,
+                     band: newBand(containerId, rowIdx, true) }
+        }
+        if (!stacked && nearY && ar.h > edge * 3) {
+            var colIdx = slotIndex(containerId, x, y)
+            return { id: containerId, parent: containerId, index: colIdx, zone: "newColumn",
+                     wrap: "Column", type: node.type, rect: ar, horizontal: true,
+                     band: newBand(containerId, colIdx, false) }
+        }
+        return null
+    }
 
     function dropTarget(x, y) {
         var hit = nodeAtPoint(x, y)
+        var probe = hit ? hit.id : "root"
+        while (probe) {
+            var zone = edgeZone(probe, x, y)
+            if (zone) return zone
+            if (probe === "root") break
+            var up = findNode(probe)
+            probe = up && up.parent ? up.parent.id : ""
+        }
         if (!hit) {
             var rootRect = rects["root"] || { x: 0, y: 0, w: 0, h: 0 }
             return { id: "root", parent: "root", index: 0, zone: "into", type: "Column", rect: rootRect }
@@ -234,61 +327,6 @@ Item {
         return out
     }
 
-    function dividers() {
-        var out = []
-        function walk(node) {
-            var kids = node.children
-            if (kids && kids.length > 1) {
-                var horizontal = node.type === "Row"
-                for (var i = 0; i < kids.length - 1; i++) {
-                    var a = rects[kids[i].id], b = rects[kids[i + 1].id]
-                    if (!a || !b) continue
-                    if (horizontal) {
-                        var x = a.x + a.w + (b.x - (a.x + a.w)) / 2
-                        out.push({ key: node.id + "_" + i, a: kids[i].id, b: kids[i + 1].id,
-                                   horizontal: true, x: Math.round(x) - 3, y: a.y, w: 6, h: a.h })
-                    } else {
-                        var y = a.y + a.h + (b.y - (a.y + a.h)) / 2
-                        out.push({ key: node.id + "_" + i, a: kids[i].id, b: kids[i + 1].id,
-                                   horizontal: false, x: a.x, y: Math.round(y) - 3, w: a.w, h: 6 })
-                    }
-                }
-            }
-            if (kids) for (var k = 0; k < kids.length; k++) walk(kids[k])
-        }
-        if (viz && viz.root) walk(viz.root)
-        return out
-    }
-
-    function beginDividerDrag(d, x, y) {
-        drag = { kind: "divider", key: d.key, a: d.a, b: d.b, horizontal: d.horizontal,
-                 x: x, y: y, a0: rects[d.a], b0: rects[d.b] }
-    }
-
-    function dividerTo(x, y) {
-        if (!drag || drag.kind !== "divider") return
-        var a = drag.a0, b = drag.b0
-        var ratio
-        if (drag.horizontal) {
-            var span = (b.x + b.w) - a.x
-            ratio = span > 0 ? (x - a.x) / span : 0.5
-        } else {
-            var spanV = (b.y + b.h) - a.y
-            ratio = spanV > 0 ? (y - a.y) / spanV : 0.5
-        }
-        drag.ratio = Math.max(0.25, Math.min(0.75, ratio))
-        drag = clone(drag)
-    }
-
-    function endDividerDrag() {
-        if (!drag || drag.kind !== "divider") return
-        if (drag.ratio !== undefined) {
-            cmd({ op: "split", a: drag.a, b: drag.b, ratio: drag.ratio })
-            radapter.note("hmi:split|" + drag.a + "|" + drag.b)
-        }
-        drag = null
-    }
-
     function pasteTarget() {
         var f = findNode(selectedId)
         if (f && isContainerType(f.node.type)) return f.node.id
@@ -317,13 +355,14 @@ Item {
         if (!drag) return
         var p = canvasPoint(x, y)
         var t = dropTarget(p.x, p.y)
+        var wrap = t && t.wrap ? t.wrap : undefined
+        var index = t && t.zone !== "into" ? t.index : undefined
         if (drag.kind === "add") {
-            if (t) cmd({ op: "add", type: drag.type, parent: t.parent, index: t.zone === "into" ? undefined : t.index })
+            if (t) cmd({ op: "add", type: drag.type, parent: t.parent, index: index, wrap: wrap })
             radapter.note("hmi:node_added|" + drag.type)
         } else if (drag.kind === "move") {
             if (t && drag.id !== t.parent) {
-                cmd({ op: "move", id: drag.id, parent: t.parent,
-                      index: t.zone === "into" ? undefined : t.index })
+                cmd({ op: "move", id: drag.id, parent: t.parent, index: index, wrap: wrap })
                 radapter.note("hmi:node_dropped|" + t.id + "|" + t.zone)
             }
         }
@@ -494,6 +533,7 @@ Item {
                         model: editor.treeModel
                         delegate: Rectangle {
                             id: rowItem
+                            objectName: "tree_" + model.id
                             width: treeList.width
                             height: 24
                             color: model.id === editor.selectedId ? "#e3f2fd" : "transparent"
@@ -634,36 +674,6 @@ Item {
                                     }
                                 }
 
-                                Repeater {
-                                    model: editor.dividers()
-                                    delegate: Rectangle {
-                                        objectName: "divider_" + modelData.key
-                                        x: modelData.x
-                                        y: modelData.y
-                                        width: modelData.w
-                                        height: modelData.h
-                                        radius: 2
-                                        color: divMouse.containsMouse ? "#1565c0" : "#b0bec5"
-                                        opacity: divMouse.containsMouse || (editor.drag && editor.drag.kind === "divider") ? 1 : 0.55
-                                        MouseArea {
-                                            id: divMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            preventStealing: true
-                                            cursorShape: modelData.horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
-                                            onPressed: function (mouse) {
-                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
-                                                editor.beginDividerDrag(modelData, p.x, p.y)
-                                            }
-                                            onPositionChanged: function (mouse) {
-                                                var p = mapToItem(canvasRoot, mouse.x, mouse.y)
-                                                editor.dividerTo(p.x, p.y)
-                                            }
-                                            onReleased: editor.endDividerDrag()
-                                        }
-                                    }
-                                }
-
                                 Rectangle {
                                     visible: editor.rubber !== null
                                     x: editor.rubber ? Math.min(editor.rubber.x, pipes.portPoint(editor.rubber.from, editor.rubber.port).x) : 0
@@ -695,18 +705,42 @@ Item {
                                 }
 
                                 Rectangle {
-                                    visible: editor.dropField("zone") !== "" && editor.dropField("zone") !== "into"
-                                    x: editor.dropField("horizontal")
-                                       ? editor.dropRect().x
-                                         + (editor.dropField("zone") === "before" ? 0 : editor.dropRect().w) - 2
-                                       : editor.dropRect().x
-                                    y: editor.dropField("horizontal")
-                                       ? editor.dropRect().y
-                                       : editor.dropRect().y
-                                         + (editor.dropField("zone") === "before" ? 0 : editor.dropRect().h) - 2
-                                    width: editor.dropField("horizontal") ? 3 : editor.dropRect().w
-                                    height: editor.dropField("horizontal") ? editor.dropRect().h : 3
+                                    visible: editor.dropSlot()
+                                    x: editor.slotBand().x
+                                    y: editor.slotBand().y
+                                    width: editor.slotBand().w
+                                    height: editor.slotBand().h
+                                    color: "#331565c0"
+                                }
+
+                                Rectangle {
+                                    visible: editor.dropSlot()
+                                    x: editor.slotLine().x
+                                    y: editor.slotLine().y
+                                    width: editor.slotLine().w
+                                    height: editor.slotLine().h
                                     color: "#1565c0"
+                                    radius: 2
+                                }
+
+                                Rectangle {
+                                    visible: editor.dropBand() !== null
+                                    x: editor.dropBand() ? editor.dropBand().x : 0
+                                    y: editor.dropBand() ? editor.dropBand().y : 0
+                                    width: editor.dropBand() ? editor.dropBand().w : 0
+                                    height: editor.dropBand() ? editor.dropBand().h : 0
+                                    color: "#221565c0"
+                                    border.color: "#1565c0"
+                                    border.width: 2
+                                    radius: 3
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "new " + editor.dropWrap()
+                                        color: "#1565c0"
+                                        font.bold: true
+                                        font.pixelSize: 12
+                                    }
                                 }
                             }
                         }
@@ -816,7 +850,7 @@ Item {
     }
 
     Rectangle {
-        visible: editor.drag !== null && editor.drag.kind !== "divider" && editor.drag.kind !== "stretch"
+        visible: editor.drag !== null
         z: 1000
         x: editor.drag ? editor.drag.x + 12 : 0
         y: editor.drag ? editor.drag.y + 12 : 0
@@ -864,6 +898,7 @@ Item {
                      ToolTip.visible: hovered; ToolTip.text: "Wrap in a Column"
                      onClicked: editor.cmd({ op: "wrap", id: editor.selectedId, type: "Column" }) }
             Button { objectName: "act_spacer"; text: "▭"; implicitWidth: 24; implicitHeight: 22
+                     visible: editor.selectedIsContainer
                      ToolTip.visible: hovered; ToolTip.text: "Add a spacer"
                      onClicked: editor.cmd({ op: "add", type: "Spacer", parent: editor.selectedId }) }
         }

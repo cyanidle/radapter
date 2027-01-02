@@ -19,7 +19,7 @@
 ---@field yMax number? -- Chart: fixed axis maximum
 ---@field fillWidth boolean? -- Layout.fillWidth hint
 ---@field fillHeight boolean? -- Layout.fillHeight hint
----@field stretch number? -- layout weight; the weights of a pair are dragged with the divider handle
+---@field stretch number? -- layout weight along the parent container's axis
 ---@field preferredWidth number? -- Layout.preferredWidth hint
 ---@field preferredHeight number? -- Layout.preferredHeight hint
 

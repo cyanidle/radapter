@@ -165,6 +165,7 @@ function Doc:remove_node(id)
     if not node then return false end
     self:begin()
     table.remove(parent.children, index)
+    self:prune(parent.id)
     local kept = {}
     for _, c in ipairs(self.connections) do
         if not self:is_descendant(c.from, id) and not self:is_descendant(c.to, id) then
@@ -174,6 +175,14 @@ function Doc:remove_node(id)
     self.visualization.connections = kept
     self.connections = kept
     return true
+end
+
+function Doc:prune(container_id)
+    if container_id == self.visualization.root.id then return end
+    local node, up, idx = self:find(container_id)
+    if node and up and Doc.is_container(node) and node.children and #node.children == 0 then
+        table.remove(up.children, idx)
+    end
 end
 
 function Doc:move_node(id, parent_id, index)
@@ -186,9 +195,11 @@ function Doc:move_node(id, parent_id, index)
     if not Doc.is_container(target) then return false end
     self:begin()
     table.remove(parent.children, from_index)
+    if parent.id ~= parent_id then self:prune(parent.id) end
     target.children = target.children or {}
     local at = index or (#target.children + 1)
     if at > #target.children + 1 then at = #target.children + 1 end
+    if at < 1 then at = 1 end
     table.insert(target.children, at, node)
     return true
 end
@@ -234,16 +245,34 @@ function Doc:set_prop(id, key, value)
     return true
 end
 
-function Doc:set_weights(a_id, b_id, ratio)
-    local a, b = self:node(a_id), self:node(b_id)
-    if not a or not b then return false end
-    ratio = math.max(0.25, math.min(0.75, tonumber(ratio) or 0.5))
+function Doc:insert_container(parent_id, index, container_type, node)
+    local parent = self:node(parent_id)
+    if not parent or not Doc.is_container(parent) then return false end
+    assert(Doc.is_container({ type = container_type }), "insert_container: " .. tostring(container_type))
+    local wrapper = { id = self:new_id(), type = container_type, spacing = 8, children = {} }
+    if node then
+        node.id = node.id or self:new_id()
+        wrapper.children[1] = node
+    end
+    parent.children = parent.children or {}
+    local at = index or (#parent.children + 1)
+    if at > #parent.children + 1 then at = #parent.children + 1 end
+    if at < 1 then at = 1 end
+    table.insert(parent.children, at, wrapper)
+    return wrapper
+end
+
+function Doc:group_node(id, parent_id, index, container_type)
+    if id == self.visualization.root.id then return false end
+    local node, parent, from_index = self:find(id)
+    if not node then return false end
+    if not self:node(parent_id) or self:is_descendant(parent_id, id) then return false end
     self:begin()
-    local total = 4
-    local av = math.max(0.25, math.min(total - 0.25, math.floor(ratio * total * 4 + 0.5) / 4))
-    a.stretch = av
-    b.stretch = total - av
-    return true
+    table.remove(parent.children, from_index)
+    if parent.id ~= parent_id then self:prune(parent.id) end
+    local at = index
+    if parent.id == parent_id and at ~= nil and from_index <= at then at = at - 1 end
+    return self:insert_container(parent_id, at, container_type, node) or false
 end
 
 function Doc:add_connection(conn)

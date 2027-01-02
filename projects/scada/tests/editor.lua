@@ -87,38 +87,116 @@ qt:key_click("Z", "ctrl", "shift")
 qt:wait(400)
 assert(#kids() == 3, "redo brings it back")
 
-local c = qt:center("divider_root_0")
-qt:press(math.floor(c[1]), math.floor(c[2]))
-qt:wait(120)
-qt:move(math.floor(c[1]), math.floor(c[2]) - 60)
-qt:wait(120)
-qt:move(math.floor(c[1]), math.floor(c[2]) - 120)
-qt:wait(120)
-qt:release(math.floor(c[1]), math.floor(c[2]) - 120)
-qt:wait(450)
-local split = kids()
-assert(split[1].stretch and split[2].stretch, "the divider handle sets the weights: " .. json_encode(split))
-assert(math.abs(split[1].stretch + split[2].stretch - 4) < 0.001, "the weights share one sum")
-assert(split[1].stretch < split[2].stretch,
-    "dragging the divider up shrinks the first child: " .. json_encode(split))
-local laySplit = layout()
-assert(laySplit[kids()[2].id].h > 64, "the weight grows the second row child")
-
 local gaugeRect = layout()[gauge.id]
 qt:click(math.floor(gaugeRect.x + gaugeRect.w / 4), math.floor(gaugeRect.y + gaugeRect.h / 4))
 qt:wait(250)
 assert(selected() == gauge.id, "the wrapped gauge is selected")
-qt:key_click("X", "ctrl")
-qt:wait(400)
-assert(#(kids()[1].children or {}) == 0, "cut removes the gauge from the row")
+assert(qt:prop("act_spacer", "visible") == false, "a widget selection offers no spacer")
 
-local rowRect = layout()[kids()[1].id]
-qt:click(math.floor(rowRect.x + rowRect.w / 2), math.floor(rowRect.y + rowRect.h / 2))
-qt:wait(300)
-assert(selected() == kids()[1].id, "an empty container stays clickable")
-qt:key_click("V", "ctrl")
+qt:click(math.floor(layout()["root"].x + 20), math.floor(layout()["root"].y + layout()["root"].h - 20))
+qt:wait(250)
+assert(selected() == "root", "a click on the empty canvas area selects the root: " .. selected())
+qt:click_item("pal_Column")
 qt:wait(400)
-assert(#kids()[1].children == 1, "paste puts the gauge back into the row")
+local column = kids()[#kids()]
+assert(column.type == "Column", "the palette adds a Column to the root: " .. json_encode(kids()))
+local columnRect = layout()[column.id]
+qt:click(math.floor(columnRect.x + columnRect.w / 2), math.floor(columnRect.y + columnRect.h / 2))
+qt:wait(300)
+assert(selected() == column.id, "the empty container is selectable")
+assert(qt:prop("act_spacer", "visible") == true, "a container selection offers a spacer")
+qt:click_item("act_spacer")
+qt:wait(400)
+local columnAfter = kids()[#kids()]
+assert(columnAfter.id == column.id and columnAfter.children[1].type == "Spacer",
+    "the toolbar inserts a spacer into the selected container")
+qt:key_click("Z", "ctrl")
+qt:wait(400)
+assert(#(kids()[#kids()].children or {}) == 0, "undo drops the spacer")
+qt:key_click("Z", "ctrl")
+qt:wait(400)
+assert(#kids() == 3, "undo drops the palette column: " .. json_encode(kids()))
+
+local beforeWrap = #kids()
+local rootRect = layout()["root"]
+local gaugeRow = layout()[gauge.id]
+local a = qt:center("tree_" .. gauge.id)
+qt:press(math.floor(a[1]), math.floor(a[2]))
+qt:wait(150)
+qt:move(math.floor(a[1] + 20), math.floor(a[2] + 20))
+qt:wait(100)
+qt:move(math.floor(rootRect.x + 8), math.floor(rootRect.y + 40))
+qt:wait(200)
+qt:move(math.floor(rootRect.x + 6), math.floor(rootRect.y + 60))
+qt:wait(200)
+qt:release(math.floor(rootRect.x + 6), math.floor(rootRect.y + 60))
+qt:wait(450)
+local afterGroup = kids()
+assert(#afterGroup == beforeWrap, "the empty Row is pruned and a fresh one takes its place: "
+    .. json_encode(afterGroup))
+local freshRow = afterGroup[1]
+assert(freshRow.type == "Row" and freshRow.children and freshRow.children[1]
+       and freshRow.children[1].id == gauge.id,
+    "the dragged node lands inside a fresh Row: " .. json_encode(afterGroup))
+qt:key_click("Z", "ctrl")
+qt:wait(400)
+assert(#kids() == beforeWrap, "grouping is one undo step: " .. json_encode(kids()))
+assert(layout()[gauge.id].y == gaugeRow.y, "the tree is unchanged after undo")
+
+local rootR = layout()["root"]
+local lastRect = layout()[kids()[#kids()].id]
+local pal = qt:center("pal_Spacer")
+qt:press(math.floor(pal[1]), math.floor(pal[2]))
+qt:wait(120)
+qt:move(math.floor(pal[1]), math.floor(pal[2] + 30))
+qt:wait(100)
+qt:move(math.floor(rootR.x + rootR.w - 10), math.floor(lastRect.y + lastRect.h / 2))
+qt:wait(200)
+qt:move(math.floor(rootR.x + rootR.w - 6), math.floor(lastRect.y + lastRect.h / 2))
+qt:wait(200)
+qt:release(math.floor(rootR.x + rootR.w - 6), math.floor(lastRect.y + lastRect.h / 2))
+qt:wait(450)
+local afterPal = kids()
+assert(#afterPal == beforeWrap + 1, "a palette drop at the column edge spawns a Row: " .. json_encode(afterPal))
+local palRow = nil
+for _, child in ipairs(afterPal) do
+    if child.type == "Row" and child.children and child.children[1]
+       and child.children[1].type == "Spacer" then palRow = child end
+end
+assert(palRow ~= nil and palRow.id ~= afterPal[1].id,
+    "the new widget arrives inside the fresh Row: " .. json_encode(afterPal))
+qt:key_click("Z", "ctrl")
+qt:wait(400)
+assert(#kids() == beforeWrap, "undo drops the palette Row: " .. json_encode(kids()))
+
+local spare = kids()[#kids()]
+local spareRect = layout()[spare.id]
+qt:click(math.floor(spareRect.x + spareRect.w / 4), math.floor(spareRect.y + spareRect.h / 4))
+qt:wait(250)
+assert(selected() == spare.id, "the last widget is selected")
+
+local insideRow = layout()[gauge.id]
+qt:click(math.floor(insideRow.x + insideRow.w / 4), math.floor(insideRow.y + insideRow.h / 4))
+qt:wait(250)
+assert(selected() == gauge.id, "the gauged row child is selected")
+qt:key_click("X", "ctrl")
+qt:wait(450)
+assert(#kids() == beforeWrap - 1, "cutting the last child prunes its Row: " .. json_encode(kids()))
+assert(selected() == gauge.id, "the cut node stays the selection")
+qt:key_click("V", "ctrl")
+qt:wait(450)
+assert(#kids() == beforeWrap, "paste drops it back into the column: " .. json_encode(kids()))
+assert(kids()[#kids()].type == "Gauge", "the pasted widget is a Gauge")
+
+qt:key_click("Z", "ctrl")
+qt:wait(400)
+qt:key_click("Z", "ctrl")
+qt:wait(400)
+assert(#kids() == beforeWrap, "undo restores the row and removes the copy: " .. json_encode(kids()))
+local restored = layout()[gauge.id]
+qt:click(math.floor(restored.x + restored.w / 4), math.floor(restored.y + restored.h / 4))
+qt:wait(250)
+assert(selected() == gauge.id, "the restored gauge is selectable")
 
 print("scada editor: ok")
 shutdown()
