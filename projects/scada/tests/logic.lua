@@ -123,4 +123,47 @@ local problems = schema.check {
 }
 assert(#problems > 0, "a dangling reference is a config error")
 
+local pushed = {}
+local view = setmetatable({}, { __call = function(_, msg) pushed[#pushed + 1] = msg end })
+local Editor = require "scada.app.editor"
+local editor = Editor.new(view)
+local function pushedState() return json_decode(pushed[#pushed].hmi_json) end
+assert(#pushed == 1 and pushed[1].hmi_json, "the editor pushes its state on creation")
+assert(editor:handle({ op = "add", type = "Gauge", parent = "root" }))
+local gaugeId = pushedState().viz.root.children[1].id
+assert(gaugeId, "an op pushes the new tree")
+assert(editor:handle({ op = "add", type = "InfoDisplay", parent = "root" }))
+local infoId = pushedState().viz.root.children[2].id
+assert(editor:handle({ op = "connect", from = gaugeId, to = infoId }))
+local connId = editor.last_connection
+assert(pushedState().viz.connections[1].id == connId)
+assert(editor:handle({ op = "conn_prop", id = connId, key = "color", value = "#f00" }))
+assert(pushedState().viz.connections[1].color == "#f00")
+assert(editor:handle({ op = "conn_prop", id = connId, key = "color", value = nil }))
+assert(pushedState().viz.connections[1].color == nil, "an empty property clears the field")
+assert(editor:handle({ op = "split", a = gaugeId, b = infoId, ratio = 0.25 }))
+local weights = pushedState().viz.root.children
+assert(weights[1].stretch == 1 and weights[2].stretch == 3, "a split shares the weight sum 4")
+local pushes = #pushed
+assert(editor:handle({ op = "copy", id = gaugeId }) == false and #pushed == pushes,
+    "copying does not touch the document")
+assert(editor:handle({ op = "paste", parent = "root" }))
+local pastedState = pushedState()
+assert(#pastedState.viz.root.children == 3 and pastedState.viz.root.children[3].type == "Gauge")
+local pastedId = pastedState.viz.root.children[3].id
+assert(editor:handle({ op = "cut", id = pastedId }))
+assert(#pushedState().viz.root.children == 2)
+assert(editor:handle({ op = "undo" }))
+assert(#pushedState().viz.root.children == 3, "undo brings the cut node back")
+assert(editor:handle({ op = "redo" }))
+assert(#pushedState().viz.root.children == 2)
+assert(editor:handle({ op = "disconnect", id = connId }))
+assert(#pushedState().viz.connections == 0)
+assert(editor:handle({ op = "undo" }))
+assert(editor:handle({ op = "remove", id = gaugeId }))
+assert(editor:handle({ op = "undo" }), "the last op can be undone")
+assert(editor:handle({ op = "redo" }), "redo re-applies it")
+assert(not editor:handle({ op = "nonexistent" }), "an unknown op changes nothing")
+
 print("scada logic: ok")
+shutdown()

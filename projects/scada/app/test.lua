@@ -9,12 +9,6 @@ end
 
 local function record(name)
     local stdio = STDIO { framing = "slip", protocol = "msgpack" }
-    local golden = assert(json_decode(assert(io.open(golden_path(name))):read("*a")))
-
-    local replay_events = {}
-    for _, ev in ipairs(golden) do
-        if ev.type and ev.type ~= "note" then table.insert(replay_events, ev) end
-    end
 
     local config = require("scada.app.config")
     local qt = QML_Tester()
@@ -34,13 +28,13 @@ local function record(name)
         config = { objects = {}, pipes = {},
             visualization = { root = { type = "Column", spacing = 8, children = {} } } } }
     qt:wait(500)
+    config.editor(view)
+    qt:wait(200)
 
-    if #replay_events > 0 then
-        local speed = 3.0
-        log.info("Replaying {} events at {}x speed...", #replay_events, speed)
-        qt:replay_data(json_encode(replay_events), speed)
-        qt:wait(1000)
-    end
+    local scenario = require("scada.tests.scenario")[name]
+    assert(scenario, "no scenario for golden '" .. tostring(name) .. "'")
+    scenario(qt)
+    qt:wait(600)
 
     stdio(qt:record_stop())
     shutdown()

@@ -1,289 +1,108 @@
-import QtQuick 2.7
+import QtQuick 2.13
 import QtQuick.Window 2.13
 import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
-import "../configurator"   // DockHost / DockablePanel moved into configurator/
-import "tree.js" as Tree
+import "../qml"
 import "../../_lib/ui"
-// Node, Gauge, InfoDisplay are sibling .qml files (same-directory resolution).
 
-// Visualization (HMI) editor, embedded as a tab in the configurator. Edits a tree of
-// layout containers (Row/Column/Grid) and widget leaves (Gauge/InfoDisplay). Three panes:
-//   - structure tree: the node hierarchy; add/remove/reorder nodes
-//   - WYSIWYG canvas: the real layout rendered via Node { mode: "design" }
-//   - property panel: edit the selected node's props + layout hints
-// Every edit commits back to the shared ConfigContext, so the configurator's preview and
-// Run payload always carry the current visualization.
 Item {
     id: editor
+    objectName: "hmiEditor"
+    focus: true
 
-    property var context: null          // shared ConfigContext
-
-    // live overlay fed by the configurator while a runner streams tags (see Configurator.qml)
+    property var context: null
     property var liveValues: undefined
     property var liveQuality: undefined
     property bool live: false
 
-    // candidate "worker:field" tags, derived live from the authored config (re-evaluated
-    // on every context edit via revision), sorted so they cluster by worker-name prefix.
-    property var candidateTags: (context && context.revision >= 0) ? context.candidateTags() : []
+    readonly property var candidateTags: (context && context.revision >= 0) ? context.candidateTags() : []
 
-    property var viz: ({ root: { type: "Column", spacing: 8, children: [] } })
-    property var selectedPath: null     // array of child indices; [] is the root
-    property var rows: []               // flattened tree rows for the structure list
-    property var fields: []             // property descriptors for the selected node
-    property var clipboard: null        // deep-cloned node for Ctrl+C / Ctrl+V duplication
+    property var state: radapter.model.hmi_json
+        ? JSON.parse(radapter.model.hmi_json)
+        : ({ viz: { root: { id: "root", type: "Column", spacing: 8, children: [] }, connections: [] },
+             can_undo: false, can_redo: false })
+    readonly property var viz: state.viz
+    readonly property string stateText: JSON.stringify(state)
+    readonly property string layoutText: {
+        var out = {}
+        for (var id in rects) {
+            var r = rects[id]
+            var p = canvasRoot.mapToItem(null, r.x, r.y)
+            out[id] = { x: p.x, y: p.y, w: r.w, h: r.h, type: r.type }
+        }
+        return JSON.stringify(out)
+    }
+    readonly property var connections: state.viz && state.viz.connections ? state.viz.connections : []
 
-    readonly property var containerTypes: ["Row", "Column", "Grid"]
+    property string selectedId: "root"
+    property string selectedConn: ""
+    property var rects: ({})
+    property var fields: []
+    property var drag: null
+    property var rubber: null
+
+    readonly property var containerTypes: ["Row", "Column", "Grid", "Flow"]
     readonly property var widgetTypes: ["Gauge", "InfoDisplay", "Chart", "Spacer", "Custom"]
+    readonly property var treeModel: radapter.model.rows("viz_rows", "id")
+
+    function cmd(o) { radapter.model.send({ hmi: o }) }
 
     function clone(o) { return JSON.parse(JSON.stringify(o)) }
 
-    // ---- tree navigation ----------------------------------------------------
-    function nodeAt(path) {
-        var n = viz.root
-        for (var i = 0; i < path.length; i++) n = n.children[path[i]]
-        return n
+    onStateChanged: fields = fieldsFor(selectedId)
+
+    function findNode(id, node, parent, index) {
+        node = node || (viz && viz.root)
+        if (!node) return null
+        if (node.id === id) return { node: node, parent: parent || null, index: index === undefined ? -1 : index }
+        if (node.children) {
+            for (var i = 0; i < node.children.length; i++) {
+                var found = findNode(id, node.children[i], node, i)
+                if (found) return found
+            }
+        }
+        return null
     }
-    // ---- load / commit ------------------------------------------------------
-    function loadFromContext() {
-        if (!context) return
-        var v = context.visualization
-        viz = (v && v.root) ? clone(v) : { root: { type: "Column", spacing: 8, children: [] } }
-        selectedPath = []
-        refresh()
+
+    function nodeAt(id) { var f = findNode(id); return f ? f.node : null }
+
+    function depthOf(id) {
+        var d = 0, f = findNode(id)
+        while (f && f.parent) { d++; f = findNode(f.parent.id) }
+        return d
     }
-    function refresh() {                       // full rebuild: tree rows + property fields
-        rows = buildRows()
-        fields = fieldsFor(selectedPath ? nodeAt(selectedPath) : null)
+
+    function isContainerType(type) { return containerTypes.indexOf(type) >= 0 }
+
+    function select(id) {
+        selectedId = id
+        selectedConn = ""
+        fields = fieldsFor(id)
+        radapter.note("hmi:node_selected|" + (nodeAt(id) ? nodeAt(id).type : "?") + "|" + id)
     }
-    // Selection must NOT rebuild the tree: reassigning `rows` resets the ListView and
-    // destroys every delegate — including the one whose MouseArea is mid-click — which
-    // crashes on fast clicking. The selected highlight reacts to `selectedPath` via
-    // bindings, so selecting only needs to refresh the property panel.
-    function selectNode(path) {
-        selectedPath = path
-        fields = fieldsFor(path ? nodeAt(path) : null)
-        if (path) radapter.note("hmi:node_selected|" + nodeAt(path).type + "|" + path.join(","))
+
+    function selectConnection(id) {
+        selectedConn = id
+        fields = connFieldsFor(id)
+        radapter.note("hmi:connection_selected|" + id)
     }
-    function deselectAll() {
-        selectedPath = null
-        _lastClickPath = null
+
+    function deselect() {
+        selectedId = ""
+        selectedConn = ""
         fields = []
         radapter.note("hmi:node_deselected")
     }
 
-    // Canvas click selection cycles through the stack under the cursor: the first click on a
-    // spot selects the deepest (lowest) node there; clicking the same spot again walks the
-    // selection up the ancestor chain to the root, then wraps back to the deepest. The
-    // deepest node always receives the click (child MouseAreas sit above their container's),
-    // so `deepestPath` is what it reports.
-    property var _lastClickPath: null
-    function cycleSelect(deepestPath) {
-        var chain = []
-        var p = deepestPath.slice()
-        while (true) { chain.push(p.slice()); if (p.length === 0) break; p = p.slice(0, -1) }
-        if (Tree.pathEq(deepestPath, _lastClickPath)) {
-            var idx = 0
-            for (var i = 0; i < chain.length; i++) if (Tree.pathEq(chain[i], selectedPath)) { idx = i; break }
-            selectNode(chain[(idx + 1) % chain.length])
-        } else {
-            selectNode(deepestPath)
-        }
-        _lastClickPath = deepestPath.slice()
-    }
-
-    // Structural edits defer the heavy rebuild (canvas re-clone + tree rebuild) to the next
-    // event-loop turn via Qt.callLater, so it never runs re-entrantly inside an input/click
-    // handler (which is the other way fast clicking could destroy an item under the grab).
-    // The flag coalesces a burst of edits into a single rebuild.
-    property bool _commitPending: false
-    function commit() {
-        _commitPending = true
-        Qt.callLater(flushCommit)
-    }
-    function flushCommit() {
-        if (!_commitPending) return
-        _commitPending = false
-        viz = clone(viz)                     // new reference so the canvas Node re-renders
-        if (context) context.setVisualization(clone(viz))
-        refresh()
-    }
-
-    function buildRows() {
-        var out = []
-        function walk(node, path, depth) {
-            var name = path.length === 0 ? "Root" : node.type
-            out.push({ path: path, depth: depth,
-                       label: name + (node.tag ? "  ⟨" + node.tag + "⟩" : "") })
-            if (node.children)
-                for (var i = 0; i < node.children.length; i++)
-                    walk(node.children[i], path.concat([i]), depth + 1)
-        }
-        walk(viz.root, [], 0)
-        return out
-    }
-
-    // ---- structural edits ---------------------------------------------------
-    function makeNode(type) {
-        if (type === "Grid")  return { type: type, spacing: 8, columns: 2, children: [] }
-        if (Tree.isContainer(type)) return { type: type, spacing: 8, children: [] }
-        if (type === "Gauge") return { type: type, tag: "", min: 0, max: 100, label: type, units: "" }
-        if (type === "Chart") return { type: type, tag: "", timeFrame: 3600, label: type, units: "" }
-        if (type === "Spacer") return { type: type, fillWidth: true }
-        if (type === "Custom") return { type: type, source: "", tag: "" }
-        return { type: type, tag: "", label: type, units: "" }   // InfoDisplay & others
-    }
-    function addNode(type) {
-        // add as a child of the selected container, else the selected node's parent,
-        // else the root
-        var target = viz.root
-        if (selectedPath && selectedPath.length >= 0) {
-            var sel = nodeAt(selectedPath)
-            if (Tree.isContainer(sel.type)) target = sel
-            else if (selectedPath.length > 0) target = nodeAt(selectedPath.slice(0, -1))
-        }
-        if (!target.children) target.children = []
-        target.children.push(makeNode(type))
-        radapter.note("hmi:node_added|" + type)
-        commit()
-    }
-    // add a child of a specific container (the in-canvas "＋" button, by node path)
-    function addChild(containerPath, type) {
-        var target = nodeAt(containerPath)
-        if (!Tree.isContainer(target.type)) return
-        if (!target.children) target.children = []
-        target.children.push(makeNode(type))
-        selectedPath = containerPath.concat([target.children.length - 1])
-        radapter.note("hmi:child_added|" + type + "|" + containerPath.join(","))
-        commit()
-    }
-
-    // ---- clipboard (copy / cut / paste a subtree) ----------------------------
-    function copySelected() {
-        if (selectedPath) { clipboard = clone(nodeAt(selectedPath)); radapter.note("hmi:node_copied") }
-    }
-    function cutSelected() {
-        if (!selectedPath || selectedPath.length === 0) return   // never cut the root
-        clipboard = clone(nodeAt(selectedPath))
-        radapter.note("hmi:node_cut")
-        removeSelected()
-    }
-    // Paste the clipboard node. If the selection is a container, paste into it as a new
-    // child; otherwise paste as the sibling right after the selection. With nothing selected
-    // (or the root), append into the root.
-    function pasteClipboard() {
-        if (!clipboard) return
-        var node = clone(clipboard)
-        if (selectedPath && selectedPath.length > 0) {
-            var sel = nodeAt(selectedPath)
-            if (Tree.isContainer(sel.type)) {
-                if (!sel.children) sel.children = []
-                sel.children.push(node)
-                selectedPath = selectedPath.concat([sel.children.length - 1])
-            } else {
-                var parent = nodeAt(selectedPath.slice(0, -1))
-                var at = selectedPath[selectedPath.length - 1] + 1
-                parent.children.splice(at, 0, node)
-                selectedPath = selectedPath.slice(0, -1).concat([at])
-            }
-        } else {
-            if (!viz.root.children) viz.root.children = []
-            viz.root.children.push(node)
-            selectedPath = [viz.root.children.length - 1]
-        }
-        radapter.note("hmi:node_pasted")
-        commit()
-    }
-    function removeSelected() {
-        if (!selectedPath || selectedPath.length === 0) return   // never remove the root
-        var node = nodeAt(selectedPath)
-        var parent = nodeAt(selectedPath.slice(0, -1))
-        parent.children.splice(selectedPath[selectedPath.length - 1], 1)
-        radapter.note("hmi:node_removed|" + node.type + "|" + selectedPath.join(","))
-        selectedPath = null
-        commit()
-    }
-    // is `a` a prefix of (or equal to) `b`? — used to forbid dropping a node into its
-    // own subtree, which would detach the branch from the tree.
-    function isPrefix(a, b) {
-        if (a.length > b.length) return false
-        for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-        return true
-    }
-
-    // Move the node at fromPath to be child #toIndex of the node at toParentPath.
-    function moveNode(fromPath, toParentPath, toIndex) {
-        if (!fromPath || fromPath.length === 0) return        // never move the root
-        if (isPrefix(fromPath, toParentPath)) return          // not into own subtree
-        var node = nodeAt(fromPath)
-        var fromParent = nodeAt(fromPath.slice(0, -1))
-        var fromIdx = fromPath[fromPath.length - 1]
-        var sameParent = Tree.pathEq(fromPath.slice(0, -1), toParentPath)
-        var insertIdx = (sameParent && fromIdx < toIndex) ? toIndex - 1 : toIndex
-        fromParent.children.splice(fromIdx, 1)
-        var toParent = nodeAt(toParentPath)
-        if (!toParent.children) toParent.children = []
-        toParent.children.splice(insertIdx, 0, node)
-        selectedPath = toParentPath.concat([insertIdx])
-        commit()
-    }
-
-    // Resolve a drag-drop onto a target row into a moveNode call. zone: -1 before the
-    // target, +1 after it, 0 "into" it (only when the target is a container).
-    function dropOnto(fromPath, targetPath, zone) {
-        var toParentPath, toIndex
-        if (zone === 0) {
-            var t = nodeAt(targetPath)
-            if (Tree.isContainer(t.type)) {
-                toParentPath = targetPath
-                toIndex = t.children ? t.children.length : 0
-                moveNode(fromPath, toParentPath, toIndex)
-                radapter.note("hmi:node_dropped_into|" + targetPath.join(","))
-                return
-            }
-            zone = 1   // a leaf can't contain — fall back to "after"
-        }
-        if (targetPath.length === 0) {   // before/after the root → append into the root
-            moveNode(fromPath, [], nodeAt([]).children ? nodeAt([]).children.length : 0)
-            return
-        }
-        toParentPath = targetPath.slice(0, -1)
-        var idx = targetPath[targetPath.length - 1]
-        moveNode(fromPath, toParentPath, zone < 0 ? idx : idx + 1)
-        radapter.note("hmi:node_dropped|" + targetPath.join(",") + "|" + (zone < 0 ? "before" : "after"))
-    }
-
-    function moveSelected(delta) {
-        if (!selectedPath || selectedPath.length === 0) return
-        var parent = nodeAt(selectedPath.slice(0, -1))
-        var idx = selectedPath[selectedPath.length - 1]
-        var j = idx + delta
-        if (j < 0 || j >= parent.children.length) return
-        var c = parent.children
-        var tmp = c[idx]; c[idx] = c[j]; c[j] = tmp
-        selectedPath = selectedPath.slice(0, -1).concat([j])
-        radapter.note("hmi:node_moved|" + selectedPath.join(",") + "|" + (delta > 0 ? "down" : "up"))
-        commit()
-    }
-    function setProp(key, value) {
-        if (!selectedPath) return
-        var n = nodeAt(selectedPath)
-        if (value === "" || value === undefined || value === null) delete n[key]
-        else n[key] = value
-        radapter.note("hmi:prop_changed|" + n.type + "|" + key)
-        commit()
-    }
-
-    // ---- property descriptors for the selected node -------------------------
-    function fieldsFor(node) {
+    function fieldsFor(id) {
+        var node = nodeAt(id)
         if (!node) return []
         var f = []
-        if (Tree.isContainer(node.type)) {
+        if (isContainerType(node.type)) {
             f.push({ key: "spacing", label: "Spacing", kind: "number" })
             if (node.type === "Grid") f.push({ key: "columns", label: "Columns", kind: "number" })
         } else if (node.type === "Spacer") {
-            // a spacer carries only layout hints (appended below)
+            f.push({ key: "stretch", label: "Stretch", kind: "number" })
         } else if (node.type === "Custom") {
             f.push({ key: "source", label: "QML source", kind: "text" })
             f.push({ key: "tag", label: "Tag", kind: "tag" })
@@ -296,8 +115,7 @@ Item {
                 f.push({ key: "max", label: "Max", kind: "number" })
                 f.push({ key: "color", label: "Arc color", kind: "text" })
             }
-            if (node.type === "InfoDisplay")
-                f.push({ key: "decimals", label: "Decimals", kind: "number" })
+            if (node.type === "InfoDisplay") f.push({ key: "decimals", label: "Decimals", kind: "number" })
             if (node.type === "Chart") {
                 f.push({ key: "timeFrame", label: "Time frame (s)", kind: "number" })
                 f.push({ key: "yMin", label: "Y min", kind: "number" })
@@ -307,338 +125,720 @@ Item {
         }
         f.push({ key: "fillWidth", label: "Fill width", kind: "bool" })
         f.push({ key: "fillHeight", label: "Fill height", kind: "bool" })
+        f.push({ key: "stretch", label: "Stretch", kind: "number" })
         f.push({ key: "preferredWidth", label: "Pref. width", kind: "number" })
         f.push({ key: "preferredHeight", label: "Pref. height", kind: "number" })
         return f
     }
 
-    onContextChanged: loadFromContext()
-    onVisibleChanged: if (visible) loadFromContext()
+    function connFieldsFor(id) {
+        var c = null
+        for (var i = 0; i < connections.length; i++) if (connections[i].id === id) c = connections[i]
+        if (!c) return []
+        return [
+            { key: "kind", label: "Kind", kind: "text", conn: true },
+            { key: "color", label: "Color", kind: "text", conn: true },
+            { key: "width", label: "Width", kind: "number", conn: true },
+            { key: "dash", label: "Dashed", kind: "bool", conn: true },
+            { key: "arrow", label: "Arrow", kind: "bool", conn: true },
+            { key: "tag", label: "Flow tag", kind: "tag", conn: true }
+        ]
+    }
+
+    function selectedRect() { return selectedId ? rects[selectedId] : null }
+
+    function selectedParentInfo() {
+        var f = findNode(selectedId)
+        return f ? f : null
+    }
+
+    function addChildToSelected(type) {
+        editor.forceActiveFocus()
+        var target = selectedId
+        var f = findNode(selectedId)
+        if (!f || !isContainerType(f.node.type)) {
+            target = f && f.parent ? f.parent.id : "root"
+        }
+        cmd({ op: "add", type: type, parent: target })
+        radapter.note("hmi:node_added|" + type)
+    }
+
+    function geometryOf(id) { return rects[id] || null }
+
+    function onNodeGeometry(id, x, y, w, h, type) {
+        var next = {}
+        for (var k in rects) next[k] = rects[k]
+        next[id] = { x: x, y: y, w: w, h: h, type: type }
+        rects = next
+    }
+
+    function nodeAtPoint(x, y) {
+        var best = null
+        for (var id in rects) {
+            var r = rects[id]
+            if (x < r.x || y < r.y || x > r.x + r.w || y > r.y + r.h) continue
+            if (!best || r.w * r.h < best.rect.w * best.rect.h) best = { id: id, rect: r }
+        }
+        return best
+    }
+
+    function dropTargetInfo() { return drag && drag.target ? drag.target : null }
+    function dropRect() {
+        var t = dropTargetInfo()
+        return t && t.rect ? t.rect : { x: 0, y: 0, w: 0, h: 0 }
+    }
+    function dropField(name) {
+        var t = dropTargetInfo()
+        return t ? (t[name] === undefined ? "" : t[name]) : ""
+    }
+
+    function dropTarget(x, y) {
+        var hit = nodeAtPoint(x, y)
+        if (!hit) {
+            var rootRect = rects["root"] || { x: 0, y: 0, w: 0, h: 0 }
+            return { id: "root", parent: "root", index: 0, zone: "into", type: "Column", rect: rootRect }
+        }
+        var r = hit.rect
+        var container = isContainerType(r.type)
+        var fx = (x - r.x) / Math.max(1, r.w)
+        var fy = (y - r.y) / Math.max(1, r.h)
+        if (container && fx > 0.22 && fx < 0.78 && fy > 0.22 && fy < 0.78) {
+            var n = nodeAt(hit.id)
+            return { id: hit.id, parent: hit.id, index: n && n.children ? n.children.length : 0, zone: "into", type: r.type, rect: r }
+        }
+        var f = findNode(hit.id)
+        if (!f || !f.parent) {
+            var root = nodeAt("root")
+            return { id: "root", parent: "root", index: root && root.children ? root.children.length : 0, zone: "into", type: "Column", rect: r }
+        }
+        var parentNode = f.parent
+        var horizontal = parentNode.type === "Row" || parentNode.type === "Flow"
+        var before = horizontal ? fx < 0.5 : fy < 0.5
+        return {
+            id: hit.id, parent: parentNode.id,
+            index: before ? f.index : f.index + 1,
+            zone: before ? "before" : "after", type: r.type, rect: r, horizontal: horizontal
+        }
+    }
+
+    function dividers() {
+        var out = []
+        function walk(node) {
+            var kids = node.children
+            if (kids && kids.length > 1) {
+                var horizontal = node.type === "Row"
+                for (var i = 0; i < kids.length - 1; i++) {
+                    var a = rects[kids[i].id], b = rects[kids[i + 1].id]
+                    if (!a || !b) continue
+                    if (horizontal) {
+                        var x = a.x + a.w + (b.x - (a.x + a.w)) / 2
+                        out.push({ key: node.id + "_" + i, a: kids[i].id, b: kids[i + 1].id,
+                                   horizontal: true, x: Math.round(x) - 3, y: a.y, w: 6, h: a.h })
+                    } else {
+                        var y = a.y + a.h + (b.y - (a.y + a.h)) / 2
+                        out.push({ key: node.id + "_" + i, a: kids[i].id, b: kids[i + 1].id,
+                                   horizontal: false, x: a.x, y: Math.round(y) - 3, w: a.w, h: 6 })
+                    }
+                }
+            }
+            if (kids) for (var k = 0; k < kids.length; k++) walk(kids[k])
+        }
+        if (viz && viz.root) walk(viz.root)
+        return out
+    }
+
+    function beginDividerDrag(d, x, y) {
+        drag = { kind: "divider", key: d.key, a: d.a, b: d.b, horizontal: d.horizontal,
+                 x: x, y: y, a0: rects[d.a], b0: rects[d.b] }
+    }
+
+    function dividerTo(x, y) {
+        if (!drag || drag.kind !== "divider") return
+        var a = drag.a0, b = drag.b0
+        var ratio
+        if (drag.horizontal) {
+            var span = (b.x + b.w) - a.x
+            ratio = span > 0 ? (x - a.x) / span : 0.5
+        } else {
+            var spanV = (b.y + b.h) - a.y
+            ratio = spanV > 0 ? (y - a.y) / spanV : 0.5
+        }
+        drag.ratio = Math.max(0.25, Math.min(0.75, ratio))
+        drag = clone(drag)
+    }
+
+    function endDividerDrag() {
+        if (!drag || drag.kind !== "divider") return
+        if (drag.ratio !== undefined) {
+            cmd({ op: "split", a: drag.a, b: drag.b, ratio: drag.ratio })
+            radapter.note("hmi:split|" + drag.a + "|" + drag.b)
+        }
+        drag = null
+    }
+
+    function pasteTarget() {
+        var f = findNode(selectedId)
+        if (f && isContainerType(f.node.type)) return f.node.id
+        return f && f.parent ? f.parent.id : "root"
+    }
+
+    function canvasPoint(x, y) {
+        var p = canvasRoot.mapFromItem(editor, x, y)
+        return { x: p.x, y: p.y }
+    }
+
+    function beginDrag(kind, payload, x, y) {
+        var p = canvasPoint(x, y)
+        drag = { kind: kind, id: payload.id || "", type: payload.type || "", x: x, y: y,
+                 target: dropTarget(p.x, p.y), label: payload.label || payload.type || "" }
+    }
+
+    function dragTo(x, y) {
+        if (!drag) return
+        var p = canvasPoint(x, y)
+        drag = { kind: drag.kind, id: drag.id, type: drag.type, label: drag.label,
+                 x: x, y: y, target: dropTarget(p.x, p.y) }
+    }
+
+    function endDrag(x, y) {
+        if (!drag) return
+        var p = canvasPoint(x, y)
+        var t = dropTarget(p.x, p.y)
+        if (drag.kind === "add") {
+            if (t) cmd({ op: "add", type: drag.type, parent: t.parent, index: t.zone === "into" ? undefined : t.index })
+            radapter.note("hmi:node_added|" + drag.type)
+        } else if (drag.kind === "move") {
+            if (t && drag.id !== t.parent) {
+                cmd({ op: "move", id: drag.id, parent: t.parent,
+                      index: t.zone === "into" ? undefined : t.index })
+                radapter.note("hmi:node_dropped|" + t.id + "|" + t.zone)
+            }
+        }
+        drag = null
+    }
+
+    function beginPortDrag(fromId, port, x, y) {
+        rubber = { from: fromId, port: port, x: x, y: y, to: "" }
+    }
+
+    function portDragTo(x, y) {
+        if (!rubber) return
+        rubber.x = x
+        rubber.y = y
+        var hit = nodeAtPoint(x, y)
+        rubber.to = hit && hit.id !== rubber.from ? hit.id : ""
+        rubber = clone(rubber)
+    }
+
+    function endPortDrag(x, y) {
+        if (!rubber) return
+        var hit = nodeAtPoint(x, y)
+        if (hit && hit.id !== rubber.from) {
+            var toPort = nearestPort(hit.rect, x, y)
+            cmd({ op: "connect", from: rubber.from, from_port: rubber.port, to: hit.id, to_port: toPort })
+            radapter.note("hmi:connection_added|" + rubber.from + "|" + hit.id)
+        }
+        rubber = null
+    }
+
+    function nearestPort(rect, x, y) {
+        var d = { left: Math.abs(x - rect.x), right: Math.abs(x - (rect.x + rect.w)),
+                  top: Math.abs(y - rect.y), bottom: Math.abs(y - (rect.y + rect.h)) }
+        var best = "left", bestD = d.left
+        for (var k in d) if (d[k] < bestD) { best = k; bestD = d[k] }
+        return best
+    }
+
+    Keys.onPressed: function (event) {
+        if (event.matches(StandardKey.Undo) || (event.key === Qt.Key_Z && (event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.ShiftModifier))) {
+            cmd({ op: "undo" }); event.accepted = true
+        } else if ((event.key === Qt.Key_Z && (event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier)) || event.matches(StandardKey.Redo)) {
+            cmd({ op: "redo" }); event.accepted = true
+        } else if (event.key === Qt.Key_D && (event.modifiers & Qt.ControlModifier)) {
+            if (selectedId && selectedId !== "root") cmd({ op: "duplicate", id: selectedId }); event.accepted = true
+        } else if (event.key === Qt.Key_C && (event.modifiers & Qt.ControlModifier)) {
+            if (selectedId && selectedId !== "root") cmd({ op: "copy", id: selectedId }); event.accepted = true
+        } else if (event.key === Qt.Key_X && (event.modifiers & Qt.ControlModifier)) {
+            if (selectedId && selectedId !== "root") cmd({ op: "cut", id: selectedId }); event.accepted = true
+        } else if (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier)) {
+            cmd({ op: "paste", parent: pasteTarget() }); event.accepted = true
+        } else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
+            if (selectedConn) cmd({ op: "disconnect", id: selectedConn })
+            else if (selectedId && selectedId !== "root") cmd({ op: "remove", id: selectedId })
+            event.accepted = true
+        } else if (event.key === Qt.Key_Escape) {
+            deselect(); event.accepted = true
+        } else if (event.key === Qt.Key_Tab) {
+            var ids = []; for (var k in rects) ids.push(k)
+            if (ids.length) {
+                var i = ids.indexOf(selectedId)
+                select(ids[(i + 1) % ids.length])
+            }
+            event.accepted = true
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-    // ── toolbar: add nodes / remove / reorder ────────────────────────────────
-    ToolBar {
-        Layout.fillWidth: true
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            spacing: 6
+        ToolBar {
+            Layout.fillWidth: true
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 6
 
-            // only layout containers live on the toolbar; widgets are added in-place via
-            // the "＋" button inside a container (see Node.qml), or pasted into the tree.
-            Label { text: "Add layout:"; font.bold: true }
-            Repeater {
-                model: editor.containerTypes
-                delegate: Button {
-                    text: modelData
-                    onClicked: editor.addNode(modelData)
+                Label { text: "Layouts"; font.bold: true }
+                Repeater { model: editor.containerTypes; delegate: palButton }
+                ToolSeparator {}
+                Label { text: "Widgets"; font.bold: true }
+                Repeater { model: editor.widgetTypes; delegate: palButton }
+
+                Component {
+                    id: palButton
+                    Rectangle {
+                        objectName: "pal_" + label
+                        readonly property string label: modelData
+                        readonly property bool widget: editor.widgetTypes.indexOf(label) >= 0
+                        width: widget ? 74 : 54
+                        height: 26
+                        radius: 4
+                        color: palMouse.containsMouse ? (widget ? "#c8e6c9" : "#bbdefb")
+                                                      : (widget ? "#e8f5e9" : "#e3f2fd")
+                        border.color: widget ? "#a5d6a7" : "#90caf9"
+                        Text { anchors.centerIn: parent; text: parent.label; font.pixelSize: 11 }
+                        MouseArea {
+                            id: palMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            property real px: 0
+                            property real py: 0
+                            property bool moved: false
+                            onPressed: function (mouse) { px = mouse.x; py = mouse.y; moved = false }
+                            onPositionChanged: function (mouse) {
+                                if (!pressed) return
+                                if (!moved && Math.abs(mouse.x - px) + Math.abs(mouse.y - py) < 6) return
+                                if (!moved) {
+                                    moved = true
+                                    editor.beginDrag("add", { type: label, label: label },
+                                                     mapToItem(editor, px, py))
+                                }
+                                editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+                            }
+                            onReleased: function (mouse) {
+                                if (moved) editor.endDrag(mapToItem(editor, mouse.x, mouse.y))
+                                else editor.addChildToSelected(label)
+                            }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    width: 8; height: 8; radius: 4
+                    color: editor.state.can_undo ? "#fb8c00" : "transparent"
+                    ToolTip.visible: tipHover.hovered
+                    ToolTip.text: "modified"
+                    HoverHandler { id: tipHover }
+                }
+                Button { text: "↶"; enabled: !!editor.state.can_undo; onClicked: editor.cmd({ op: "undo" }) }
+                Button { text: "↷"; enabled: !!editor.state.can_redo; onClicked: editor.cmd({ op: "redo" }) }
+                Row {
+                    visible: editor.live
+                    spacing: 4
+                    Rectangle { width: 10; height: 10; radius: 5; color: "#43a047"; anchors.verticalCenter: parent.verticalCenter }
+                    Label { text: "LIVE"; color: "#43a047"; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
                 }
             }
-            ToolSeparator {}
-            Button {
-                text: "Remove"
-                enabled: editor.selectedPath && editor.selectedPath.length > 0
-                onClicked: editor.removeSelected()
+        }
+
+        DockHost {
+            id: hmiDock
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            appWindow: Window.window
+            centerContent: hmiCenter
+
+            SplitView {
+                id: hmiCenter
+                anchors.fill: parent ? parent : undefined
+                orientation: Qt.Horizontal
+
+                ColumnLayout {
+                    SplitView.preferredWidth: 200
+                    SplitView.minimumWidth: 150
+                    Label { text: "Structure"; font.bold: true; padding: 6 }
+                    ListView {
+                        id: treeList
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        focus: true
+                        model: editor.treeModel
+                        delegate: Rectangle {
+                            id: rowItem
+                            width: treeList.width
+                            height: 24
+                            color: model.id === editor.selectedId ? "#e3f2fd" : "transparent"
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                x: 8 + model.depth * 14
+                                width: parent.width - x - 4
+                                text: model.label
+                                elide: Text.ElideRight
+                                color: model.id === editor.selectedId ? "#1565c0" : "#333"
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                property real px: 0
+                                property real py: 0
+                                property bool moved: false
+                                onPressed: function (mouse) { px = mouse.x; py = mouse.y; moved = false }
+                                onPositionChanged: function (mouse) {
+                                    if (!pressed) return
+                                    if (!moved && Math.abs(mouse.x - px) + Math.abs(mouse.y - py) < 6) return
+                                    if (!moved) {
+                                        moved = true
+                                        editor.select(model.id)
+                                        editor.beginDrag("move", { id: model.id, label: model.label },
+                                                         mapToItem(editor, px, py))
+                                    }
+                                    editor.dragTo(mapToItem(editor, mouse.x, mouse.y))
+                                }
+                                onReleased: function (mouse) {
+                                    if (moved) editor.endDrag(mapToItem(editor, mouse.x, mouse.y))
+                                    else { editor.select(model.id); treeList.forceActiveFocus() }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    SplitView.fillWidth: true
+                    SplitView.minimumWidth: 260
+                    Label { text: "Canvas"; font.bold: true; padding: 6 }
+                    Frame {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Flickable {
+                            id: canvasFlick
+                            anchors.fill: parent
+                            contentWidth: Math.max(width, canvasRoot.width)
+                            contentHeight: Math.max(height, canvasRoot.height)
+                            clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                            ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            Item {
+                                id: canvasRoot
+                                width: Math.max(canvasFlick.width, 0)
+                                height: Math.max(canvasFlick.height, canvasLayout.implicitHeight + 40)
+
+                                Node {
+                                    id: canvasLayout
+                                    x: 20
+                                    y: 20
+                                    width: parent.width - 40
+                                    height: parent.height - 40
+                                    spec: editor.viz ? editor.viz.root : ({})
+                                    mode: "design"
+                                    selectedId: editor.selectedId
+                                    canvasItem: canvasRoot
+                                    liveValues: editor.liveValues
+                                    liveQuality: editor.liveQuality
+                                    onSelectRequested: editor.select(id)
+                                    onGeometry: function (id, x, y, w, h, type) {
+                                        editor.onNodeGeometry(id, x, y, w, h, type)
+                                    }
+                                }
+
+                                PipeLayer {
+                                    id: pipes
+                                    anchors.fill: parent
+                                    rects: editor.rects
+                                    connections: editor.connections
+                                    selectedConn: editor.selectedConn
+                                    design: true
+                                    onSelectRequested: editor.selectConnection(connId)
+                                }
+
+                                MouseArea {
+                                    id: canvasMouse
+                                    anchors.fill: parent
+                                    enabled: editor.drag === null && editor.rubber === null
+                                    onClicked: function (mouse) {
+                                        var hitConn = pipes.hitConn(mouse.x, mouse.y)
+                                        if (hitConn.length) { editor.selectConnection(hitConn); return }
+                                        var hit = editor.nodeAtPoint(mouse.x, mouse.y)
+                                        if (hit) editor.select(hit.id)
+                                        else editor.deselect()
+                                    }
+                                }
+
+                                Repeater {
+                                    model: ["left", "right", "top", "bottom"]
+                                    delegate: Item {
+                                        property var r: editor.selectedRect()
+                                        property var p: r ? pipes.portPoint(editor.selectedId, modelData) : null
+                                        visible: p !== null
+                                        x: p ? p.x - 6 : 0
+                                        y: p ? p.y - 6 : 0
+                                        width: 12
+                                        height: 12
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 6
+                                            color: "#ffffff"
+                                            border.color: "#1565c0"
+                                            border.width: 2
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onPressed: function (mouse) {
+                                                editor.beginPortDrag(editor.selectedId, modelData,
+                                                    mapToItem(canvasRoot, mouse.x, mouse.y))
+                                                mouse.accepted = true
+                                            }
+                                            onPositionChanged: function (mouse) {
+                                                editor.portDragTo(mapToItem(canvasRoot, mouse.x, mouse.y))
+                                            }
+                                            onReleased: function (mouse) {
+                                                editor.endPortDrag(mapToItem(canvasRoot, mouse.x, mouse.y))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Repeater {
+                                    model: editor.dividers()
+                                    delegate: Rectangle {
+                                        objectName: "divider_" + modelData.key
+                                        x: modelData.x
+                                        y: modelData.y
+                                        width: modelData.w
+                                        height: modelData.h
+                                        radius: 2
+                                        color: divMouse.containsMouse ? "#1565c0" : "#b0bec5"
+                                        opacity: divMouse.containsMouse || (editor.drag && editor.drag.kind === "divider") ? 1 : 0.55
+                                        MouseArea {
+                                            id: divMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: modelData.horizontal ? Qt.SplitHCursor : Qt.SplitVCursor
+                                            onPressed: function (mouse) {
+                                                editor.beginDividerDrag(modelData,
+                                                    mapToItem(canvasRoot, mouse.x, mouse.y))
+                                            }
+                                            onPositionChanged: function (mouse) {
+                                                editor.dividerTo(mapToItem(canvasRoot, mouse.x, mouse.y))
+                                            }
+                                            onReleased: editor.endDividerDrag()
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: editor.rubber !== null
+                                    x: editor.rubber ? Math.min(editor.rubber.x, pipes.portPoint(editor.rubber.from, editor.rubber.port).x) : 0
+                                    y: editor.rubber ? pipes.portPoint(editor.rubber.from, editor.rubber.port).y : 0
+                                    width: editor.rubber ? Math.abs(editor.rubber.x - pipes.portPoint(editor.rubber.from, editor.rubber.port).x) : 0
+                                    height: 2
+                                    color: "#1565c0"
+                                }
+
+                                Rectangle {
+                                    visible: editor.rubber !== null
+                                    x: editor.rubber ? editor.rubber.x : 0
+                                    y: editor.rubber ? Math.min(editor.rubber.y, pipes.portPoint(editor.rubber.from, editor.rubber.port).y) : 0
+                                    width: 2
+                                    height: editor.rubber ? Math.abs(editor.rubber.y - pipes.portPoint(editor.rubber.from, editor.rubber.port).y) : 0
+                                    color: "#1565c0"
+                                }
+
+                                Rectangle {
+                                    visible: editor.dropField("zone") === "into"
+                                    x: editor.dropRect().x
+                                    y: editor.dropRect().y
+                                    width: editor.dropRect().w
+                                    height: editor.dropRect().h
+                                    color: "#221565c0"
+                                    border.color: "#1565c0"
+                                    border.width: 2
+                                    radius: 3
+                                }
+
+                                Rectangle {
+                                    visible: editor.dropField("zone") !== "" && editor.dropField("zone") !== "into"
+                                    x: editor.dropField("horizontal")
+                                       ? editor.dropRect().x
+                                         + (editor.dropField("zone") === "before" ? 0 : editor.dropRect().w) - 2
+                                       : editor.dropRect().x
+                                    y: editor.dropField("horizontal")
+                                       ? editor.dropRect().y
+                                       : editor.dropRect().y
+                                         + (editor.dropField("zone") === "before" ? 0 : editor.dropRect().h) - 2
+                                    width: editor.dropField("horizontal") ? 3 : editor.dropRect().w
+                                    height: editor.dropField("horizontal") ? editor.dropRect().h : 3
+                                    color: "#1565c0"
+                                }
+                            }
+                        }
+                    }
+                }
+
             }
-            Button { text: "▲"; enabled: editor.selectedPath && editor.selectedPath.length > 0
-                     onClicked: editor.moveSelected(-1) }
-            Button { text: "▼"; enabled: editor.selectedPath && editor.selectedPath.length > 0
-                     onClicked: editor.moveSelected(1) }
-            Item { Layout.fillWidth: true }
-            Row {
-                visible: editor.live
-                spacing: 4
-                Rectangle { width: 10; height: 10; radius: 5; color: "#43a047"
-                            anchors.verticalCenter: parent.verticalCenter }
-                Label { text: "LIVE"; color: "#43a047"; font.bold: true
-                        anchors.verticalCenter: parent.verticalCenter }
+
+            DockablePanel {
+                id: hmiProps
+                side: "right"; homeSide: "right"
+                    title: editor.selectedConn.length ? ("Connection — " + editor.selectedConn)
+                         : !editor.selectedId ? "Properties"
+                         : editor.selectedId === "root" ? "Properties — Root"
+                         : ("Properties — " + (editor.nodeAt(editor.selectedId)
+                                               ? editor.nodeAt(editor.selectedId).type : ""))
+
+                    ColumnLayout {
+                        anchors.fill: parent ? parent : undefined
+                        ScrollView {
+                            id: propScroll
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.margins: 8
+                            clip: true
+                            ColumnLayout {
+                                width: propScroll.availableWidth
+                                spacing: 8
+
+                                Repeater {
+                                    model: editor.fields
+                                    delegate: ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        property var field: modelData
+                                        property var node: editor.selectedId ? editor.nodeAt(editor.selectedId) : ({})
+                                        property var conn: editor.connById(editor.selectedConn)
+                                        property var target: field.conn ? conn : node
+
+                                        Label { text: field.label; font.pixelSize: 11; color: "#666" }
+
+                                        Loader {
+                                            Layout.fillWidth: true
+                                            active: field.kind === "text"
+                                            sourceComponent: TextField {
+                                                property string boundValue: target && target[field.key] !== undefined ? String(target[field.key]) : ""
+                                                text: boundValue
+                                                onBoundValueChanged: if (!activeFocus) text = boundValue
+                                                onEditingFinished: editor.setField(field, text)
+                                            }
+                                        }
+                                        Loader {
+                                            Layout.fillWidth: true
+                                            active: field.kind === "number"
+                                            sourceComponent: TextField {
+                                                property string boundValue: target && target[field.key] !== undefined ? String(target[field.key]) : ""
+                                                text: boundValue
+                                                onBoundValueChanged: if (!activeFocus) text = boundValue
+                                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                                validator: DoubleValidator {}
+                                                onEditingFinished: editor.setField(field, text === "" ? "" : Number(text))
+                                            }
+                                        }
+                                        Loader {
+                                            active: field.kind === "bool"
+                                            sourceComponent: CheckBox {
+                                                property bool boundValue: target && target[field.key] === true
+                                                checked: boundValue
+                                                onBoundValueChanged: if (!pressed) checked = boundValue
+                                                onToggled: editor.setField(field, checked ? true : "")
+                                            }
+                                        }
+                                        Loader {
+                                            Layout.fillWidth: true
+                                            active: field.kind === "tag"
+                                            sourceComponent: ComboBox {
+                                                editable: true
+                                                model: editor.candidateTags
+                                                property string boundValue: target && target[field.key] !== undefined ? String(target[field.key]) : ""
+                                                onBoundValueChanged: if (!activeFocus) editText = boundValue
+                                                Component.onCompleted: editText = boundValue
+                                                onAccepted: editor.setField(field, editText)
+                                                onActivated: if (currentIndex >= 0) editor.setField(field, currentText)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+    function connById(id) {
+        for (var i = 0; i < connections.length; i++) if (connections[i].id === id) return connections[i]
+        return null
+    }
+
+    function setField(field, value) {
+        if (field.conn) {
+            if (selectedConn) cmd({ op: "conn_prop", id: selectedConn, key: field.key, value: value })
+        } else if (selectedId) {
+            cmd({ op: "prop", id: selectedId, key: field.key, value: value })
+        }
+        radapter.note("hmi:prop_changed|" + field.key)
+    }
+
+    Rectangle {
+        visible: editor.drag !== null && editor.drag.kind !== "divider" && editor.drag.kind !== "stretch"
+        z: 1000
+        x: editor.drag ? editor.drag.x + 12 : 0
+        y: editor.drag ? editor.drag.y + 12 : 0
+        width: ghostText.implicitWidth + 16
+        height: 24
+        radius: 4
+        color: "#e3f2fd"
+        border.color: "#2196f3"
+        Text {
+            id: ghostText
+            anchors.centerIn: parent
+            text: editor.drag && editor.drag.label ? editor.drag.label : ""
+            font.bold: true
         }
     }
 
-    DockHost {
-        id: hmiDock
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        appWindow: Window.window
-        centerContent: hmiCenter
-
-        // structure tree + canvas in the center; the property inspector docks to an edge
-        SplitView {
-            id: hmiCenter
-            anchors.fill: parent ? parent : undefined
-            orientation: Qt.Horizontal
-
-        // structure tree
-        ColumnLayout {
-            SplitView.preferredWidth: 220
-            SplitView.minimumWidth: 160
-            Label { text: "Structure"; font.bold: true; padding: 6 }
-            ListView {
-                id: treeList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                focus: true
-                model: editor.rows
-                // Delete key removes the selected node (no-op on the root). Scoped to the
-                // tree's focus so it doesn't hijack Delete while editing a property field.
-                Keys.onPressed: {
-                    if (event.key === Qt.Key_Escape) {
-                        editor.deselectAll()
-                        event.accepted = true
-                    } else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
-                        editor.removeSelected()
-                        event.accepted = true
-                    } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_C) {
-                        editor.copySelected()
-                        event.accepted = true
-                    } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_X) {
-                        editor.cutSelected()
-                        event.accepted = true
-                    } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V) {
-                        editor.pasteClipboard()
-                        event.accepted = true
-                    }
-                }
-                // Each row is draggable (reorder/reparent) and a drop target. A row is
-                // dropped before/after a sibling, or "into" a container node.
-                delegate: Item {
-                    id: wrapper
-                    width: treeList.width
-                    height: 26
-                    property var rowData: modelData
-                    readonly property bool selected: Tree.pathEq(rowData.path, editor.selectedPath)
-
-                    Rectangle {
-                        id: content
-                        width: wrapper.width
-                        height: wrapper.height
-                        color: dragArea.drag.active ? "#bbdefb"
-                             : wrapper.selected     ? "#e3f2fd" : "transparent"
-                        Drag.active: dragArea.drag.active
-                        Drag.source: wrapper
-                        Drag.hotSpot.x: 12
-                        Drag.hotSpot.y: 13
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            x: 8 + wrapper.rowData.depth * 16
-                            width: parent.width - x - 4
-                            text: wrapper.rowData.label
-                            elide: Text.ElideRight
-                            color: wrapper.selected ? "#1565c0" : "#333"
-                        }
-
-                        // while dragging, float above the list so the row follows the cursor
-                        states: State {
-                            when: dragArea.drag.active
-                            ParentChange { target: content; parent: treeList }
-                            AnchorChanges { target: content; anchors.verticalCenter: undefined }
-                        }
-                    }
-
-                    MouseArea {
-                        id: dragArea
-                        anchors.fill: parent
-                        drag.target: content
-                        drag.axis: Drag.YAxis
-                        onClicked: {
-                            editor.selectNode(wrapper.rowData.path)
-                            treeList.forceActiveFocus()
-                        }
-                        onReleased: {
-                            if (drag.active) content.Drag.drop()
-                            content.x = 0; content.y = 0   // snap back into the list slot
-                        }
-                    }
-
-                    // drop indicator: a line at the top/bottom for before/after, or a full
-                    // outline when dropping into a container.
-                    DropArea {
-                        id: drop
-                        anchors.fill: parent
-                        property int zone: 0   // -1 before, 0 into, +1 after
-                        property bool active: false
-                        onEntered: active = true
-                        onExited: active = false
-                        onDropped: {
-                            active = false
-                            editor.dropOnto(drag.source.rowData.path, wrapper.rowData.path, zone)
-                        }
-                        onPositionChanged: {
-                            var f = drag.y / wrapper.height
-                            zone = f < 0.3 ? -1 : (f > 0.7 ? 1 : 0)
-                        }
-
-                        Rectangle {   // into-container highlight
-                            anchors.fill: parent
-                            color: "transparent"
-                            border.color: "#1565c0"; border.width: 2
-                            visible: drop.active && drop.zone === 0
-                                     && Tree.isContainer(wrapper.rowData.type)
-                        }
-                        Rectangle {   // before/after insertion line
-                            height: 2; color: "#1565c0"
-                            anchors.left: parent.left; anchors.right: parent.right
-                            y: drop.zone < 0 ? 0 : parent.height - 2
-                            visible: drop.active &&
-                                     (drop.zone !== 0 || !Tree.isContainer(wrapper.rowData.type))
-                        }
-                    }
-                }
-            }
+    Rectangle {
+        id: floatingBar
+        visible: editor.selectedId.length > 0 && editor.selectedId !== "root" && editor.drag === null
+        z: 900
+        property var r: editor.selectedRect()
+        x: r ? Math.max(4, Math.min(editor.width - width - 4, canvasFlick.x + r.x)) : 0
+        y: r ? canvasFlick.y + Math.max(4, r.y - 34) : 0
+        width: barRow.implicitWidth + 8
+        height: 28
+        radius: 4
+        color: "#f5f5f5"
+        border.color: "#ddd"
+        Row {
+            id: barRow
+            anchors.centerIn: parent
+            spacing: 4
+            Button { objectName: "act_duplicate"; text: "⧉"; implicitWidth: 24; implicitHeight: 22
+                     ToolTip.visible: hovered; ToolTip.text: "Duplicate (Ctrl+D)"
+                     onClicked: editor.cmd({ op: "duplicate", id: editor.selectedId }) }
+            Button { objectName: "act_delete"; text: "✕"; implicitWidth: 24; implicitHeight: 22
+                     ToolTip.visible: hovered; ToolTip.text: "Delete"
+                     onClicked: editor.cmd({ op: "remove", id: editor.selectedId }) }
+            Button { objectName: "act_wrap_row"; text: "↔"; implicitWidth: 24; implicitHeight: 22
+                     ToolTip.visible: hovered; ToolTip.text: "Wrap in a Row"
+                     onClicked: editor.cmd({ op: "wrap", id: editor.selectedId, type: "Row" }) }
+            Button { objectName: "act_wrap_column"; text: "↕"; implicitWidth: 24; implicitHeight: 22
+                     ToolTip.visible: hovered; ToolTip.text: "Wrap in a Column"
+                     onClicked: editor.cmd({ op: "wrap", id: editor.selectedId, type: "Column" }) }
+            Button { objectName: "act_spacer"; text: "▭"; implicitWidth: 24; implicitHeight: 22
+                     ToolTip.visible: hovered; ToolTip.text: "Add a spacer"
+                     onClicked: editor.cmd({ op: "add", type: "Spacer", parent: editor.selectedId }) }
         }
-
-        // WYSIWYG canvas
-        ColumnLayout {
-            SplitView.fillWidth: true
-            SplitView.minimumWidth: 240
-            Label { text: "Layout (click a widget to edit)"; font.bold: true; padding: 6 }
-            Frame {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Flickable {
-                    id: canvasFlick
-                    anchors.fill: parent
-                    contentWidth: width                       // wrap to viewport width (Node wraps overflow)
-                    contentHeight: canvas.implicitHeight
-                    clip: true
-                    // scrollable by dragging the bars and by keyboard (not just the wheel)
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
-                    activeFocusOnTab: true
-                    function maxY() { return Math.max(0, contentHeight - height) }
-                    Keys.onPressed: {
-                        var step = 40
-                        if (event.key === Qt.Key_Down)      contentY = Math.min(contentY + step, maxY())
-                        else if (event.key === Qt.Key_Up)   contentY = Math.max(contentY - step, 0)
-                        else if (event.key === Qt.Key_PageDown) contentY = Math.min(contentY + height * 0.9, maxY())
-                        else if (event.key === Qt.Key_PageUp)   contentY = Math.max(contentY - height * 0.9, 0)
-                        else if (event.key === Qt.Key_Home) contentY = 0
-                        else if (event.key === Qt.Key_End)  contentY = maxY()
-                        else return
-                        event.accepted = true
-                    }
-                    Node {
-                        id: canvas
-                        width: parent.width
-                        spec: editor.viz.root
-                        mode: "design"
-                        path: []
-                        selectedPath: editor.selectedPath
-                        liveValues: editor.liveValues
-                        liveQuality: editor.liveQuality
-                        addTypes: editor.containerTypes.concat(editor.widgetTypes)
-                        onSelectRequested: {
-                            editor.cycleSelect(path)
-                            treeList.forceActiveFocus()
-                        }
-                        onAddRequested: editor.addChild(path, type)
-                    }
-                }
-            }
-        }
-
-        }   // hmiCenter SplitView
-
-        // property inspector — dockable to an edge, or floatable into its own window
-        DockablePanel {
-            id: hmiProps
-            side: "right"; homeSide: "right"
-            title: !editor.selectedPath ? "Properties"
-                 : editor.selectedPath.length === 0 ? "Properties — Root"
-                 : ("Properties — " + editor.nodeAt(editor.selectedPath).type)
-            ColumnLayout {
-                anchors.fill: parent ? parent : undefined
-            ScrollView {
-                id: propScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.margins: 8   // breathing room so fields don't butt the panel edge
-                clip: true
-                ColumnLayout {
-                    width: propScroll.availableWidth   // fit the panel, not the whole window
-                    spacing: 8
-
-                    Repeater {
-                        model: editor.fields
-                        delegate: ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 8
-                            Layout.rightMargin: 8
-                            spacing: 2
-                            property var field: modelData
-                            property var node: editor.selectedPath ? editor.nodeAt(editor.selectedPath) : ({})
-
-                            Label { text: field.label; font.pixelSize: 11; color: "#666" }
-
-                            // Each control mirrors node[field.key] through a `boundValue`
-                            // that re-evaluates when the selection changes, and pushes it to
-                            // the display unless the control is being actively edited. This
-                            // is what keeps the panel correct on selection change: a plain
-                            // binding breaks once the user types, and a one-time
-                            // Component.onCompleted (the old tag combo) never refreshes at all.
-
-                            // text
-                            Loader {
-                                Layout.fillWidth: true
-                                active: field.kind === "text"
-                                sourceComponent: TextField {
-                                    property string boundValue: node[field.key] !== undefined ? String(node[field.key]) : ""
-                                    text: boundValue
-                                    onBoundValueChanged: if (!activeFocus) text = boundValue
-                                    onEditingFinished: editor.setProp(field.key, text)
-                                }
-                            }
-                            // number
-                            Loader {
-                                Layout.fillWidth: true
-                                active: field.kind === "number"
-                                sourceComponent: TextField {
-                                    property string boundValue: node[field.key] !== undefined ? String(node[field.key]) : ""
-                                    text: boundValue
-                                    onBoundValueChanged: if (!activeFocus) text = boundValue
-                                    inputMethodHints: Qt.ImhFormattedNumbersOnly
-                                    validator: DoubleValidator {}
-                                    onEditingFinished:
-                                        editor.setProp(field.key, text === "" ? "" : Number(text))
-                                }
-                            }
-                            // bool
-                            Loader {
-                                active: field.kind === "bool"
-                                sourceComponent: CheckBox {
-                                    property bool boundValue: node[field.key] === true
-                                    checked: boundValue
-                                    onBoundValueChanged: if (!pressed) checked = boundValue
-                                    onToggled: editor.setProp(field.key, checked ? true : "")
-                                }
-                            }
-                            // tag combo (editable; model clusters by worker prefix)
-                            Loader {
-                                Layout.fillWidth: true
-                                active: field.kind === "tag"
-                                sourceComponent: ComboBox {
-                                    editable: true
-                                    model: editor.candidateTags
-                                    property string boundValue: node[field.key] !== undefined ? String(node[field.key]) : ""
-                                    onBoundValueChanged: if (!activeFocus) editText = boundValue
-                                    Component.onCompleted: editText = boundValue
-                                    onAccepted: editor.setProp(field.key, editText)
-                                    onActivated: if (currentIndex >= 0) editor.setProp(field.key, currentText)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }   // DockablePanel hmiProps
-    }       // DockHost
     }
 }

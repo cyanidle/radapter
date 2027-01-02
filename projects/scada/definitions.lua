@@ -1,12 +1,10 @@
 ---@meta scada
 
----A node in the operator visualization (HMI) tree. Either a layout container
----(type Row/Column/Grid, with `children`) or a widget leaf (type Gauge/InfoDisplay/
----Spacer/Custom, bound to a `tag`). See projects/scada/hmi/Node.qml.
 ---@class RadVizNode
----@field type string -- "Row"|"Column"|"Grid"|"Gauge"|"InfoDisplay"|"Spacer"|"Custom"
+---@field id string -- stable node id, unique in the tree
+---@field type string -- "Row"|"Column"|"Grid"|"Flow"|"Gauge"|"InfoDisplay"|"Chart"|"Spacer"|"Custom"
 ---@field children RadVizNode[]? -- container children
----@field tag string? -- "<worker>:<field>" tag the leaf binds to
+---@field tag string? -- "<worker>:<field>" tag the widget binds to
 ---@field source string? -- Custom: path/URL of a .qml file to load
 ---@field spacing number? -- container child spacing
 ---@field columns number? -- Grid column count
@@ -14,14 +12,33 @@
 ---@field max number? -- Gauge range maximum
 ---@field label string? -- widget caption
 ---@field units string? -- value units suffix
----@field color string? -- Gauge arc color
+---@field decimals number? -- InfoDisplay: fixed decimals, empty leaves the value as-is
+---@field color string? -- Gauge arc / Chart line color
+---@field timeFrame number? -- Chart: visible window in seconds
+---@field yMin number? -- Chart: fixed axis minimum
+---@field yMax number? -- Chart: fixed axis maximum
 ---@field fillWidth boolean? -- Layout.fillWidth hint
 ---@field fillHeight boolean? -- Layout.fillHeight hint
+---@field stretch number? -- layout weight; the weights of a pair are dragged with the divider handle
 ---@field preferredWidth number? -- Layout.preferredWidth hint
 ---@field preferredHeight number? -- Layout.preferredHeight hint
 
+---@class RadVizConnection
+---@field id string -- stable connection id
+---@field from string -- source node id
+---@field fromPort string? -- "left"|"right"|"top"|"bottom" (default "right")
+---@field to string -- target node id
+---@field toPort string? -- "left"|"right"|"top"|"bottom" (default "left")
+---@field kind string? -- "pipe" by default
+---@field color string? -- stroke color
+---@field width number? -- stroke width
+---@field dash boolean? -- dashed stroke
+---@field arrow boolean? -- draw the arrow head (on unless false)
+---@field tag string? -- tag the pipe's flow follows
+
 ---@class RadVisualization
 ---@field root RadVizNode
+---@field connections RadVizConnection[]? -- pipes between the nodes
 
 ---@class ScadaConfig: RadConfig
 ---@field visualization RadVisualization? -- operator HMI authored by the scada configurator

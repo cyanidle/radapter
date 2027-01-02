@@ -175,6 +175,24 @@ foreach(test_file ${RADAPTER_TESTS})
     endif()
 endforeach()
 
+add_test(NAME scada_logic
+    COMMAND radapter ${RADAPTER_ROOT}/projects/scada/tests/logic.lua
+    WORKING_DIRECTORY ${RADAPTER_ROOT})
+set_tests_properties(scada_logic PROPERTIES TIMEOUT 30)
+
+if (RADAPTER_GUI_BOOL)
+    add_test(NAME scada_editor
+        COMMAND radapter --gui ${RADAPTER_ROOT}/projects/scada/tests/editor.lua
+        WORKING_DIRECTORY ${RADAPTER_ROOT})
+    set_tests_properties(scada_editor PROPERTIES TIMEOUT 120
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${_qt_qml_env}")
+    add_test(NAME scada_hmi
+        COMMAND radapter --gui --tags ${RADAPTER_ROOT}/projects/scada/tests/hmi.lua
+        WORKING_DIRECTORY ${RADAPTER_ROOT})
+    set_tests_properties(scada_hmi PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${_qt_qml_env}")
+endif()
+
 add_custom_target(scada
     DEPENDS radapter
     COMMAND $<TARGET_FILE:radapter>

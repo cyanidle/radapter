@@ -32,7 +32,12 @@ ApplicationWindow {
     ConfigContext { id: sharedContext; schemas: shell.schemas }
 
     function projectConfig() {
-        return { objects: sharedContext.objects, pipes: sharedContext.pipes,
+        var pipes = sharedContext.pipes.map(function (p) {
+            var out = {}
+            for (var k in p) if (k !== "id") out[k] = p[k]
+            return out
+        })
+        return { objects: sharedContext.objects, pipes: pipes,
                  visualization: sharedContext.visualization }
     }
 
@@ -107,6 +112,10 @@ ApplicationWindow {
         if (msg.schemas !== undefined) shell.schemas = msg.schemas
         if (msg.pickable !== undefined) shell.pickable = msg.pickable
         if (msg.config !== undefined) sharedContext.load(msg.config)
+        if (msg.hmi_json !== undefined) {
+            var hmi = JSON.parse(msg.hmi_json)
+            sharedContext.setVisualization(hmi.viz)
+        }
         if (msg.run_state !== undefined) {
             shell.runState = String(msg.run_state)
             radapter.note("runner:state|" + shell.runState)

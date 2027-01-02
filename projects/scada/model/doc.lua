@@ -11,7 +11,8 @@ end
 function Doc:init(opts)
     opts = opts or {}
     self.visualization = opts.visualization or { root = empty_root() }
-    self.connections = opts.connections or {}
+    self.visualization.connections = self.visualization.connections or {}
+    self.connections = self.visualization.connections
     self._undo = {}
     self._redo = {}
     self._seq = opts.seq or 0
@@ -80,12 +81,13 @@ local function copy(value)
 end
 
 function Doc:snapshot()
-    return copy({ visualization = self.visualization, connections = self.connections, seq = self._seq })
+    return copy({ visualization = self.visualization, seq = self._seq })
 end
 
 local function restore(doc, snap)
     doc.visualization = copy(snap.visualization)
-    doc.connections = copy(snap.connections)
+    doc.visualization.connections = doc.visualization.connections or {}
+    doc.connections = doc.visualization.connections
     doc._seq = snap.seq
 end
 
@@ -147,6 +149,7 @@ function Doc:remove_node(id)
             kept[#kept + 1] = c
         end
     end
+    self.visualization.connections = kept
     self.connections = kept
     return true
 end
@@ -168,18 +171,27 @@ function Doc:move_node(id, parent_id, index)
     return true
 end
 
-function Doc:duplicate_node(id)
-    local node, parent, index = self:find(id)
-    if not node then return false end
-    local dup = copy(node)
+function Doc:paste_node(parent_id, index, node)
+    local parent = self:node(parent_id)
+    if not node or not parent or not Doc.is_container(parent) then return false end
+    local pasted = copy(node)
     local function renumber(n)
         n.id = self:new_id()
         if n.children then for _, c in ipairs(n.children) do renumber(c) end end
     end
     self:begin()
-    renumber(dup)
-    table.insert(parent.children, index + 1, dup)
-    return dup
+    renumber(pasted)
+    parent.children = parent.children or {}
+    local at = index or (#parent.children + 1)
+    if at > #parent.children + 1 then at = #parent.children + 1 end
+    table.insert(parent.children, at, pasted)
+    return pasted
+end
+
+function Doc:duplicate_node(id)
+    local node, parent, index = self:find(id)
+    if not node then return false end
+    return self:paste_node(parent.id, index + 1, node)
 end
 
 function Doc:wrap_node(id, container_type)
@@ -197,6 +209,18 @@ function Doc:set_prop(id, key, value)
     if not node then return false end
     self:begin()
     if value == nil or value == "" then node[key] = nil else node[key] = value end
+    return true
+end
+
+function Doc:set_weights(a_id, b_id, ratio)
+    local a, b = self:node(a_id), self:node(b_id)
+    if not a or not b then return false end
+    ratio = math.max(0.25, math.min(0.75, tonumber(ratio) or 0.5))
+    self:begin()
+    local total = 4
+    local av = math.max(0.25, math.min(total - 0.25, math.floor(ratio * total * 4 + 0.5) / 4))
+    a.stretch = av
+    b.stretch = total - av
     return true
 end
 
@@ -228,7 +252,7 @@ function Doc:connections_of(node_id)
 end
 
 function Doc:to_config()
-    return self:snapshot()
+    return copy({ visualization = self.visualization })
 end
 
 return Doc

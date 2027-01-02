@@ -58,6 +58,14 @@ local function has_visualization(config)
     return viz and viz.root and viz.root.children and #viz.root.children > 0
 end
 
+function M.editor(view)
+    local editor = require("scada.app.editor").new(view)
+    pipe(view, function(msg)
+        if msg.hmi then editor:handle(msg.hmi) end
+    end)
+    return editor
+end
+
 function M.open(autostart_runner)
     local schemas = M.schemas()
     local persist_ui = true
@@ -77,6 +85,8 @@ function M.open(autostart_runner)
     }
 
     view { schemas = schemas, pickable = pickable, config = default_config }
+
+    M.editor(view)
 
     local SELF = SCRIPT_DIR:gsub("/app$", "") .. "/scada.lua"
     local active = nil

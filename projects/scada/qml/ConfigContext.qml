@@ -1,24 +1,16 @@
 import QtQuick 2.7
 
-// Shared authoring state for one or more WorkerConfigurators. Holds every object
-// (worker or device) being configured, keyed by name, so several editors see a single
-// consistent set: names stay unique across editors, and a device created in one editor's
-// ref field is selectable from another. This is the seed of the future multi-object
-// graph: each node is one entry here.
 QtObject {
     id: ctx
 
-    // name -> { type, config }; config is the live values object the editor mutates
     property var objects: ({})
-    // every worker/device schema (type -> schema), for completeness validation
+
     property var schemas: ({})
-    // pipes between objects, as [ { from, to } ] (the graph editor's edges)
+
     property var pipes: []
-    // operator visualization (HMI): a tree of layout/widget nodes under `root`
-    // (see hmi/Node.qml). Default: an empty Column to drop widgets into.
+
     property var visualization: ({ root: { type: "Column", spacing: 8, children: [] } })
-    // QML can't observe deep mutation of a var map, so observers bind to `revision`
-    // (bumped on every structural change) to re-evaluate candidate lists / validation
+
     property int revision: 0
     signal changed()
 
@@ -26,12 +18,10 @@ QtObject {
     function has(name)     { return objects[name] !== undefined }
     function get(name)     { return objects[name] }
 
-    // is `name` usable by an editor that currently occupies `owned` ("" if none)?
     function nameAvailable(name, owned) {
         return name.length > 0 && (!has(name) || name === owned)
     }
-    // "" when usable, else the reason (for inline validation labels). `owned` is the name
-    // the asking editor already holds (excluded from the in-use check).
+
     function nameError(name, owned) {
         var n = (name || "").trim()
         if (!n.length) return "Name is required"
@@ -41,8 +31,6 @@ QtObject {
 
     function put(name, type, config) { objects[name] = { type: type, config: config }; bump() }
 
-    // replace the whole authored set from a declare-style config ({ objects, pipes }),
-    // e.g. to seed the editor or load an existing config for editing
     function load(config) {
         var newObjects = ({})
         if (config.objects !== undefined)
@@ -52,7 +40,12 @@ QtObject {
             }
         var newPipes = []
         if (config.pipes !== undefined)
-            for (var i = 0; i < config.pipes.length; i++) newPipes.push(config.pipes[i])
+            for (var i = 0; i < config.pipes.length; i++) {
+                var src = config.pipes[i]
+                var p = { id: nextPipeId(), from: src.from, to: src.to }
+                for (var k in src) if (k !== "from" && k !== "to") p[k] = src[k]
+                newPipes.push(p)
+            }
         objects = newObjects
         pipes = newPipes
         if (config.visualization !== undefined && config.visualization.root !== undefined)
@@ -60,7 +53,6 @@ QtObject {
         bump()
     }
 
-    // replace the visualization tree (the HMI editor commits a fresh copy here)
     function setVisualization(viz) { visualization = viz; bump() }
     function remove(name) {
         if (!has(name)) return
@@ -68,28 +60,26 @@ QtObject {
         pipes = pipes.filter(function (p) { return p.from !== name && p.to !== name })
         bump()
     }
-    // keep edges intact when an editor renames its object
+
     function rename(oldName, newName) {
         if (!has(oldName) || oldName === newName) return
         objects[newName] = objects[oldName]
         delete objects[oldName]
         pipes = pipes.map(function (p) {
-            return { from: p.from === oldName ? newName : p.from,
-                     to:   p.to   === oldName ? newName : p.to }
+            var next = { id: p.id, from: p.from === oldName ? newName : p.from,
+                         to: p.to === oldName ? newName : p.to }
+            for (var k in p) if (k !== "from" && k !== "to") next[k] = p[k]
+            return next
         })
         bump()
     }
 
-    // names whose object type is in `types` (for ref-candidate lists)
     function ofTypes(types) {
         var out = []
         for (var k in objects) if (types.indexOf(objects[k].type) >= 0) out.push(k)
         return out
     }
 
-    // ---- modbus tag derivation --------------------------------------------
-    // field names declared in a Modbus object's register tables (the leaves of
-    // config.registers.{holding,coils,…}); empty for non-Modbus objects.
     function registerFieldNames(name) {
         var o = objects[name], out = []
         if (!o || (o.type !== "ModbusMaster" && o.type !== "ModbusSlave")) return out
@@ -101,8 +91,7 @@ QtObject {
         }
         return out
     }
-    // every "<worker>:<field>" tag derivable from the authored config (see src/tags.cpp);
-    // the candidate list for HMI widgets / the sender. Sorted so they cluster by worker.
+
     function candidateTags() {
         var out = []
         for (var name in objects) {
@@ -113,27 +102,23 @@ QtObject {
         return out
     }
 
-    // ---- completeness validation -------------------------------------------
-    // a required field is a top-level leaf with no [optional]/[has_default]
-    // annotation (mirrors SchemaForm.isRequired); name/category aren't authored
-    // here (the object key is the name), so they're excluded
     function requiredKeys(type) {
         var s = schemas[type], out = []
         if (s === undefined) return out
         for (var k in s) {
             if (k === "name" || k === "category") continue
             var fs = s[k]
-            // plain string leaf with no annotation
+
             if (typeof fs === "string" && fs.indexOf("[") < 0 && fs.split(" ")[0] !== "function")
                 out.push(k)
-            // plain container/struct (no [optional]/[has_default] wrapper) — must be non-empty
+
             else if (fs !== null && typeof fs === "object"
                      && fs["[optional]"] === undefined && fs["[has_default]"] === undefined)
                 out.push(k)
         }
         return out
     }
-    // names of required fields left unset on `name` (empty = the object is complete)
+
     function missingRequired(name) {
         var o = objects[name]
         if (o === undefined) return []
@@ -151,12 +136,9 @@ QtObject {
         return true
     }
 
-    // ---- pipes (graph edges) ----------------------------------------------
-    // a pipe is { from, to } plus at most one declare directive field:
-    // wrap=<key> / unwrap=<key> / on=<field> (absent = a plain pipe). The canonical
-    // directive ids, in their ComboBox order (index 0 is a plain pipe); the UIs supply
-    // their own labels but share this ordering so directive<->index stays consistent.
     readonly property var pipeKinds: ["pipe", "wrap", "unwrap", "on"]
+    property int pipeSeq: 0
+    function nextPipeId() { pipeSeq += 1; return "p" + pipeSeq }
     function dirIndex(dir) { var i = pipeKinds.indexOf(dir); return i < 0 ? 0 : i }
     function pipeDir(p) {
         if (p.wrap !== undefined)   return "wrap"
@@ -174,13 +156,16 @@ QtObject {
             if (samePipe(pipes[i], p)) return true
         return false
     }
-    // directive: undefined / { kind: "pipe" } -> plain; { kind, key } for wrap|unwrap|on
+    function pipeOf(id) {
+        for (var i = 0; i < pipes.length; i++) if (pipes[i].id === id) return pipes[i]
+        return null
+    }
     function addPipe(from, to, directive) {
         if (from === to) return false
-        var p = { from: from, to: to }
+        var p = { id: nextPipeId(), from: from, to: to }
         if (directive !== undefined && directive.kind !== undefined && directive.kind !== "pipe") {
             var key = directive.key === undefined ? "" : String(directive.key).trim()
-            if (key.length === 0) return false   // wrap/unwrap/on require a key
+            if (key.length === 0) return false
             p[directive.kind] = key
         }
         if (hasPipe(p)) return false
@@ -188,16 +173,16 @@ QtObject {
         bump()
         return true
     }
-    function removePipe(i) {
-        pipes = pipes.filter(function (_, j) { return j !== i })
+    function removePipe(id) {
+        pipes = pipes.filter(function (p) { return p.id !== id })
         bump()
     }
-    // rewrite pipe i's directive in place (keeps from/to). kind: "pipe" (plain) | wrap |
-    // unwrap | on; key required for the keyed kinds. Returns false (no change) on a bad key.
-    function setPipeDirective(i, kind, key) {
-        if (i < 0 || i >= pipes.length) return false
+    function setPipeDirective(id, kind, key) {
+        var i = -1
+        for (var j = 0; j < pipes.length; j++) if (pipes[j].id === id) i = j
+        if (i < 0) return false
         var old = pipes[i]
-        var np = { from: old.from, to: old.to }
+        var np = { id: old.id, from: old.from, to: old.to }
         if (kind && kind !== "pipe") {
             var k = key === undefined ? "" : String(key).trim()
             if (k.length === 0) return false
@@ -209,7 +194,7 @@ QtObject {
         bump()
         return true
     }
-    // how many pipes touch `name` (in or out) — shown on each graph node
+
     function connectionCount(name) {
         var c = 0
         for (var i = 0; i < pipes.length; i++)
