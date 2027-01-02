@@ -973,6 +973,77 @@ function LocalServer(params) end
 ---@return Worker
 function LocalClient(params) end
 
+---@class TcpServerConfig : WorkerConfig
+---@field host string? -- address to bind (default "0.0.0.0")
+---@field port integer? -- TCP port to listen on; 0 picks an ephemeral one, see Port() (default 0)
+---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
+---@field per_client boolean? -- route per connection ({id=msg}); else broadcast (default false)
+
+---@class TcpClientConfig : WorkerConfig
+---@field host string -- server host name or IP address
+---@field port integer -- server TCP port
+---@field protocol ("json"|"msgpack")? -- frame payload encoding (default "json")
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
+---@field reconnect_timeout integer? -- ms before the first reconnect attempt, doubled per further failure up to 30 s (default 300)
+
+---Framed-length TCP server (libuv). With per_client inbound arrives as
+---{ ["<clientId>"] = payload } and { ["<clientId>"] = payload } replies to one
+---client; otherwise inbound is the raw payload and a send broadcasts to all.
+---Events: { connected = id } / { disconnected = id }.
+---@class TcpServerWorker : Worker
+TcpServerWorker = {}
+
+---@return integer -- the port actually bound (useful with port = 0)
+function TcpServerWorker:Port() end
+
+---@param params TcpServerConfig
+---@return TcpServerWorker
+function TcpServer(params) end
+
+---TCP client that reconnects on drop, trying each resolved address of the host
+---in turn. Inbound messages are framed and written; received frames are
+---emitted; state on the event channel as { state = "ConnectedState" } etc.
+---@param params TcpClientConfig
+---@return Worker
+function TcpClient(params) end
+
+---@class UdpServerConfig : WorkerConfig
+---@field host string? -- address to bind (default "0.0.0.0")
+---@field port integer? -- UDP port to listen on; 0 picks an ephemeral one, see Port() (default 0)
+---@field protocol ("json"|"msgpack")? -- one payload per datagram (default "json")
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
+---@field per_client boolean? -- route per peer ({ "ip:port" = msg }); else broadcast (default false)
+---@field peer_timeout integer? -- ms of silence after which a peer is forgotten (0 = never, default 60000)
+
+---@class UdpClientConfig : WorkerConfig
+---@field host string -- server host name or IP address
+---@field port integer -- server UDP port
+---@field protocol ("json"|"msgpack")? -- one payload per datagram (default "json")
+---@field compression ("zlib"|"zstd"|"lz4")? -- optional payload compression
+
+---Datagram UDP server (libuv). Each peer is remembered by its "ip:port" id:
+---events { connected = "ip:port" } on the first valid datagram from a new peer
+---and { disconnected = "ip:port" } when it has been silent for peer_timeout.
+---With per_client inbound arrives keyed by the peer id and a keyed map replies
+---to those peers; otherwise inbound is the raw payload and a send goes to every
+---known peer.
+---@class UdpServerWorker : Worker
+UdpServerWorker = {}
+
+---@return integer -- the port actually bound (useful with port = 0)
+function UdpServerWorker:Port() end
+
+---@param params UdpServerConfig
+---@return UdpServerWorker
+function UdpServer(params) end
+
+---The server is resolved once at construction; datagrams are sent to it and
+---accepted from it only (the socket is connected to the server address).
+---@param params UdpClientConfig
+---@return Worker
+function UdpClient(params) end
+
 ---@class MqttSubscription
 ---@field qos (0|1|2)? -- requested QoS (default 0)
 ---@field format ("json"|"text"|"bytes")? -- payload codec override for this filter

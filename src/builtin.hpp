@@ -105,6 +105,7 @@ void mqtt(Instance* inst);
 void http(Instance* inst);
 void httpserver(Instance* inst);
 void qmlpage(Instance* inst);
+void net(Instance* inst);
 
 using InitSystem = void(*)(Instance*);
 

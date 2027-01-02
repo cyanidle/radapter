@@ -3,6 +3,7 @@
 #include "radapter/backoff.hpp"
 #include "builtin.hpp"
 #include "../wire.hpp"
+#include "../net/net.hpp"
 #include "../../uv.hpp"
 #include <map>
 #include <cstdlib>
@@ -14,31 +15,23 @@
 namespace radapter::local {
 
 // `socket` is the local socket / named-pipe name (the base `name` is the worker name).
-struct ServerConfig : WorkerConfig {
+struct ServerConfig : net::NetConfig {
     string socket;
-    WithDefault<wire::Protocol> protocol = wire::json;
-    std::optional<wire::Compression> compression;
-    WithDefault<bool> per_client = false;   // route per connection (see OnMsg)
+    WithDefault<bool> per_client = false;
 };
 RAD_DESCRIBE(ServerConfig) {
-    PARENT(WorkerConfig);
+    PARENT(net::NetConfig);
     RAD_MEMBER(socket);
-    RAD_MEMBER(protocol);
-    RAD_MEMBER(compression);
     RAD_MEMBER(per_client);
 }
 
-struct ClientConfig : WorkerConfig {
+struct ClientConfig : net::NetConfig {
     string socket;
-    WithDefault<wire::Protocol> protocol = wire::json;
-    std::optional<wire::Compression> compression;
     WithDefault<unsigned> reconnect_timeout = 300u;
 };
 RAD_DESCRIBE(ClientConfig) {
-    PARENT(WorkerConfig);
+    PARENT(net::NetConfig);
     RAD_MEMBER(socket);
-    RAD_MEMBER(protocol);
-    RAD_MEMBER(compression);
     RAD_MEMBER(reconnect_timeout);
 }
 
@@ -58,11 +51,6 @@ static string socketPath(string const& name) {
 #endif
 }
 
-// Local-socket server (uv_pipe). With per_client = false (default) it broadcasts:
-// inbound emits the raw payload, OnMsg sends to every client. With per_client =
-// true it routes per connection: inbound arrives as { "<clientId>" = payload } and
-// a map keyed by clientId targets those clients (unknown keys fall back to
-// broadcast). Events: { connected = id } / { disconnected = id }.
 class Server : public Worker {
     struct Conn;
     using ConnHandle = uv::Handle<uv_pipe_t, Conn>;
@@ -76,14 +64,12 @@ class Server : public Worker {
     struct Conn {
         Server* self = nullptr;
         string id;
-        vector<uint8_t> buf;
-        char rbuf[65536]{};
+        net::ReadBuf rb;
         ConnHandle* h = nullptr;
 
         static void alloc(uv_handle_t* h, size_t, uv_buf_t* buf) {
             auto* conn = ConnHandle::From(reinterpret_cast<uv_pipe_t*>(h))->owner.get();
-            buf->base = conn->rbuf;
-            buf->len = sizeof(conn->rbuf);
+            *buf = conn->rb.Span();
         }
 
         static void onRead(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
@@ -91,7 +77,7 @@ class Server : public Worker {
             auto conn = h->owner;
             auto* self = conn->self;
             if (nread > 0) {
-                conn->buf.insert(conn->buf.end(), buf->base, buf->base + nread);
+                conn->rb.Push(buf->base, size_t(nread));
                 if (self) self->readConn(conn);
                 return;
             }
@@ -165,15 +151,11 @@ class Server : public Worker {
     }
 
     void readConn(std::shared_ptr<Conn> const& conn) {
-        auto L = _Inst->_L;
         auto id = conn->id;
-        wire::DrainFrames(conn->buf, config.protocol.value, config.compression, L,
+        net::DrainFramed(conn->rb, config, _Inst->_L,
             [this, &id](Value const& v) {
                 if (config.per_client.value) {
-                    auto L = _Inst->_L;
-                    auto wrapped = Value::Map(L);
-                    wrapped.Set(id, v);
-                    SendMsg(wrapped);
+                    SendMsg(net::Keyed(_Inst, id, v));
                 } else {
                     SendMsg(v);
                 }
@@ -184,6 +166,7 @@ class Server : public Worker {
     void dropConn(std::shared_ptr<Conn> const& conn) {
         auto it = conns.find(conn->id);
         if (it == conns.end()) {
+            conn->self = nullptr;
             if (conn->h) {
                 conn->h->Close();
                 conn->h = nullptr;
@@ -195,6 +178,7 @@ class Server : public Worker {
         auto ev = Value::Map(_Inst->_L);
         ev.Set("disconnected", Value::From(_Inst->_L, conn->id));
         SendEvent(ev);
+        conn->self = nullptr;
         conn->h->Close();
         conn->h = nullptr;
     }
@@ -266,16 +250,12 @@ public:
     }
 
     void OnMsg(Value const& raw) override {
-        if (config.per_client.value && raw.IsMap()) {
-            bool targeted = false;
-            for (auto& [key, val] : raw.Fields()) {
-                auto it = conns.find(key);
-                if (it != conns.end()) {
-                    targeted = true;
-                    auto framed = wire::Frame(config.protocol.value, config.compression, val);
-                    writeFrame(it->second, framed);
-                }
-            }
+        if (config.per_client.value) {
+            bool targeted = net::SendTargeted(raw,
+                [this](string const& id) { return conns.count(id) != 0; },
+                [this](string const& id, Value const& v) {
+                    writeFrame(conns.at(id), wire::Frame(config.protocol.value, config.compression, v));
+                });
             if (targeted) {
                 return;
             }
@@ -312,9 +292,6 @@ public:
     }
 };
 
-// Connects to a LocalServer by name and reconnects on drop. Inbound messages are
-// framed and written; received frames are emitted on the data channel. Connection
-// state is reported on the event channel as { state = "ConnectedState" } etc.
 class Client : public Worker {
     struct ConnState;
 
@@ -330,16 +307,14 @@ class Client : public Worker {
         uv::Handle<uv_pipe_t, ConnState>* h = nullptr;
         uv_connect_t req{};
         Loop::Id reconnect = 0;
-        vector<uint8_t> buf;
-        char rbuf[65536]{};
+        net::ReadBuf rb;
         bool connected = false;
         bool connecting = false;
         string path;
 
         static void alloc(uv_handle_t* h, size_t, uv_buf_t* buf) {
             auto* s = uv::Handle<uv_pipe_t, ConnState>::From(reinterpret_cast<uv_pipe_t*>(h))->owner.get();
-            buf->base = s->rbuf;
-            buf->len = sizeof(s->rbuf);
+            *buf = s->rb.Span();
         }
 
         static void onConnect(uv_connect_t* req, int status) {
@@ -377,7 +352,7 @@ class Client : public Worker {
             auto s = h->owner;
             auto* self = s->self;
             if (nread > 0) {
-                s->buf.insert(s->buf.end(), buf->base, buf->base + nread);
+                s->rb.Push(buf->base, size_t(nread));
                 if (self) self->readData(s);
                 return;
             }
@@ -418,6 +393,7 @@ class Client : public Worker {
 
     void closeHandle() {
         st->connected = false;
+        st->rb.buf.clear();
         if (st->h) {
             st->h->Close();
             st->h = nullptr;
@@ -454,8 +430,7 @@ class Client : public Worker {
     }
 
     void readData(std::shared_ptr<ConnState> const& s) {
-        auto L = _Inst->_L;
-        wire::DrainFrames(s->buf, config.protocol.value, config.compression, L,
+        net::DrainFramed(s->rb, config, _Inst->_L,
             [this](Value const& v) { SendMsg(v); },
             [this](string_view e) { Error("receive parse error: {}", e); });
     }

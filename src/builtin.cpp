@@ -956,7 +956,7 @@ static InitSystem _all[] = {
     test, modbus, websocket,
     redis, sql, serial, can,
     cyphal, process, stdio, local, mqtt, http,
-    httpserver, qmlpage
+    httpserver, qmlpage, net
 };
 
 InitSystem* all = _all;
