@@ -2,34 +2,27 @@ import QtQuick 2.7
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
-// Editor for an opaque-object config field (e.g. a Modbus master's `device`). In
-// the declarative model such a field is a reference: { ref = "<object name>" }.
-// Pick an already-configured object of a compatible type, or build a new one via
-// a dialog driven by that type's own schema. New objects are added to the shared
-// ConfigContext so the emitted config carries them and their names stay unique.
 RowLayout {
     id: ref
     spacing: 6
 
-    property string className          // e.g. "radapter::modbus::MasterDevice"
-    property var values: ({})          // parent config object to write into
-    property string valueKey           // field name in `values`
-    property var schemas: ({})         // every worker schema (for the new-object form)
-    property var context: null         // shared ConfigContext (configured objects)
+    property string className
+    property var values: ({})
+    property string valueKey
+    property var schemas: ({})
+    property var context: null
 
-    signal changed()                   // a reference was picked or a device created
+    signal changed()
 
-    // which factory types satisfy a given opaque class
     readonly property var allowedMap: ({
         "radapter::modbus::MasterDevice": ["TcpModbusDevice", "RtuModbusDevice"],
         "radapter::modbus::SlaveDevice":  ["TcpModbusServer", "RtuModbusServer"]
     })
     function allowedTypes() { return allowedMap[className] || Object.keys(schemas) }
     function candidates() { return context ? context.ofTypes(allowedTypes()) : [] }
-    // read context.revision so the model refreshes when objects change
+
     function modelList() { return ((context ? context.revision : 0) >= 0 ? candidates() : []).concat(["＋ New…"]) }
-    // index of the currently-referenced object in the candidate list (-1 if unset),
-    // so the combo shows the saved ref when the form is rebuilt on reselect
+
     function currentRefIndex() {
         var cur = ref.values[ref.valueKey]
         if (cur === undefined || cur.ref === undefined) return -1
@@ -50,9 +43,7 @@ RowLayout {
             else newDialog.open()
         }
     }
-    // restore/keep the display in sync with values[valueKey]: a user pick imperatively
-    // sets currentIndex (breaking an inline binding), so a Binding element reasserts it,
-    // and it re-applies after the form reloads on reselect (revision keeps it reactive)
+
     Binding {
         target: combo
         property: "currentIndex"
@@ -74,7 +65,6 @@ RowLayout {
                                : (nameField.text.trim().length ? "" : "Name is required")
         }
 
-        // the standard button box may not exist yet when nameError first changes
         function syncOk() { var b = standardButton(Dialog.Ok); if (b) b.enabled = (nameError.length === 0) }
 
         onOpened: { devValues = {}; nameField.text = ""; typeBox.currentIndex = 0; subLoader.reload(); syncOk() }
@@ -120,7 +110,7 @@ RowLayout {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 280
                 clip: true
-                // loaded by URL so the QML compiler doesn't see the RefField<->SchemaForm cycle
+
                 Loader {
                     id: subLoader
                     width: parent.width

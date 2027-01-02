@@ -2,26 +2,16 @@ import QtQuick 2.7
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
-// Canvas view of the objects in a ConfigContext, grouped by type. Each node shows its
-// name, type and a badge with how many pipes touch it. Clicking a node selects it
-// (nodeClicked) so a host can open its editor; the ✕ removes it. To connect two
-// workers, drag the blue nub on a node's right edge onto another worker — that opens
-// a popup to pick the pipe directive and adds the pipe (counts update live).
-//
-// `connectableTypes` lists the types that are pipe endpoints (workers). Objects of any
-// other type (e.g. Modbus devices, which are referenced, not piped) are shown as
-// non-connectable: no nub, no badge, and they reject drops. Empty = everything connects.
 Item {
     id: graph
     focus: true
 
     property var context: null
-    property string selected: ""          // highlighted node (host-driven)
-    property var connectableTypes: []     // worker types; empty = all objects connect
-    property var liveValues: ({})         // live tag values (for live indicator dots)
+    property string selected: ""
+    property var connectableTypes: []
+    property var liveValues: ({})
     property bool runnerLive: false
 
-    // live rubber-band line drawn from the drag source to the cursor while connecting
     property bool linking: false
     property real linkX1: 0
     property real linkY1: 0
@@ -29,16 +19,15 @@ Item {
     property real linkY2: 0
     readonly property real linkAngle: Math.atan2(linkY2 - linkY1, linkX2 - linkX1) * 180 / Math.PI
 
-    // node cards register themselves here so the overlay can draw pipe arrows between them
     property var cardItems: ({})
-    // repaint the pipe arrows whenever the pipe set changes or the selection moves
+
     property int pipeRev: context ? context.revision : 0
     onPipeRevChanged: repaintArrows()
     onSelectedChanged: repaintArrows()
 
-    signal nodeClicked(string name)       // a node was selected
-    signal nodeRemoved(string name)        // a node was deleted from the canvas
-    signal selectionCleared()              // selection was cleared (e.g. Esc)
+    signal nodeClicked(string name)
+    signal nodeRemoved(string name)
+    signal selectionCleared()
 
     function isConnectable(name) {
         if (connectableTypes.length === 0) return true
@@ -48,22 +37,13 @@ Item {
     function clearSelection() { selected = ""; selectionCleared(); radapter.note("graph:selection_cleared") }
 
     function registerCard(name, item) { cardItems[name] = item; repaintArrows() }
-    // identity-guarded: when the Repeater resets (e.g. a worker is removed) it recreates
-    // every card — the new card registers under its name BEFORE the old one is destroyed,
-    // so an unconditional delete here would wipe the live entry and the pipe arrows touching
-    // it would vanish. Only forget the card if the stored item is still this one.
+
     function unregisterCard(name, item) {
         if (cardItems[name] === item) { delete cardItems[name]; repaintArrows() }
     }
-    // two overlays: unselected pipes paint BELOW the cards, the selected worker's pipes paint
-    // ABOVE them (so a selected worker's connections pop to the front)
+
     function repaintArrows() { arrowBelow.requestPaint(); arrowAbove.requestPaint() }
 
-    // ── pipe-arrow overlay drawing ───────────────────────────────────────────
-    // a directed arrow per pipe, from the source card edge to the target card edge. Greyed
-    // and translucent by default; the selected worker's pipes turn blue and fully opaque and
-    // are drawn on the top overlay. `wantSelected` picks which set this canvas paints.
-    // Parallel pipes between the same pair are fanned out side by side.
     function pairKey(p) { return p.from < p.to ? p.from + "|" + p.to : p.to + "|" + p.from }
     function drawArrows(canvas, c, wantSelected) {
         c.clearRect(0, 0, canvas.width, canvas.height)
@@ -74,7 +54,7 @@ Item {
         for (var i = 0; i < ps.length; i++) {
             var p = ps[i]
             var k = pairKey(p)
-            var gi = (running[k] || 0); running[k] = gi + 1   // index within the pair group
+            var gi = (running[k] || 0); running[k] = gi + 1
             var sel = (selected === p.from || selected === p.to)
             if (sel !== wantSelected) continue
             var a = cardItems[p.from], b = cardItems[p.to]
@@ -83,7 +63,7 @@ Item {
             var cb = b.mapToItem(canvas, b.width / 2, b.height / 2)
             var pa = edgePoint(ca, a.width, a.height, cb)
             var pb = edgePoint(cb, b.width, b.height, ca)
-            // fan parallel arrows apart along the perpendicular
+
             var off = (gi - (total[k] - 1) / 2) * 12
             var dx = pb.x - pa.x, dy = pb.y - pa.y, len = Math.sqrt(dx * dx + dy * dy) || 1
             var ox = -dy / len * off, oy = dx / len * off
@@ -97,7 +77,7 @@ Item {
         }
         c.globalAlpha = 1.0
     }
-    // where the ray from `center` toward `toward` crosses the (w×h) box border
+
     function edgePoint(center, w, h, toward) {
         var dx = toward.x - center.x, dy = toward.y - center.y
         if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return center
@@ -117,8 +97,6 @@ Item {
         c.closePath(); c.fill()
     }
 
-    // re-read the (deeply-mutated) context whenever it bumps its revision; the
-    // revision is used in a branch (not a dead local) so the dependency survives
     readonly property var groups: {
         var rev = context ? context.revision : 0
         if (rev < 0) return []
@@ -151,7 +129,6 @@ Item {
         nodeRemoved(name)
     }
 
-    // Esc clears the selection (unless the connect popup is open, which handles Esc itself)
     Keys.onEscapePressed: {
         if (!dirPopup.opened) graph.clearSelection()
     }
@@ -170,8 +147,6 @@ Item {
             color: "#999"
         }
 
-        // runner status indicator (top right, same style as HMI editor).
-        // z:3 keeps it above the ScrollView and arrow canvases.
         Row {
             z: 3
             visible: graph.groups.length > 0
@@ -197,14 +172,12 @@ Item {
             anchors.margins: 8
             clip: true
 
-            // content item holding the arrow overlay (z 0, scrolls with the cards) beneath
-            // the grouped node cards (z 1)
             Item {
                 id: scrollContent
                 implicitWidth: graph.width - 32
                 implicitHeight: col.implicitHeight
 
-                Canvas {                       // unselected pipes, beneath the cards
+                Canvas {
                     id: arrowBelow
                     anchors.fill: parent
                     z: 0
@@ -224,12 +197,6 @@ Item {
                         spacing: 4
                         property var group: modelData
 
-                        // a card's absolute position also shifts when its group is
-                        // (re)positioned by the outer layout — e.g. after a delete rebuilds
-                        // the groups, the polish pass moves this delegate from y=0 to its
-                        // row without touching any card's local y. Repaint so the pipe
-                        // arrows follow (the card-level onX/YChanged only catch reflow
-                        // *within* a group).
                         onYChanged: graph.repaintArrows()
                         onXChanged: graph.repaintArrows()
 
@@ -252,18 +219,16 @@ Item {
                 }
             }
 
-                Canvas {                       // selected worker's pipes, above the cards
+                Canvas {
                     id: arrowAbove
                     anchors.fill: parent
                     z: 2
                     onPaint: graph.drawArrows(arrowAbove, getContext("2d"), true)
                 }
-            }   // scrollContent Item
+            }
         }
     }
 
-    // rubber-band line overlay (above the cards; the dragged nub reparents to the
-    // graph and is appended after this, so the dot stays painted on top of the line)
     Canvas {
         id: linkCanvas
         anchors.fill: parent
@@ -297,11 +262,10 @@ Item {
             objectName: "card_" + nodeName
             property string nodeName: modelData
             property bool connectable: graph.isConnectable(nodeName)
-            // recompute when pipes change (revision used in a branch so it stays a dep)
+
             property int conns: (graph.context && graph.context.revision >= 0)
                                 ? graph.context.connectionCount(nodeName) : 0
-            // missing required fields -> flagged with a red border (reads revision and
-            // schemas so it re-evaluates on edits and once the schemas arrive)
+
             property var missing: (graph.context && graph.context.revision >= 0
                                    && graph.context.schemas !== undefined)
                                   ? graph.context.missingRequired(nodeName) : []
@@ -311,8 +275,6 @@ Item {
             height: 58
             radius: 6
 
-            // register with the graph so the pipe-arrow overlay can find this card, and
-            // repaint the arrows whenever the card moves (Flow reflow) or is removed
             Component.onCompleted: graph.registerCard(nodeName, card)
             Component.onDestruction: graph.unregisterCard(nodeName, card)
             onXChanged: graph.repaintArrows()
@@ -327,7 +289,6 @@ Item {
             ToolTip.visible: clickMA.containsMouse && card.invalid
             ToolTip.text: "Missing required: " + card.missing.join(", ")
 
-            // accept a nub dragged from another worker -> a pipe into this node
             DropArea {
                 id: dropArea
                 anchors.fill: parent
@@ -339,8 +300,6 @@ Item {
                 }
             }
 
-            // below the content, so clicks on labels select the node while the ✕
-            // button and the drag nub (painted on top) still get their own events
             MouseArea {
                 id: clickMA
                 anchors.fill: parent
@@ -351,7 +310,7 @@ Item {
             RowLayout {
                 anchors.fill: parent
                 anchors.margins: 8
-                anchors.rightMargin: card.connectable ? 20 : 8   // leave room for the nub
+                anchors.rightMargin: card.connectable ? 20 : 8
                 spacing: 6
 
                 ColumnLayout {
@@ -372,7 +331,6 @@ Item {
                     }
                 }
 
-                // connection-count badge (workers only; devices aren't pipe endpoints)
                 Rectangle {
                     visible: card.connectable
                     Layout.alignment: Qt.AlignVCenter
@@ -400,13 +358,11 @@ Item {
                 }
             }
 
-            // drag this onto another worker to create a pipe (reparents to the graph
-            // while dragging so it floats over other cards; snaps back on release)
             Rectangle {
                 id: nub
                 visible: card.connectable
                 width: 14; height: 14; radius: 7
-                // a dot at rest; while dragging it becomes an arrow pointing at the cursor
+
                 color: dragMA.drag.active ? "transparent" : "#1e88e5"
                 border.color: dragMA.drag.active ? "transparent" : "white"
                 border.width: 2
@@ -430,7 +386,6 @@ Item {
                 Drag.hotSpot.x: width / 2
                 Drag.hotSpot.y: height / 2
 
-                // drive the rubber-band line: anchor at the source card, follow the nub
                 property bool dragging: dragMA.drag.active
                 onDraggingChanged: {
                     if (dragging) {
@@ -466,8 +421,6 @@ Item {
         }
     }
 
-    // picks the directive for a pipe being drawn (from -> to). The kinds map onto
-    // declare's pipe fields: plain / wrap(key) / unwrap(key) / on(field).
     Popup {
         id: dirPopup
         modal: true

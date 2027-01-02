@@ -1,9 +1,5 @@
 import QtQuick 2.7
 
-// Custom widget leaf: loads a user-specified .qml file (spec.source) and hands it the
-// leaf interface (spec/value/quality), so a project can drop in its own visualization.
-// `source` may be an absolute path / URL, or a path relative to this hmi/ directory.
-// Bind value/quality/spec in your component to react to the tag named by spec.tag.
 Item {
     id: custom
     property var spec: ({})
@@ -30,7 +26,6 @@ Item {
         }
     }
 
-    // a visible placeholder when no source is set (mostly the editor's design mode)
     Rectangle {
         anchors.fill: parent
         visible: !loader.item

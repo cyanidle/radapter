@@ -2,12 +2,6 @@ import QtQuick 2.7
 import QtQuick.Controls 2.13
 import QtQuick.Layouts 1.3
 
-// Send-message panel for a running worker. Shows known fields (from live tags and the
-// worker's config), each with its current live value, an editable input, and a Send
-// button. A custom-JSON section at the bottom accepts arbitrary messages.
-//
-// Embed inside a DockablePanel; the host wires workerName, workerType, context,
-// liveValues, liveQuality, and runnerLive.
 Item {
     id: sender
 
@@ -21,13 +15,10 @@ Item {
     implicitWidth: 280
     implicitHeight: fieldCol.implicitHeight + 16
 
-    // ── field list (merged from live tags + config-derived) ────────────────
-    // each entry: { field: string, value: var, quality: string, source: "live"|"config" }
     property var fields: {
         var map = ({})
         var prefix = workerName + ":"
 
-        // 1) live tags for this worker
         for (var key in liveValues) {
             if (key.indexOf(prefix) !== 0) continue
             var f = key.substring(prefix.length)
@@ -35,7 +26,6 @@ Item {
                        quality: liveQuality[key] || "good", source: "live" }
         }
 
-        // 2) derive from the worker's config (Modbus registers, etc.)
         var names = context ? context.registerFieldNames(workerName) : []
         for (var i = 0; i < names.length; i++) {
             var fieldName = names[i]
@@ -85,7 +75,6 @@ Item {
         spacing: 6
         visible: true
 
-        // header
         RowLayout {
             Layout.fillWidth: true
             Label {
@@ -109,7 +98,6 @@ Item {
             }
         }
 
-        // field rows
         Label {
             visible: sender.fields.length === 0
             text: "No known fields yet — data will appear as it flows"
@@ -129,7 +117,6 @@ Item {
                     anchors.right: parent.right
                     spacing: 4
 
-                    // field name + live value
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
@@ -149,7 +136,6 @@ Item {
                         }
                     }
 
-                    // value input + send button
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 4
@@ -180,7 +166,6 @@ Item {
             }
         }
 
-        // ── custom JSON ─────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 1

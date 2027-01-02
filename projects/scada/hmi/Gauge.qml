@@ -1,8 +1,5 @@
 import QtQuick 2.7
 
-// Arc gauge widget. A pure-Canvas circular gauge with a needle, value readout,
-// label and units. Driven by `value` (resolved from a tag by Node.qml); dims when
-// `quality` is comm_fail. All display props come from `spec`.
 Item {
     id: gauge
     implicitWidth: 160
@@ -12,7 +9,6 @@ Item {
     property var value: undefined
     property string quality: "good"
 
-    // Tick mark step (absolute value). Default: 1/10 of max range.
     property real step: spec.step !== undefined ? spec.step : ((spec.max !== undefined ? spec.max : 100) - (spec.min !== undefined ? spec.min : 0)) / 10
 
     readonly property real minVal: spec.min !== undefined ? spec.min : 0
@@ -21,12 +17,10 @@ Item {
     readonly property string units: spec.units !== undefined ? spec.units : ""
     readonly property color arcColor: spec.color !== undefined ? spec.color : "#2196f3"
 
-    // numeric current value clamped into [min, max]; NaN when no data yet
     readonly property real num: value === undefined || value === null ? NaN : Number(value)
     readonly property real frac: isNaN(num) ? 0
         : Math.max(0, Math.min(1, (num - minVal) / (maxVal - minVal || 1)))
 
-    // scale factor for responsive sizing (base size 160)
     readonly property real scale: Math.min(width, height) / 160
 
     opacity: quality === "comm_fail" ? 0.4 : 1.0
@@ -43,25 +37,25 @@ Item {
             var cx = width / 2, cy = height / 2
             var base = Math.min(width, height) / 2
             var r = base - 12 * gauge.scale
-            // sweep from 135° to 405° (270° span), clockwise
+
             var start = Math.PI * 0.75, span = Math.PI * 1.5
             ctx.lineWidth = 12 * gauge.scale
             ctx.lineCap = "round"
-            // track
+
             ctx.strokeStyle = "#e0e0e0"
             ctx.beginPath()
             ctx.arc(cx, cy, r, start, start + span)
             ctx.stroke()
-            // value arc
+
             ctx.strokeStyle = gauge.arcColor
             ctx.beginPath()
             ctx.arc(cx, cy, r, start, start + span * gauge.frac)
             ctx.stroke()
-            // tick marks (outside the arc, extending inward)
+
             var range = gauge.maxVal - gauge.minVal
             var tickStep = gauge.step > 0 ? gauge.step : range / 10
             var majorEvery = tickStep < 1 ? 5 : (tickStep < 5 ? 2 : 1)
-            var tickArcR = r + 6 * gauge.scale  // ticks start at arc outer edge
+            var tickArcR = r + 6 * gauge.scale
             var startVal = Math.ceil(gauge.minVal / tickStep) * tickStep
             for (var v = startVal; v <= gauge.maxVal + tickStep * 0.01; v += tickStep) {
                 var frac = (v - gauge.minVal) / range
@@ -76,7 +70,7 @@ Item {
                 ctx.lineTo(cx + Math.cos(ang) * tickArcR, cy + Math.sin(ang) * tickArcR)
                 ctx.stroke()
             }
-            // tick labels (on major ticks only) — placed inside the arc
+
             var labelR = r - 22 * gauge.scale
             ctx.fillStyle = "#444"
             ctx.font = Math.round(10 * gauge.scale) + "px sans-serif"
@@ -91,7 +85,7 @@ Item {
                 var label = (v === Math.floor(v)) ? v.toFixed(0) : v.toFixed(1)
                 ctx.fillText(label, lblX, lblY)
             }
-            // needle
+
             var ang = start + span * gauge.frac
             ctx.strokeStyle = "#444"
             ctx.lineWidth = 2 * gauge.scale

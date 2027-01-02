@@ -2,14 +2,6 @@ import QtQuick 2.7
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
-// Built-in custom editor for a Modbus registers map (ModbusMaster/ModbusSlave
-// `.registers`). The auto-generated nested map-of-maps form is awkward to fill, so this
-// presents a flat table of rows that compiles into the nested declarative shape:
-//   { holding = { <name> = { index, type } }, coils = {...}, di = {...}, input = {...} }
-// SchemaForm applies it automatically for the registers field (see its builtinForms).
-// Contract for a custom field editor:
-//   properties: fkey, fschema, values, schemas, context ; signal changed()
-//   it edits values[fkey] and emits changed() on every edit.
 ColumnLayout {
     id: regForm
     spacing: 4
@@ -26,7 +18,6 @@ ColumnLayout {
 
     ListModel { id: rows }
 
-    // populate rows from existing values[fkey] (e.g. pre-seeded or loaded config)
     onValuesChanged: if (fkey.length > 0) _load()
     function _load() {
         rows.clear()
@@ -48,7 +39,6 @@ ColumnLayout {
         }
     }
 
-    // compile the table into values[fkey] and notify
     function rebuild() {
         var out = {}
         for (var i = 0; i < rows.count; i++) {
@@ -76,9 +66,7 @@ ColumnLayout {
         delegate: RowLayout {
             Layout.fillWidth: true
             spacing: 4
-            // capture index + the combo roles here, where the delegate's `model` context
-            // isn't shadowed: inside a ComboBox `model` is its own item model, and
-            // `onActivated(index)` shadows the context index with the activated item's
+
             property int row: index
             property string regTypeRole: model.regType
             property string dataTypeRole: model.dataType
@@ -107,8 +95,7 @@ ColumnLayout {
                 currentIndex: regForm.dataTypes.indexOf(dataTypeRole)
                 onActivated: { rows.setProperty(row, "dataType", currentText); regForm.rebuild() }
             }
-            // capture the root id before remove(): removing destroys this delegate, after
-            // which `regForm` no longer resolves through its (torn-down) context
+
             Button { text: "✕"; implicitWidth: 32; onClicked: { var f = regForm; rows.remove(row); f.rebuild(); radapter.note("registers:row_removed") } }
         }
     }

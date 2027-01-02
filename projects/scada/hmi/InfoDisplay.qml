@@ -1,7 +1,5 @@
 import QtQuick 2.7
 
-// Plain info display: a framed label + value + units, with a quality dot. Driven by
-// `value` (resolved from a tag by Node.qml); all display props come from `spec`.
 Item {
     id: info
     implicitWidth: 160
@@ -13,7 +11,7 @@ Item {
 
     readonly property string label: spec.label !== undefined ? spec.label : ""
     readonly property string units: spec.units !== undefined ? spec.units : ""
-    // optional fixed decimals for numeric values; "" leaves the value as-is
+
     readonly property var decimals: spec.decimals
 
     function format(v) {

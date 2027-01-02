@@ -1,13 +1,6 @@
 import QtQuick 2.7
 import QtCharts
 
-// Time-series line chart built on QtCharts. Collects timestamped values on `value`
-// changes (run mode) into a LineSeries drawn against a scrolling DateTimeAxis and an
-// auto- or fixed-range ValueAxis (spec.yMin/spec.yMax). The time window is spec.timeFrame
-// (default 3600 s = 1 hour). In design mode it renders a representative sine curve.
-//
-// QtCharts renders through QtWidgets' QGraphicsScene, so the radapter GUI build runs on a
-// QApplication (see app/main.cpp) — required for this component to load.
 Item {
     id: chart
     implicitWidth: 320
@@ -16,11 +9,9 @@ Item {
     property var spec: ({})
     property var value: undefined
     property string quality: "good"
-    property string mode: "design"    // set by Node.qml: "run" | "design"
-    property bool live: false         // set by Node.qml: true when observe-mode liveValues arrive
+    property string mode: "design"
+    property bool live: false
 
-    // true when the chart should collect incoming values (either real run mode, or design
-    // canvas with the runner streaming live data in observe mode)
     readonly property bool _tracking: mode === "run" || live
 
     readonly property int timeFrame: spec.timeFrame !== undefined ? Number(spec.timeFrame) : 3600
@@ -30,18 +21,16 @@ Item {
     readonly property string units: spec.units !== undefined ? spec.units : ""
     readonly property color lineColor: spec.color !== undefined ? spec.color : "#2196f3"
 
-    // last value seen since the previous flush, so bursts coalesce to one point per second
     property var _lastValue: undefined
 
     opacity: quality === "comm_fail" ? 0.4 : 1.0
 
-    // ── data collection (run mode only) ──────────────────────────────────────
     Timer {
         id: flusher
         interval: 1000; repeat: false; running: false
         onTriggered: chart._flush()
     }
-    // Scrolls the X axis and prunes stale points even while the value is steady.
+
     Timer {
         id: ticker
         interval: 1000; repeat: true
@@ -103,7 +92,6 @@ Item {
         chart._rescaleY()
     }
 
-    // Rebuild the series from scratch (mode/spec change). Design mode seeds a sine curve.
     function _reload() {
         flusher.stop()
         chart._lastValue = undefined
@@ -153,7 +141,6 @@ Item {
         }
     }
 
-    // Units, top-right
     Text {
         anchors.right: parent.right
         anchors.top: parent.top
